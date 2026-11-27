@@ -6,24 +6,67 @@
  "engine": "InnoDB",
  "field_order": [
   "section_break_n8vt",
+  "contract_service",
   "service_contract",
   "subscriber",
   "full_name",
   "premises",
   "column_break_4",
+  "reading_type",
+  "billing_cycle",
   "reading_date",
+  "recorded_at",
+  "service_type",
+  "meter_id",
+  "meter_max_reading",
   "readings_section",
   "previous_reading",
   "current_reading",
+  "is_rollover",
+  "is_late_reading",
   "column_break_10",
   "consumption",
+  "exception_reason",
+  "remarks",
   "amended_from"
  ],
  "fields": [
   {
    "fieldname": "section_break_n8vt",
    "fieldtype": "Section Break",
-   "label": "Contract Information"
+   "label": "Contract & Service Information"
+  },
+  {
+   "fieldname": "contract_service",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Contract Service",
+   "options": "Contract Service"
+  },
+  {
+   "fieldname": "service_contract",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Service Contract",
+   "options": "Service Contract",
+   "reqd": 1
+  },
+  {
+   "fetch_from": "service_contract.subscriber",
+   "fieldname": "subscriber",
+   "fieldtype": "Link",
+   "label": "Subscriber",
+   "options": "Subscriber",
+   "read_only": 1
+  },
+  {
+   "fetch_from": "service_contract.full_name",
+   "fieldname": "full_name",
+   "fieldtype": "Data",
+   "label": "Full Name / Company Name",
+   "read_only": 1
   },
   {
    "fetch_from": "service_contract.premises",
@@ -39,12 +82,56 @@
    "fieldtype": "Column Break"
   },
   {
+   "default": "Periodic",
+   "fieldname": "reading_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Reading Type",
+   "options": "Periodic\nInitial\nSuspension Cut\nReconnection Start\nMeter Replacement Final\nMeter Replacement Initial\nTermination Final",
+   "reqd": 1
+  },
+  {
+   "fieldname": "billing_cycle",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Billing Cycle",
+   "mandatory_depends_on": "eval:doc.reading_type=='Periodic'",
+   "options": "Billing Cycle"
+  },
+  {
    "default": "Today",
    "fieldname": "reading_date",
    "fieldtype": "Date",
    "in_list_view": 1,
    "label": "Reading Date",
    "reqd": 1
+  },
+  {
+   "fieldname": "recorded_at",
+   "fieldtype": "Datetime",
+   "label": "Recorded At",
+   "read_only": 1
+  },
+  {
+   "fetch_from": "contract_service.service_type",
+   "fieldname": "service_type",
+   "fieldtype": "Link",
+   "label": "Service Type",
+   "options": "Service Type",
+   "read_only": 1
+  },
+  {
+   "fieldname": "meter_id",
+   "fieldtype": "Data",
+   "label": "Meter ID"
+  },
+  {
+   "fieldname": "meter_max_reading",
+   "fieldtype": "Float",
+   "label": "Meter Max Reading",
+   "read_only": 1
   },
   {
    "fieldname": "readings_section",
@@ -64,6 +151,19 @@
    "reqd": 1
   },
   {
+   "default": "0",
+   "fieldname": "is_rollover",
+   "fieldtype": "Check",
+   "label": "Odometer Rollover"
+  },
+  {
+   "default": "0",
+   "fieldname": "is_late_reading",
+   "fieldtype": "Check",
+   "label": "Is Late Reading",
+   "read_only": 1
+  },
+  {
    "fieldname": "column_break_10",
    "fieldtype": "Column Break"
   },
@@ -74,6 +174,17 @@
    "read_only": 1
   },
   {
+   "fieldname": "exception_reason",
+   "fieldtype": "Small Text",
+   "label": "Exception Reason",
+   "mandatory_depends_on": "eval:doc.is_late_reading || doc.is_rollover"
+  },
+  {
+   "fieldname": "remarks",
+   "fieldtype": "Small Text",
+   "label": "Remarks"
+  },
+  {
    "fieldname": "amended_from",
    "fieldtype": "Link",
    "label": "Amended From",
@@ -81,34 +192,11 @@
    "options": "Meter Reading",
    "print_hide": 1,
    "read_only": 1
-  },
-  {
-   "fetch_from": "service_contract.subscriber",
-   "fieldname": "subscriber",
-   "fieldtype": "Link",
-   "label": "Subscriber",
-   "options": "Subscriber",
-   "read_only": 1
-  },
-  {
-   "fetch_from": "service_contract.full_name",
-   "fieldname": "full_name",
-   "fieldtype": "Data",
-   "label": "Full Name / Company Name",
-   "read_only": 1
-  },
-  {
-   "fieldname": "service_contract",
-   "fieldtype": "Link",
-   "in_list_view": 1,
-   "label": "Service Contract",
-   "options": "Service Contract",
-   "reqd": 1
   }
  ],
  "is_submittable": 1,
  "links": [],
- "modified": "2026-01-30 09:38:58.291155",
+ "modified": "2026-11-25 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "Billing",
  "name": "Meter Reading",
@@ -129,6 +217,88 @@
    "share": 1,
    "submit": 1,
    "write": 1
+  },
+  {
+   "amend": 1,
+   "cancel": 1,
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing Manager",
+   "share": 1,
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing User",
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections Manager"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections User"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance Manager"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance User"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury Manager"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury User"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Auditor"
   }
  ],
  "row_format": "Dynamic",

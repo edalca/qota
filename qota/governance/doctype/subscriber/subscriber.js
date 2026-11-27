@@ -38,11 +38,15 @@ frappe.ui.form.on("Subscriber", {
 function handle_id_logic(frm) {
 	// 1. Dynamic Options for id_type
 	if (frm.doc.subscriber_type === "Juridical Person") {
-		frm.set_df_property("id_type", "options", ["RTN"]);
-		if (frm.doc.id_type !== "RTN") frm.set_value("id_type", "RTN");
+		frm.set_df_property("id_type", "options", ["RTN", "Tax ID", "Other"]);
+		if (!["RTN", "Tax ID", "Other"].includes(frm.doc.id_type)) {
+			frm.set_value("id_type", "RTN");
+		}
 	} else {
-		frm.set_df_property("id_type", "options", ["DNI", "Passport", "Residence Card"]);
-		if (frm.doc.id_type === "RTN") frm.set_value("id_type", "DNI");
+		frm.set_df_property("id_type", "options", ["DNI", "National ID", "Passport", "Residence Card", "Other"]);
+		if (["RTN", "Tax ID"].includes(frm.doc.id_type)) {
+			frm.set_value("id_type", "DNI");
+		}
 	}
 
 	// 2. Automated checks for Nationality and Residency
@@ -59,9 +63,8 @@ function handle_id_logic(frm) {
 		frm.set_value("is_resident", 0);
 		frm.set_df_property("id_number", "max_length", 14);
 	} else {
-		// Passport
 		frm.set_value("is_honduran", 0);
 		frm.set_value("is_resident", 0);
-		frm.set_df_property("id_number", "max_length", 20);
+		frm.set_df_property("id_number", "max_length", 30);
 	}
 }

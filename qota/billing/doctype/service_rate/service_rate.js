@@ -2,41 +2,127 @@
 // For license information, please see license.txt
 
 frappe.ui.form.on("Service Rate", {
+	onload: function (frm) {
+		frm.set_query("service_category", function () {
+			const filters = { is_active: 1 };
+			if (frm.doc.service_type) {
+				filters.service_type = frm.doc.service_type;
+			}
+			return { filters };
+		});
+
+		frm.set_query("contract_service", function () {
+			const filters = {};
+			if (frm.doc.service_type) {
+				filters.service_type = frm.doc.service_type;
+			}
+			return { filters };
+		});
+	},
+
 	refresh: function (frm) {
-		// Nada crítico al cargar, pero dejamos el bloque listo
+		if (
+			frm.doc.docstatus === 1 &&
+			frm.doc.rate_scope === "Individual" &&
+			!frm.doc.effective_to &&
+			(frappe.user_roles.includes("System Manager") ||
+				frappe.user_roles.includes("Billing Manager"))
+		) {
+			frm.add_custom_button(
+				__("End Rate Agreement"),
+				() => {
+					const dialog = new frappe.ui.Dialog({
+						title: __("End Rate Agreement"),
+						fields: [
+							{
+								fieldname: "effective_to",
+								fieldtype: "Date",
+								label: __("Effective To"),
+								reqd: 1,
+								default: frappe.datetime.get_today(),
+							},
+							{
+								fieldname: "reason",
+								fieldtype: "Small Text",
+								label: __("Reason"),
+								reqd: 1,
+							},
+						],
+						primary_action_label: __("End Agreement"),
+						primary_action(values) {
+							frappe.call({
+								method: "qota.billing.doctype.service_rate.service_rate.end_individual_rate",
+								args: {
+									rate_name: frm.doc.name,
+									effective_to: values.effective_to,
+									reason: values.reason,
+								},
+								freeze: true,
+								callback: (r) => {
+									if (r.message) {
+										dialog.hide();
+										frappe.show_alert({
+											message: __("Rate agreement ended cleanly."),
+											indicator: "green",
+										});
+										frm.reload_doc();
+									}
+								},
+							});
+						},
+					});
+					dialog.show();
+				},
+				__("Actions"),
+			);
+		}
+	},
+
+	rate_scope: function (frm) {
+		if (frm.doc.rate_scope === "Standard") {
+			frm.set_value("contract_service", "");
+		} else {
+			frm.set_value("service_category", "");
+		}
+	},
+
+	service_category: function (frm) {
+		if (frm.doc.service_category && !frm.doc.service_type) {
+			frappe.db.get_value("Service Category", frm.doc.service_category, "service_type").then((r) => {
+				if (r.message && r.message.service_type) {
+					frm.set_value("service_type", r.message.service_type);
+				}
+			});
+		}
+	},
+
+	contract_service: function (frm) {
+		if (frm.doc.contract_service) {
+			frappe.db.get_value("Contract Service", frm.doc.contract_service, "service_type").then((r) => {
+				if (r.message && r.message.service_type) {
+					frm.set_value("service_type", r.message.service_type);
+				}
+			});
+		}
 	},
 
 	min_consumption: function (frm) {
-		// Si cambia el consumo mínimo incluido (ej. 15 m3),
-		// sugerimos que el primer rango empiece desde ahí.
 		if (frm.doc.ranges && frm.doc.ranges.length > 0) {
-			let first_row = frm.doc.ranges[0];
+			const first_row = frm.doc.ranges[0];
 			if (first_row.from_unit == 0 || !first_row.from_unit) {
-				frappe.model.set_value(
-					first_row.doctype,
-					first_row.name,
-					"from_unit",
-					frm.doc.min_consumption,
-				);
+				frappe.model.set_value(first_row.doctype, first_row.name, "from_unit", frm.doc.min_consumption);
 			}
 		}
 	},
 });
 
 frappe.ui.form.on("Service Rate Consumption Range", {
-	// Cuando se agrega una nueva fila a la tabla de rangos
 	ranges_add: function (frm, cdt, cdn) {
-		let grid_rows = frm.doc.ranges;
-		let new_row = locals[cdt][cdn];
-
-		// Si es la primera fila, sugerimos empezar desde el Consumo Mínimo del encabezado
-		if (grid_rows.length == 1) {
+		const grid_rows = frm.doc.ranges;
+		if (grid_rows.length === 1) {
 			frappe.model.set_value(cdt, cdn, "from_unit", frm.doc.min_consumption || 0);
 		} else {
-			// Si ya hay filas, buscamos la anterior para seguir la secuencia
-			// El array grid_rows incluye la nueva fila al final, así que buscamos la penúltima
-			let prev_row = grid_rows[grid_rows.length - 2];
-
+			const prev_row = grid_rows[grid_rows.length - 2];
 			if (prev_row && prev_row.to_unit) {
 				frappe.model.set_value(cdt, cdn, "from_unit", prev_row.to_unit);
 			} else {
@@ -50,9 +136,7 @@ frappe.ui.form.on("Service Rate Consumption Range", {
 	},
 
 	to_unit: function (frm, cdt, cdn) {
-		let row = locals[cdt][cdn];
-
-		// Validación visual rápida: To > From
+		const row = locals[cdt][cdn];
 		if (row.to_unit && row.from_unit && row.to_unit <= row.from_unit) {
 			frappe.msgprint({
 				title: __("Logic Error"),
@@ -62,7 +146,7 @@ frappe.ui.form.on("Service Rate Consumption Range", {
 				]),
 				indicator: "red",
 			});
-			frappe.model.set_value(cdt, cdn, "to_unit", ""); // Limpiar para obligar a corregir
+			frappe.model.set_value(cdt, cdn, "to_unit", "");
 		}
 	},
 });

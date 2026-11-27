@@ -7,15 +7,16 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import add_days, flt, fmt_money, formatdate, getdate, today
 
-from qota.governance.doctype.service_contract.service_contract import update_contract_property
+from qota.governance.doctype.contract_service.contract_service import suspend_service
+
+
+_LEGACY_MSG = _(
+	"Service Suspension has been operationally replaced by Service Status Cycle. Create and manage service suspensions in Service Status Cycle."
+)
 
 
 class ServiceSuspension(Document):
-	"""
-	Manages service suspension.
-	Updates contract status and records final readings only
-	for metered services.
-	"""
+	"""Legacy service suspension schema kept read-only for historical data and migration."""
 
 	# begin: auto-generated types
 	# This code is auto-generated. Do not modify anything in this block.
@@ -43,6 +44,8 @@ class ServiceSuspension(Document):
 	# end: auto-generated types
 
 	def validate(self) -> None:
+		if not (frappe.flags.get("in_patch") or self.flags.get("_allow_legacy_migration")):
+			frappe.throw(_LEGACY_MSG)
 		self.validate_contract_eligibility()
 		self.validate_posting_date()
 		self.validate_suspension_rules()
@@ -71,12 +74,30 @@ class ServiceSuspension(Document):
 
 	def validate_contract_eligibility(self) -> None:
 		"""Checks if the contract is Active and ready for suspension."""
-		status = frappe.db.get_value("Service Contract", self.service_contract, "status", for_update=True)
-		if status == "Suspended" and self.is_new():
-			frappe.throw(_("Contract {0} is already suspended.").format(self.service_contract))
+		contract = frappe.db.get_value(
+			"Service Contract",
+			self.service_contract,
+			["docstatus", "status", "suspended_since"],
+			as_dict=True,
+			for_update=True,
+		)
+		if not contract or contract.docstatus != 1 or contract.status in ("Draft", "Closed", "Cancelled"):
+			frappe.throw(
+				_("Cannot suspend a contract in '{0}' status.").format(
+					contract.status if contract else "Unknown"
+				)
+			)
 
-		if status in ["Closed", "Cancelled"]:
-			frappe.throw(_("Cannot suspend a contract in '{0}' status.").format(status))
+		if self.is_new():
+			if contract.status == "Suspended" or contract.suspended_since:
+				frappe.throw(_("Contract {0} is already suspended.").format(self.service_contract))
+			services = frappe.get_all(
+				"Contract Service",
+				filters={"service_contract": self.service_contract, "status": ["!=", "Terminated"]},
+				fields=["name", "status"],
+			)
+			if services and not any(s.status == "Active" for s in services):
+				frappe.throw(_("Contract {0} has no Active services to suspend.").format(self.service_contract))
 
 		duplicate_order = frappe.db.exists(
 			"Service Suspension",
@@ -247,11 +268,17 @@ class ServiceSuspension(Document):
 					)
 				)
 
+	def before_submit(self) -> None:
+		if not (frappe.flags.get("in_patch") or self.flags.get("_allow_legacy_migration")):
+			frappe.throw(_LEGACY_MSG)
+
 	def on_submit(self) -> None:
 		if self.status == "Draft":
 			self.db_set("status", "Scheduled")
 
 	def before_cancel(self) -> None:
+		if not (frappe.flags.get("in_patch") or self.flags.get("_allow_legacy_migration")):
+			frappe.throw(_LEGACY_MSG)
 		if self.status == "Executed" or self.executed_date:
 			frappe.throw(_("An executed suspension cannot be cancelled."))
 		self._throw_if_fine_has_payments()
@@ -261,16 +288,18 @@ class ServiceSuspension(Document):
 		if not self.service_fine:
 			return
 
-		paid_amount = frappe.db.get_value(
+		dle = frappe.db.get_value(
 			"Debt Ledger Entry",
 			{
 				"reference_doctype": "Service Fine",
 				"reference_name": self.service_fine,
-				"docstatus": 1,
+				"docstatus": ["!=", 2],
 			},
-			"paid_amount",
+			["paid_amount", "advance_applied_amount", "refinanced_amount"],
+			as_dict=True,
 		)
-		if flt(paid_amount) <= 0:
+		settled = flt(dle.paid_amount) + flt(dle.advance_applied_amount) + flt(dle.refinanced_amount) if dle else 0
+		if settled <= 0:
 			return
 
 		frappe.throw(
@@ -279,67 +308,19 @@ class ServiceSuspension(Document):
 				"Cancel the related Payment Receipts first."
 			).format(
 				self.service_fine,
-				frappe.format_value(paid_amount, {"fieldtype": "Currency"}),
+				frappe.format_value(settled, {"fieldtype": "Currency"}),
 			)
 		)
 
 	def on_cancel(self) -> None:
-		update_contract_property(
-			service_contract=self.service_contract,
-			update_type="Status",
-			data={
-				"new_status": "Active",
-				"suspension_reason": None,
-				"date": today(),
-				"description": _("Suspension order {0} cancelled. Restoring activity markers.").format(
-					self.name
-				),
-			},
-		)
-
-		frappe.db.set_value(
-			"Service Contract", self.service_contract, {"suspended_since": None, "suspension_reason": ""}
-		)
-
-		# Scheduled orders have not produced a technical reading. Existing
-		# readings of the contract belong to independent billing operations.
+		# Scheduled orders have not modified Contract Service or Contract status.
 		self.db_set("status", "Draft")
 
-	def cancel_linked_meter_readings(self) -> None:
-		"""
-		Finds and cancels any submitted Meter Reading created
-		by this suspension order.
-		"""
-		linked_readings = frappe.get_all(
-			"Meter Reading",
-			filters={
-				"service_contract": self.service_contract,
-				"docstatus": 1,
-			},
-			pluck="name",
-		)
-
-		for reading_name in linked_readings:
-			try:
-				reading_doc = frappe.get_doc("Meter Reading", reading_name)
-				reading_doc.cancel()
-				frappe.msgprint(_("Meter Reading {0} has been cancelled.").format(reading_name), alert=True)
-			except Exception:
-				frappe.log_error(
-					message=frappe.get_traceback(),
-					title=_("Error cancelling meter reading {0} during suspension rollback").format(
-						reading_name
-					),
-				)
-
-	@frappe.whitelist()
+	@frappe.whitelist(methods=["POST"])
 	def execute_suspension_logic(self, final_reading: float, executed_date: str) -> None:
-		"""
-		Finalizes the technical process.
-
-		Updates the Service Contract status to 'Suspended' and mirrors
-		the specific reason for better administrative visibility.
-		"""
+		"""Retired legacy endpoint."""
+		if not (frappe.flags.get("in_patch") or self.flags.get("_allow_legacy_migration")):
+			frappe.throw(_LEGACY_MSG)
 		self.check_permission("write")
 		self.reload()
 		contract = frappe.db.get_value("Service Contract", self.service_contract, ["docstatus", "status"], as_dict=True, for_update=True)
@@ -357,24 +338,49 @@ class ServiceSuspension(Document):
 		self.status = "Executed"
 		self.validate_technical_execution()
 
-		update_contract_property(
-			service_contract=self.service_contract,
-			update_type="Status",
-			data={
-				"new_status": "Suspended",
-				"suspension_reason": self.suspension_type,
-				"date": self.executed_date,
-				"description": _("Service suspended technically on {0}. Effective since {1}.").format(
-					formatdate(self.executed_date), formatdate(self.effective_date)
-				),
-			},
-		)
-
+		contract_doc = frappe.get_doc("Service Contract", self.service_contract)
 		frappe.db.set_value(
 			"Service Contract",
 			self.service_contract,
-			{"suspended_since": self.effective_date, "reactivation_date": None},
+			{
+				"suspended_since": self.effective_date,
+				"reactivation_date": None,
+				"suspension_reason": self.suspension_type,
+			},
+			update_modified=False,
 		)
+		contract_doc.add_log_entry(
+			change_type="Status Change",
+			field="Service Suspension",
+			description=_("Service suspended technically on {0}. Effective since {1}.").format(
+				formatdate(self.executed_date), formatdate(self.effective_date)
+			),
+			op_date=self.executed_date,
+			reference_doctype=self.doctype,
+			reference_name=self.name,
+		)
+
+		active_services = frappe.get_all(
+			"Contract Service",
+			filters={"service_contract": self.service_contract, "status": "Active"},
+			fields=["name", "service_type"],
+			order_by="creation asc, name asc",
+		)
+		suspendable = [
+			s
+			for s in active_services
+			if frappe.get_doc("Service Type", s.service_type).allows_suspension_reason(self.suspension_type)
+		]
+		if len(suspendable) == 1:
+			suspend_service(
+				contract_service=suspendable[0].name,
+				effective_date=self.executed_date,
+				reason=self.suspension_type,
+				reference_doctype=self.doctype,
+				reference_name=self.name,
+				final_reading=self.final_reading,
+				notes=self.remarks,
+			)
 
 		if self.billing_basis == "Metered":
 			self.create_technical_reading()
@@ -386,6 +392,17 @@ class ServiceSuspension(Document):
 		"""Generates a Meter Reading document to stop the billing cycle."""
 		reading = frappe.new_doc("Meter Reading")
 		reading.service_contract = self.service_contract
+		if getattr(self, "contract_service", None):
+			reading.contract_service = self.contract_service
+		else:
+			metered_cs = frappe.get_all(
+				"Contract Service",
+				filters={"service_contract": self.service_contract, "billing_basis": "Metered"},
+				pluck="name",
+			)
+			if len(metered_cs) == 1:
+				reading.contract_service = metered_cs[0]
+		reading.reading_type = "Suspension Cut"
 		reading.reading_date = self.executed_date
 		reading.current_reading = self.final_reading
 		reading.remarks = _("Closure reading (Suspension {0})").format(self.name)

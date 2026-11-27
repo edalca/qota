@@ -6,11 +6,16 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt, getdate
 
-from qota.billing.doctype.debt_ledger_entry.debt_ledger_entry import (
+from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
 	clear_and_delete_debt,
 	make_debt_ledger_entry,
 )
-from qota.governance.doctype.service_contract.service_contract import update_contract_property
+from qota.governance.doctype.contract_service.contract_service import reconnect_service
+
+
+_LEGACY_MSG = _(
+	"Service Reconnection has been operationally replaced by Service Status Cycle. Issue and execute reconnections from Service Status Cycle."
+)
 
 
 class ServiceReconnection(Document):
@@ -37,10 +42,20 @@ class ServiceReconnection(Document):
 	# end: auto-generated types
 
 	def validate(self) -> None:
-		"""Runs business logic before submission."""
+		"""Retired operational controller; blocked outside migration."""
+		if not (frappe.flags.get("in_patch") or self.flags.get("_allow_legacy_migration")):
+			frappe.throw(_LEGACY_MSG)
 		self.validate_contract_status()
 		self.enforce_fee_rules()
 		self.set_default_remarks()
+
+	def before_submit(self) -> None:
+		if not (frappe.flags.get("in_patch") or self.flags.get("_allow_legacy_migration")):
+			frappe.throw(_LEGACY_MSG)
+
+	def before_cancel(self) -> None:
+		if not (frappe.flags.get("in_patch") or self.flags.get("_allow_legacy_migration")):
+			frappe.throw(_LEGACY_MSG)
 
 	def set_default_remarks(self) -> None:
 		"""Populate remarks with a default message if not already set."""
@@ -69,10 +84,26 @@ class ServiceReconnection(Document):
 		)
 
 	def validate_contract_status(self) -> None:
-		"""Ensures the contract is actually suspended."""
-		contract = frappe.db.get_value("Service Contract", self.service_contract,
-			["docstatus", "status", "suspended_since"], as_dict=True, for_update=True)
-		if not contract or contract.docstatus != 1 or contract.status != "Suspended":
+		"""Ensures the contract has an active executed suspension eligible for reconnection."""
+		contract = frappe.db.get_value(
+			"Service Contract",
+			self.service_contract,
+			["docstatus", "status", "suspended_since"],
+			as_dict=True,
+			for_update=True,
+		)
+		has_suspended_service = bool(
+			frappe.db.exists(
+				"Contract Service",
+				{"service_contract": self.service_contract, "status": "Suspended"},
+			)
+		)
+		if (
+			not contract
+			or contract.docstatus != 1
+			or contract.status in ("Draft", "Closed", "Cancelled")
+			or (contract.status != "Suspended" and not contract.suspended_since and not has_suspended_service)
+		):
 			frappe.throw(
 				_("Contract {0} is not suspended. Reconnection not applicable.").format(self.service_contract)
 			)
@@ -153,6 +184,8 @@ class ServiceReconnection(Document):
 		self.validate_contract_status()
 		current = frappe.db.get_value(self.doctype, self.name,
 			["docstatus", "status", "execution_date"], as_dict=True, for_update=True)
+		if not (frappe.flags.get("in_patch") or self.flags.get("_allow_legacy_migration")):
+			frappe.throw(_LEGACY_MSG)
 		if not current or current.docstatus != 1 or current.execution_date or current.status not in ["Paid", "Scheduled"]:
 			frappe.throw(_("Cannot execute. Payment is required for this reconnection."))
 		self.reload()
@@ -173,18 +206,42 @@ class ServiceReconnection(Document):
 		self.status = "Executed"
 		self.save()
 		service_contract = frappe.get_doc("Service Suspension", self.service_suspension).service_contract
-		# Restore Contract Status
-		update_contract_property(
-			service_contract=service_contract,
-			update_type="Status",
-			data={
-				"new_status": "Active",
-				"date": self.execution_date,
-				"suspension_reason": None,
-				"description": _("Service restored via technical order {0}").format(self.name),
+		contract_doc = frappe.get_doc("Service Contract", service_contract)
+		frappe.db.set_value(
+			"Service Contract",
+			service_contract,
+			{
+				"status": "Active",
+				"reactivation_date": self.execution_date,
+				"suspended_since": None,
+				"suspension_reason": "",
 			},
+			update_modified=False,
 		)
-		frappe.db.set_value("Service Contract", service_contract, "reactivation_date", self.execution_date)
+		contract_doc.add_log_entry(
+			change_type="Status Change",
+			field="Service Reconnection",
+			description=_("Service restored via technical order {0}").format(self.name),
+			op_date=self.execution_date,
+			reference_doctype=self.doctype,
+			reference_name=self.name,
+		)
+
+		suspended_services = frappe.get_all(
+			"Contract Service",
+			filters={"service_contract": service_contract, "status": "Suspended"},
+			pluck="name",
+			order_by="creation asc, name asc",
+		)
+		if len(suspended_services) == 1:
+			reconnect_service(
+				contract_service=suspended_services[0],
+				effective_date=self.execution_date,
+				reference_doctype=self.doctype,
+				reference_name=self.name,
+				initial_reading=self.initial_reading,
+				notes=self.remarks,
+			)
 		# Create meter reading if metered
 		if self.billing_basis == "Metered":
 			self.create_start_reading()
@@ -193,9 +250,23 @@ class ServiceReconnection(Document):
 
 	def create_start_reading(self) -> None:
 		"""Starts the new billing cycle with a fresh reading."""
-		service_contract = frappe.get_doc("Service Suspension", self.service_suspension).service_contract
+		suspension = frappe.get_doc("Service Suspension", self.service_suspension)
+		service_contract = suspension.service_contract
 		reading = frappe.new_doc("Meter Reading")
 		reading.service_contract = service_contract
+		if getattr(self, "contract_service", None):
+			reading.contract_service = self.contract_service
+		elif getattr(suspension, "contract_service", None):
+			reading.contract_service = suspension.contract_service
+		else:
+			metered_cs = frappe.get_all(
+				"Contract Service",
+				filters={"service_contract": service_contract, "billing_basis": "Metered"},
+				pluck="name",
+			)
+			if len(metered_cs) == 1:
+				reading.contract_service = metered_cs[0]
+		reading.reading_type = "Reconnection Start"
 		reading.reading_date = self.execution_date
 		reading.current_reading = self.initial_reading
 		reading.remarks = _("Start reading (Reconnection Order {0})").format(self.name)

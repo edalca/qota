@@ -16,15 +16,15 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.16.0\n"
 
-#: qota/billing/report/aging_report/aging_report.py:22
+#: qota/collections/report/aging_report/aging_report.py:22
 msgid "31-60 Days"
 msgstr ""
 
-#: qota/billing/report/aging_report/aging_report.py:23
+#: qota/collections/report/aging_report/aging_report.py:23
 msgid "61-90 Days"
 msgstr ""
 
-#: qota/billing/report/aging_report/aging_report.py:24
+#: qota/collections/report/aging_report/aging_report.py:24
 msgid "91+ Days"
 msgstr ""
 
@@ -226,7 +226,7 @@ msgstr ""
 
 #. Name of a report
 #. Label of a Workspace Sidebar Item
-#: qota/billing/report/aging_report/aging_report.json
+#: qota/collections/report/aging_report/aging_report.json
 #: qota/workspace_sidebar/billing.json
 msgid "Aging Report"
 msgstr ""
@@ -586,7 +586,7 @@ msgstr ""
 #: qota/billing/doctype/connection_bill/connection_bill_list.js:43
 #: qota/billing/doctype/monthly_bill/monthly_bill_list.js:46
 #: qota/billing/doctype/payment_receipt/payment_receipt_list.js:43
-#: qota/billing/report/aging_report/aging_report.py:73
+#: qota/collections/report/aging_report/aging_report.py:73
 #: qota/governance/doctype/service_contract/service_contract_list.js:41
 #: qota/governance/doctype/service_reconnection/service_reconnection_list.js:41
 #: qota/governance/doctype/service_suspension/service_suspension_list.js:41
@@ -832,7 +832,7 @@ msgstr ""
 #: qota/billing/print_format/annual_payment_breakdown/annual_payment_breakdown.html:119
 #: qota/billing/print_format/payment_receipt/payment_receipt.html:225
 #: qota/billing/report/advances_and_surplus/advances_and_surplus.py:26
-#: qota/billing/report/aging_report/aging_report.py:17
+#: qota/collections/report/aging_report/aging_report.py:17
 #: qota/governance/print_format/delinquency_notice/delinquency_notice.html:49
 #: qota/governance/print_format/service_suspension_notice/service_suspension_notice.html:42
 #: qota/governance/report/delinquent_subscribers/delinquent_subscribers.py:19
@@ -911,7 +911,7 @@ msgstr ""
 msgid "Currency"
 msgstr ""
 
-#: qota/billing/report/aging_report/aging_report.py:21
+#: qota/collections/report/aging_report/aging_report.py:21
 msgid "Current (1-30)"
 msgstr ""
 
@@ -1973,7 +1973,7 @@ msgstr ""
 #: qota/billing/print_format/annual_coupon_book/annual_coupon_book.html:179
 #: qota/billing/print_format/annual_coupon_book/annual_coupon_book.html:218
 #: qota/billing/print_format/annual_payment_breakdown/annual_payment_breakdown.html:129
-#: qota/billing/report/aging_report/aging_report.py:19
+#: qota/collections/report/aging_report/aging_report.py:19
 #: qota/public/js/utils.js:41
 msgid "Location"
 msgstr ""
@@ -3118,7 +3118,7 @@ msgstr ""
 msgid "Spaces are not allowed in the ID Number."
 msgstr ""
 
-#: qota/billing/report/aging_report/aging_report.js:15
+#: qota/collections/report/aging_report/aging_report.js:15
 msgid "Specific Premises"
 msgstr ""
 
@@ -3247,7 +3247,7 @@ msgstr ""
 #. Label of the full_name (Data) field in DocType 'Service Contract'
 #: qota/billing/doctype/connection_bill/connection_bill.json
 #: qota/billing/doctype/monthly_bill/monthly_bill_list.js:112
-#: qota/billing/report/aging_report/aging_report.py:18
+#: qota/collections/report/aging_report/aging_report.py:18
 #: qota/governance/doctype/service_contract/service_contract.json
 #: qota/governance/report/delinquent_subscribers/delinquent_subscribers.py:26
 #: qota/governance/report/scheduled_suspensions/scheduled_suspensions.py:26
@@ -3483,7 +3483,7 @@ msgstr ""
 msgid "To (m3)"
 msgstr ""
 
-#: qota/billing/report/aging_report/aging_report.js:8
+#: qota/collections/report/aging_report/aging_report.js:8
 #: qota/billing/report/customer_statement/customer_statement.js:20
 #: qota/billing/report/daily_collection/daily_collection.js:14
 msgid "To Date"
@@ -3525,7 +3525,7 @@ msgstr ""
 msgid "Total Contracts Processed"
 msgstr ""
 
-#: qota/billing/report/aging_report/aging_report.py:20
+#: qota/collections/report/aging_report/aging_report.py:20
 #: qota/governance/print_format/delinquency_notice/delinquency_notice.html:110
 #: qota/governance/report/delinquent_subscribers/delinquent_subscribers.py:56
 #: qota/governance/report/scheduled_suspensions/scheduled_suspensions.py:182

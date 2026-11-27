@@ -20,11 +20,61 @@ WATER_ISSUE_REPORT_LINK = dict(
 )
 _LINK_CHECK_FIELDS = ('child', 'indent', 'hidden', 'open_in_new_tab')
 
+DOMAIN_ROLES = (
+	'Governance Manager',
+	'Governance User',
+	'Billing Manager',
+	'Billing User',
+	'Collections Manager',
+	'Collections User',
+	'Treasury Manager',
+	'Treasury User',
+	'Auditor',
+)
+
 
 def after_install():
-	"""Ensure Qota navigation links and titles are applied after install or migrate."""
+	"""Ensure Qota domain roles, fixed catalogs, and navigation are installed."""
+	ensure_roles()
+	ensure_native_charge_types()
+	ensure_weekdays()
 	ensure_navigation()
 	frappe.db.commit()
+
+
+def ensure_native_charge_types():
+	"""Ensure unique native Connection and Reconnection Service Charge Type concepts exist."""
+	from qota.billing.doctype.service_charge_type.service_charge_type import (
+		ensure_native_charge_types as _ensure_native_charge_types,
+	)
+
+	_ensure_native_charge_types()
+
+
+def ensure_weekdays():
+	"""Seed the fixed Monday–Sunday catalog."""
+	from qota.governance.service_policy_weekdays import WEEKDAY_NAMES
+
+	for weekday in WEEKDAY_NAMES:
+		if not frappe.db.exists("Weekday", weekday):
+			doc = frappe.get_doc({"doctype": "Weekday", "weekday_name": weekday})
+			doc.flags.seeding_weekday = True
+			doc.insert(ignore_permissions=True)
+
+
+def ensure_roles():
+	"""Create the nine native Qota domain roles idempotently without altering site-specific roles."""
+	for role_name in DOMAIN_ROLES:
+		if not frappe.db.exists('Role', role_name):
+			frappe.get_doc(
+				{
+					'doctype': 'Role',
+					'role_name': role_name,
+					'desk_access': 1,
+					'is_custom': 0,
+					'disabled': 0,
+				}
+			).insert(ignore_permissions=True)
 
 
 def _is_water_issue_report_link(row):
@@ -75,11 +125,60 @@ def _ensure_water_issue_report_link(doc):
 def ensure_navigation():
 	if frappe.db.exists('Sidebar', 'Subscribers'):
 		doc = frappe.get_doc('Sidebar', 'Subscribers')
-		changed = _ensure_water_issue_report_link(doc)
-		matching = [r for r in doc.items if r.link_type == 'DocType' and r.link_to == 'Institutional Settings']
-		if not matching:
-			doc.append('items', dict(type='Link', label='Governance Settings', link_type='DocType',
-				link_to='Institutional Settings', child=0, indent=0, icon='settings', open_in_new_tab=1))
+		changed = False
+		legacy_rows = [
+			r
+			for r in doc.items
+			if r.link_type == 'DocType' and r.link_to in ('Service Suspension', 'Service Reconnection')
+		]
+		for row in legacy_rows:
+			doc.remove(row)
+			changed = True
+		bounds = _operations_child_end(doc.items)
+		if bounds is not None:
+			section, end = bounds
+			has_cycle = any(
+				r.link_type == 'DocType' and r.link_to == 'Service Status Cycle' for r in doc.items
+			)
+			if not has_cycle:
+				insert_pos = next(
+					(
+						i
+						for i, r in enumerate(doc.items)
+						if _is_water_issue_report_link(r)
+					),
+					end,
+				)
+				doc.append(
+					'items',
+					{
+						'type': 'Link',
+						'label': 'Service Status Cycle',
+						'link_type': 'DocType',
+						'link_to': 'Service Status Cycle',
+						'child': 1,
+						'indent': 0,
+						'icon': 'git-branch',
+						'hidden': 0,
+						'open_in_new_tab': 1,
+					},
+					position=insert_pos,
+				)
+				changed = True
+		if _ensure_water_issue_report_link(doc):
+			changed = True
+		settings = next(
+			(row for row in doc.items if row.type == 'Section Break' and row.label == 'Settings'), None
+		)
+		if settings and not any(
+			row.link_type == 'DocType' and row.link_to == 'Institutional Settings' for row in doc.items
+		):
+			doc.append(
+				'items',
+				dict(type='Link', label='Governance Settings', link_type='DocType',
+					link_to='Institutional Settings', child=1, indent=0, icon='settings', open_in_new_tab=1),
+				position=doc.items.index(settings) + 1,
+			)
 			changed = True
 		if changed:
 			_save_navigation(doc)

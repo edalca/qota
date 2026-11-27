@@ -4,7 +4,7 @@ frappe.listview_settings["Meter Reading"] = {
 	},
 
 	refresh: function (listview) {
-		let premises_ids = listview.data
+		const premises_ids = listview.data
 			.map((d) => d.premises)
 			.filter((id) => id && !listview.premises_data[id]);
 
@@ -29,24 +29,21 @@ frappe.listview_settings["Meter Reading"] = {
 	},
 
 	formatters: {
-		premises(val, df, doc) {
+		premises(val) {
+			const safeVal = frappe.utils.escape_html(val || "");
 			const listview = cur_list;
 			const data = listview.premises_data ? listview.premises_data[val] : null;
-
 			if (data) {
-				const labelBlk = __("Block");
-				const labelHse = __("House Number");
-
+				const safeBlock = frappe.utils.escape_html(data.block || "");
+				const safeHouse = frappe.utils.escape_html(data.house_number || "");
 				return `
-                    <div style="line-height: 1.4;">
-                        <span>${val}</span><br>
-                        <small>
-                         ${labelBlk} ${data.block}, ${labelHse} ${data.house_number}
-                        </small>
-                    </div>
-                `;
+					<div style="line-height: 1.4;">
+						<span>${safeVal}</span><br>
+						<small>${__("Block")}: ${safeBlock}, ${__("House Number")}: ${safeHouse}</small>
+					</div>
+				`;
 			}
-			return `<span class="text-muted">${val}...</span>`;
+			return `<span class="text-muted">${safeVal}...</span>`;
 		},
 	},
 };

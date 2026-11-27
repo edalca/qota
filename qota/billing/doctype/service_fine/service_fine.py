@@ -6,16 +6,31 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt
 
-from qota.billing.doctype.debt_ledger_entry.debt_ledger_entry import (
+from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
 	clear_and_delete_debt,
 	make_debt_ledger_entry,
 )
 
 
+_LEGACY_MSG = _(
+	"Service Fine has been operationally replaced by Service Charge. Record new fines and surcharges in Service Charge."
+)
+
+
 class ServiceFine(Document):
 	def validate(self):
+		if not (frappe.flags.get("in_patch") or self.flags.get("_allow_legacy_migration")):
+			frappe.throw(_LEGACY_MSG)
 		if flt(self.amount) <= 0:
 			frappe.throw(_("The fine amount must be greater than zero."))
+
+	def before_submit(self):
+		if not (frappe.flags.get("in_patch") or self.flags.get("_allow_legacy_migration")):
+			frappe.throw(_LEGACY_MSG)
+
+	def before_cancel(self):
+		if not (frappe.flags.get("in_patch") or self.flags.get("_allow_legacy_migration")):
+			frappe.throw(_LEGACY_MSG)
 
 	def on_submit(self):
 		self.db_set("status", "Unpaid")

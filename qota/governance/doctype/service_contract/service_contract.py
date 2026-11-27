@@ -1,231 +1,427 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
+"""Service Contract controller governing subscriber-premises exclusivity and closure."""
+
 import json
+
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import today
+from frappe.utils import cint, getdate, today
+
+from qota.governance.contract_closure import evaluate_contract_closure
+
+
+_CLOSURE_ROLES = ("System Manager", "Governance Manager")
 
 
 class ServiceContract(Document):
-    # begin: auto-generated types
-    # This code is auto-generated. Do not modify anything in this block.
+	# begin: auto-generated types
+	# This code is auto-generated. Do not modify anything in this block.
 
-    from typing import TYPE_CHECKING
+	from typing import TYPE_CHECKING
 
-    if TYPE_CHECKING:
-        from frappe.types import DF
+	if TYPE_CHECKING:
+		from frappe.types import DF
 
-        amended_from: DF.Link | None
-        billing_basis: DF.Literal["Flat Rate", "Metered"]
-        cistern_capacity: DF.Float
-        end_date: DF.Date | None
-        full_name: DF.Data | None
-        has_cistern: DF.Check
-        meter_id: DF.Data | None
-        premises: DF.Link
-        reactivation_date: DF.Date | None
-        service_category: DF.Link
-        start_date: DF.Date
-        start_reading: DF.Float
-        status: DF.Literal["Active", "Suspended", "Closed", "Cancelled"]
-        subscriber: DF.Link
-        suspended_since: DF.Date | None
-        suspension_reason: DF.Data | None
-    # end: auto-generated types
+		amended_from: DF.Link | None
+		billing_basis: DF.Literal["Flat Rate", "Metered"]
+		cistern_capacity: DF.Float
+		end_date: DF.Date | None
+		full_name: DF.Data | None
+		has_cistern: DF.Check
+		meter_id: DF.Data | None
+		premises: DF.Link
+		reactivation_date: DF.Date | None
+		service_category: DF.Link | None
+		start_date: DF.Date
+		status: DF.Literal["Draft", "Active", "Suspended", "Closed", "Cancelled"]
+		subscriber: DF.Link
+		suspended_since: DF.Date | None
+		suspension_reason: DF.Data | None
+	# end: auto-generated types
 
-    def validate(self):
-        self.check_active_contract_on_save()
+	def validate(self):
+		self.validate_parties()
+		if self.docstatus == 0:
+			self.status = "Draft"
+			self.end_date = None
+			self.check_premises_exclusivity(lock=False)
+		elif self.docstatus == 1:
+			self.guard_submitted_mutations()
 
-    def on_submit(self):
-        self.activate_contract()
-        self.create_activation_log()
+	def before_submit(self):
+		self.validate_parties()
+		self.check_premises_exclusivity(lock=True)
 
-    def on_cancel(self):
-        self.process_cancellation()
+	def on_submit(self):
+		self.db_set("status", "Active")
+		self.add_log_entry(
+			change_type="Contract Activation",
+			field="status",
+			description=_("Initial contract activation and formalization."),
+			op_date=self.start_date,
+			reference_doctype=self.doctype,
+			reference_name=self.name,
+		)
 
-    def check_active_contract_on_save(self):
-        """
-        Ensures that a premise does not have more than one active contract.
-        """
-        if self.status == "Active":
-            filters = {
-                "premises": self.premises,
-                "status": "Active",
-                "docstatus": ["<", 2],
-                "name": ["!=", self.name]
-            }
-            existing = frappe.db.exists("Service Contract", filters)
-            if existing:
-                msg = _("The Premises {0} is already associated with "
-                        "an Active contract: {1}.")
-                frappe.throw(msg.format(self.premises, existing))
+	def before_cancel(self):
+		if self.status == "Closed":
+			frappe.throw(_("A closed Service Contract cannot be cancelled."))
 
-    def activate_contract(self):
-        """Sets the contract status to Active"""
-        self.db_set("status", "Active")
+		active_services = frappe.get_all(
+			"Contract Service",
+			filters={
+				"service_contract": self.name,
+				"status": ["!=", "Pending Activation"],
+			},
+			pluck="name",
+		)
+		if active_services:
+			frappe.throw(
+				_(
+					"Cannot cancel Service Contract {0} because it has services beyond Pending Activation: {1}."
+				).format(self.name, ", ".join(active_services[:5]))
+			)
 
-    def create_activation_log(self):
-        """Creates a log entry for the initial activation."""
-        self.add_log_entry(
-            change_type="Status Change",
-            field="Contract Status",
-            description=_("Initial contract activation and validation.")
-        )
+		pending_services = frappe.get_all(
+			"Contract Service",
+			filters={"service_contract": self.name},
+			pluck="name",
+		)
+		if pending_services:
+			frappe.throw(
+				_(
+					"Delete or terminate pending Contract Service records ({0}) before cancelling this contract."
+				).format(", ".join(pending_services[:5]))
+			)
 
-    def process_cancellation(self):
-        """Updates status"""
-        self.db_set("status", "Cancelled")
+		for doctype in ("Debt Ledger Entry", "Monthly Bill", "Connection Bill", "Payment Receipt", "Debt Refinancing"):
+			if frappe.db.exists(doctype, {"service_contract": self.name, "docstatus": ["<", 2]}):
+				frappe.throw(
+					_("Cannot cancel Service Contract {0} while {1} records exist.").format(
+						self.name, _(doctype)
+					)
+				)
 
-    def add_log_entry(self, change_type, field, description, op_date=None):
-        """
-        Helper method to create a Service Contract Log entry.
-        """
-        log = frappe.new_doc("Service Contract Log")
-        log.service_contract = self.name
-        log.operation_date = op_date or today()
-        log.change_type = change_type
-        log.field_changed = field
-        log.description = description
-        log.insert(ignore_permissions=True)
+	def on_cancel(self):
+		self.db_set("status", "Cancelled")
+		self.add_log_entry(
+			change_type="Contract Cancellation",
+			field="status",
+			description=_("Service Contract cancelled."),
+			reference_doctype=self.doctype,
+			reference_name=self.name,
+		)
+
+	def validate_parties(self):
+		if not self.subscriber:
+			frappe.throw(_("Subscriber is required."))
+		if not self.premises:
+			frappe.throw(_("Premises is required."))
+
+		if not frappe.db.exists("Subscriber", self.subscriber):
+			frappe.throw(_("Subscriber {0} does not exist.").format(self.subscriber))
+		sub_status = frappe.db.get_value("Subscriber", self.subscriber, "status")
+		if self.docstatus == 0 and sub_status and sub_status != "Active":
+			frappe.throw(_("Subscriber {0} must be Active to formalize a contract.").format(self.subscriber))
+
+		if not frappe.db.exists("Premises", self.premises):
+			frappe.throw(_("Premises {0} does not exist.").format(self.premises))
+		prem_status = frappe.db.get_value("Premises", self.premises, "status")
+		if self.docstatus == 0 and prem_status and prem_status != "Active":
+			frappe.throw(_("Premises {0} must be Active to formalize a contract.").format(self.premises))
+
+	def check_premises_exclusivity(self, lock: bool = False):
+		"""Ensure a Premises has at most one active non-closed, non-cancelled formalized contract."""
+		if lock:
+			frappe.db.sql("SELECT name FROM `tabPremises` WHERE name = %s FOR UPDATE", (self.premises,))
+
+		for_update = " FOR UPDATE" if lock else ""
+		existing = frappe.db.sql(
+			f"""
+			SELECT name, status
+			FROM `tabService Contract`
+			WHERE premises = %s
+			  AND docstatus = 1
+			  AND status NOT IN ('Closed', 'Cancelled')
+			  AND name != %s
+			ORDER BY name ASC
+			LIMIT 1
+			{for_update}
+			""",
+			(self.premises, self.name or ""),
+			as_dict=True,
+		)
+		if existing:
+			frappe.throw(
+				_("Premises {0} is already occupied by active contract {1} ({2}).").format(
+					self.premises, existing[0].name, _(existing[0].status)
+				)
+			)
+
+	def guard_submitted_mutations(self):
+		"""Prevent bypassing close_contract or altering immutable parties after submit."""
+		if self.flags.get("_authorized_contract_mutation"):
+			return
+
+		previous = frappe.get_doc("Service Contract", self.name)
+		if previous.subscriber != self.subscriber or previous.premises != self.premises:
+			frappe.throw(_("Subscriber and Premises cannot be modified on a submitted contract."))
+		if getdate(previous.start_date) != getdate(self.start_date):
+			frappe.throw(_("Start Date cannot be modified on a submitted contract."))
+		if previous.status != self.status:
+			frappe.throw(
+				_("Contract status cannot be modified directly. Use authorized lifecycle operations.")
+			)
+		prev_end = str(getdate(previous.end_date)) if previous.end_date else None
+		curr_end = str(getdate(self.end_date)) if self.end_date else None
+		if prev_end != curr_end:
+			frappe.throw(_("End Date can only be set through authorized contract closure."))
+
+	def add_log_entry(
+		self,
+		change_type: str,
+		field: str,
+		description: str,
+		op_date=None,
+		reference_doctype: str | None = None,
+		reference_name: str | None = None,
+	):
+		"""Insert an immutable Service Contract Log record with server-derived actor."""
+		log = frappe.new_doc("Service Contract Log")
+		log.service_contract = self.name
+		log.operation_date = op_date or today()
+		log.change_type = change_type
+		log.field_changed = field
+		log.description = description
+		log.reference_doctype = reference_doctype
+		log.reference_name = reference_name
+		log.insert(ignore_permissions=True)
 
 
-@frappe.whitelist()
-def update_contract_property(
-    service_contract: str,
-    update_type: str,
-    data
-) -> str:
-    """
-    Whitelisted function for quick UI updates via Modals.
+@frappe.whitelist(methods=["POST"])
+def close_contract(service_contract: str, closing_date: str, reason: str) -> dict:
+	"""Atomically close a Service Contract after validating all six REQ-GOV-08 conditions."""
+	if frappe.session.user == "Guest":
+		frappe.throw(_("Authentication required."), frappe.PermissionError)
 
-    Now supports tracking specific reasons for suspension to
-    provide better visibility in the Service Contract list.
+	if not any(role in frappe.get_roles() for role in _CLOSURE_ROLES):
+		frappe.throw(_("Only System Manager or Governance Manager can close contracts."), frappe.PermissionError)
 
-    Args:
-        service_contract (str): The name of the Service Contract.
-        update_type (str): Type of update (Cistern, Billing, Status).
-        data (str/dict): JSON string or dict containing the update details.
-    """
-    if isinstance(data, str):
-        data = json.loads(data)
+	doc = frappe.get_doc("Service Contract", service_contract)
+	doc.check_permission("write")
 
-    doc = frappe.get_doc("Service Contract", service_contract)
-    op_date = data.get("date") or today()
-    description = data.get("description")
+	clean_reason = (reason or "").strip()
+	if not clean_reason:
+		frappe.throw(_("A closing reason is required."))
+	if not closing_date:
+		frappe.throw(_("Closing Date is required."))
 
-    if update_type == "Cistern":
-        doc.has_cistern = data.get("has_cistern")
-        doc.cistern_capacity = data.get("capacity") if doc.has_cistern else 0
-        doc.add_log_entry("Cistern Update", "Cistern Status", description)
+	closing_dt = getdate(closing_date)
+	if doc.start_date and closing_dt < getdate(doc.start_date):
+		frappe.throw(_("Closing Date cannot precede the contract Start Date."))
 
-    elif update_type == "Billing":
-        doc.billing_basis = data.get("billing_basis")
-        if doc.billing_basis == "Metered":
-            doc.meter_id = data.get("meter_id")
-            doc.start_reading = data.get("start_reading")
-        else:
-            doc.meter_id = ""
-            doc.start_reading = 0
-        doc.add_log_entry("Billing Basis Change", "Billing Basis", description)
+	evaluation = evaluate_contract_closure(service_contract, closing_dt, lock=True)
 
-    elif update_type == "Status":
-        new_status = data.get("new_status")
-        doc.status = new_status
+	# Re-read locked contract status after lock acquisition
+	doc.reload()
+	if cint(doc.docstatus) != 1 or doc.status in ("Closed", "Cancelled"):
+		frappe.throw(_("Only a submitted Active Service Contract can be closed."))
 
-        if new_status == "Suspended":
-            doc.suspension_reason = data.get("suspension_reason")
-        else:
-            doc.suspension_reason = ""
+	if not evaluation["can_close"]:
+		blocking_lines = []
+		for key, cond in evaluation["conditions"].items():
+			if cond["status"] != "passed":
+				detail = "; ".join(cond["reasons"])
+				blocking_lines.append(f"[{_(key)} ({_(cond['status'])})]: {detail}")
+		frappe.throw(
+			_("Contract {0} cannot be closed until all conditions are met:\n{1}").format(
+				doc.name, "\n".join(blocking_lines)
+			)
+		)
 
-        if new_status == "Closed":
-            doc.end_date = op_date
+	doc.status = "Closed"
+	doc.end_date = closing_dt
+	doc.flags._authorized_contract_mutation = True
+	doc.save()
+	doc.add_log_entry(
+		change_type="Contract Closure",
+		field="status",
+		description=clean_reason,
+		op_date=closing_dt,
+		reference_doctype=doc.doctype,
+		reference_name=doc.name,
+	)
 
-        doc.add_log_entry("Status Change",
-                          _("Status: {0}").format(_(new_status)),
-                          description)
-
-    doc.flags.ignore_permissions = True
-    doc.save()
-
-    return _("Contract updated successfully")
+	return {
+		"service_contract": doc.name,
+		"status": doc.status,
+		"end_date": str(doc.end_date),
+		"evaluation": evaluation,
+	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET", "POST"])
+def check_contract_closure_eligibility(service_contract: str, closing_date: str | None = None) -> dict:
+	"""Preview contractual closure eligibility without mutating state."""
+	if frappe.session.user == "Guest":
+		frappe.throw(_("Authentication required."), frappe.PermissionError)
+	doc = frappe.get_doc("Service Contract", service_contract)
+	doc.check_permission("read")
+	return evaluate_contract_closure(service_contract, closing_date or today(), lock=False)
+
+
+@frappe.whitelist(methods=["GET"])
+def get_contract_services_overview(service_contract: str) -> list[dict]:
+	"""Return Contract Service records linked to a Service Contract after permission checks."""
+	if frappe.session.user == "Guest":
+		frappe.throw(_("Authentication required."), frappe.PermissionError)
+	doc = frappe.get_doc("Service Contract", service_contract)
+	doc.check_permission("read")
+	frappe.has_permission("Contract Service", "read", throw=True)
+
+	return frappe.db.sql(
+		"""
+		SELECT
+			cs.name,
+			cs.service_type,
+			st.service_name AS service_type_name,
+			cs.service_category,
+			cs.billing_basis,
+			cs.status,
+			cs.start_date,
+			cs.activation_date,
+			cs.end_date,
+			cs.meter_id
+		FROM `tabContract Service` cs
+		LEFT JOIN `tabService Type` st ON st.name = cs.service_type
+		WHERE cs.service_contract = %s
+		ORDER BY cs.creation ASC, cs.name ASC
+		""",
+		(doc.name,),
+		as_dict=True,
+	)
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+@frappe.validate_and_sanitize_search_inputs
 def service_contract_query(doctype, txt, searchfield, start, page_len, filters):
-    """Return Service Contract search results with premises info in the display label.
+	"""Return permitted Service Contract search results with parameterized SQL."""
+	if frappe.session.user == "Guest":
+		frappe.throw(_("Authentication required."), frappe.PermissionError)
+	frappe.has_permission("Service Contract", "read", throw=True)
+	frappe.has_permission("Premises", "read", throw=True)
 
-    Supports multi-token search: "15 10" matches contracts where one field contains
-    "15" AND another contains "10", allowing combined block + house_number lookups.
-    """
-    if isinstance(filters, str):
-        filters = frappe.parse_json(filters)
+	if isinstance(filters, str):
+		filters = frappe.parse_json(filters)
+	filters = filters or {}
 
-    conditions = [f"sc.docstatus = {int(filters.get('docstatus', 1))}"]
-    status_filter = filters.get("status")
-    if status_filter:
-        if isinstance(status_filter, (list, tuple)) and status_filter[0] == "in":
-            vals = ", ".join([frappe.db.escape(v) for v in status_filter[1]])
-            conditions.append(f"sc.status IN ({vals})")
-        else:
-            conditions.append(f"sc.status = {frappe.db.escape(status_filter)}")
-    else:
-        conditions.append("sc.status = 'Active'")
+	params = {
+		"docstatus": cint(filters.get("docstatus", 1)),
+		"start": cint(start),
+		"page_len": max(1, min(cint(page_len or 20), 100)),
+		"sector_label": _("Sector"),
+		"block_label": _("Block"),
+		"house_label": _("House"),
+	}
+	conditions = ["sc.docstatus = %(docstatus)s"]
 
-    if filters.get("billing_basis"):
-        conditions.append(f"sc.billing_basis = {frappe.db.escape(filters.get('billing_basis'))}")
+	status_filter = filters.get("status")
+	if status_filter:
+		if isinstance(status_filter, (list, tuple)) and len(status_filter) >= 2 and status_filter[0] == "in":
+			status_list = tuple(str(v) for v in status_filter[1] if v is not None)
+			if not status_list:
+				return []
+			params["statuses"] = status_list
+			conditions.append("sc.status IN %(statuses)s")
+		else:
+			params["status"] = str(status_filter)
+			conditions.append("sc.status = %(status)s")
+	else:
+		conditions.append("sc.status = 'Active'")
 
-    tokens = [t for t in (txt or "").split() if t]
-    params = {"start": int(start), "page_len": int(page_len)}
-    token_clauses = []
-    for i, token in enumerate(tokens):
-        key = f"tok{i}"
-        params[key] = f"%{token}%"
-        token_clauses.append(
-            f"(sc.name LIKE %({key})s OR sc.full_name LIKE %({key})s"
-            f" OR p.block LIKE %({key})s OR p.house_number LIKE %({key})s)"
-        )
+	billing_basis = filters.get("billing_basis")
+	if billing_basis:
+		params["billing_basis"] = str(billing_basis)
+		conditions.append(
+			"""
+			(
+				EXISTS (
+					SELECT 1 FROM `tabContract Service` cs
+					WHERE cs.service_contract = sc.name
+					  AND cs.status != 'Terminated'
+					  AND cs.billing_basis = %(billing_basis)s
+				)
+				OR (
+					NOT EXISTS (SELECT 1 FROM `tabContract Service` cs2 WHERE cs2.service_contract = sc.name)
+					AND sc.billing_basis = %(billing_basis)s
+				)
+			)
+			"""
+		)
 
-    where_clause = " AND ".join(conditions)
-    search_clause = " AND ".join(token_clauses) if token_clauses else "1=1"
-    block_label = _("Block")
-    house_label = _("House")
+	tokens = [t for t in (txt or "").split() if t]
+	for idx, token in enumerate(tokens[:10]):
+		key = f"tok_{idx}"
+		params[key] = f"%{token}%"
+		conditions.append(
+			f"(sc.name LIKE %({key})s OR sc.full_name LIKE %({key})s "
+			f"OR p.sector LIKE %({key})s OR p.block LIKE %({key})s OR p.house_number LIKE %({key})s)"
+		)
 
-    query = f"""
-        SELECT
-            sc.name,
-            CONCAT(
-                sc.full_name,
-                ' ({block_label}: ', p.block, ' | {house_label}: ', p.house_number, ')'
-            ) AS display_name
-        FROM `tabService Contract` sc
-        JOIN `tabPremises` p ON sc.premises = p.name
-        WHERE {where_clause}
-        AND ({search_clause})
-        ORDER BY sc.name ASC
-        LIMIT %(start)s, %(page_len)s
-    """
+	where_clause = " AND ".join(conditions)
+	query = f"""
+		SELECT
+			sc.name,
+			CONCAT(
+				sc.full_name,
+				' (', %(sector_label)s, ': ', COALESCE(p.sector, ''),
+				' | ', %(block_label)s, ': ', COALESCE(p.block, ''),
+				' | ', %(house_label)s, ': ', COALESCE(p.house_number, ''), ')'
+			) AS display_name
+		FROM `tabService Contract` sc
+		JOIN `tabPremises` p ON sc.premises = p.name
+		WHERE {where_clause}
+		ORDER BY sc.name ASC
+		LIMIT %(start)s, %(page_len)s
+	"""
+	return frappe.db.sql(query, params)
 
-    return frappe.db.sql(query, params)
 
+@frappe.whitelist(methods=["GET", "POST"])
+def service_contract_data(service_contract: str | list[str]):
+	"""Fetch basic contract and premises metadata for permitted Service Contracts."""
+	if frappe.session.user == "Guest":
+		frappe.throw(_("Authentication required."), frappe.PermissionError)
+	frappe.has_permission("Service Contract", "read", throw=True)
+	frappe.has_permission("Premises", "read", throw=True)
 
-@frappe.whitelist()
-def service_contract_data(service_contract: str):
-    """
-    Fetches basic contract and premises data for a list of names.
-    """
-    if isinstance(service_contract, str):
-        service_contract = json.loads(service_contract)
+	if isinstance(service_contract, str):
+		service_contract = json.loads(service_contract)
 
-    if not service_contract:
-        return []
+	if not service_contract:
+		return []
 
-    sql_query = """
-        SELECT
-            sc.name, sc.full_name, p.block, p.house_number as house
-        FROM `tabService Contract` sc
-        LEFT JOIN `tabPremises` p ON sc.premises = p.name
-        WHERE sc.name IN %s
-    """
-    return frappe.db.sql(sql_query, (tuple(service_contract),), as_dict=True)
+	names = [str(n) for n in service_contract if n]
+	permitted = [n for n in names if frappe.has_permission("Service Contract", "read", doc=n)]
+	if len(permitted) != len(names):
+		frappe.throw(_("Not permitted to read one or more requested contracts."), frappe.PermissionError)
+
+	return frappe.db.sql(
+		"""
+		SELECT
+			sc.name,
+			sc.full_name,
+			p.sector,
+			p.block,
+			p.house_number AS house
+		FROM `tabService Contract` sc
+		LEFT JOIN `tabPremises` p ON sc.premises = p.name
+		WHERE sc.name IN %(names)s
+		ORDER BY sc.name ASC
+		""",
+		{"names": tuple(permitted)},
+		as_dict=True,
+	)

@@ -1,18 +1,30 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
+"""Initial service connection charge controller linked to Contract Service and Service Charge Rate."""
+
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import flt
+from frappe.utils import cint, today
 
-from qota.billing.doctype.debt_ledger_entry.debt_ledger_entry import (
+from qota.billing.doctype.service_charge_rate.service_charge_rate import (
+	resolve_and_validate_charge_amount,
+)
+from qota.billing.doctype.service_charge_type.service_charge_type import get_native_charge_type
+from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
 	clear_and_delete_debt,
 	make_debt_ledger_entry,
 )
+from qota.governance.contract_closure import get_currency_quantum, to_decimal
+
+
+ELIGIBLE_CS_STATUSES = ("Pending Activation", "Active", "Suspended")
 
 
 class ConnectionBill(Document):
+	"""Charge for connecting a Contract Service using the native Connection rate hierarchy."""
+
 	# begin: auto-generated types
 	# This code is auto-generated. Do not modify anything in this block.
 
@@ -21,63 +33,144 @@ class ConnectionBill(Document):
 	if TYPE_CHECKING:
 		from frappe.types import DF
 
+		allow_modification_applied: DF.Check
 		amended_from: DF.Link | None
 		amount: DF.Currency
+		amount_modified_by: DF.Link | None
+		charge_type: DF.Link | None
+		contract_service: DF.Link
+		default_amount: DF.Currency
 		description: DF.SmallText | None
 		full_name: DF.Data | None
+		is_amount_modified: DF.Check
+		modification_reason: DF.SmallText | None
 		posting_date: DF.Date
 		premises: DF.Link | None
 		service_category: DF.Link | None
+		service_charge_rate: DF.Link | None
 		service_contract: DF.Link
-		status: DF.Literal["Draft", "Unpaid", "Paid", "Cancelled"]
+		service_type: DF.Link | None
+		status: DF.Literal["Draft", "Unpaid", "Partially Paid", "Paid", "Cancelled"]
 		subscriber: DF.Link | None
 	# end: auto-generated types
 
-	def validate(self):
-		self.fetch_service_category()
-		self.apply_default_amount()
+	def validate(self) -> None:
+		self._validate_contract_and_service()
 		self.check_no_duplicate()
+		self._resolve_and_validate_amount()
 
-	def on_submit(self):
-		self.db_set("status", "Unpaid")
-		self.create_debt_ledger_entry()
+	def on_submit(self) -> None:
+		quantum, _prec = get_currency_quantum()
+		if to_decimal(self.amount, quantum) >= quantum:
+			self.db_set("status", "Unpaid")
+			self.create_debt_ledger_entry()
+		else:
+			self.db_set("status", "Paid")
 
-	def on_cancel(self):
+	def before_cancel(self) -> None:
+		if self.contract_service:
+			cs = frappe.db.get_value(
+				"Contract Service",
+				self.contract_service,
+				["status", "service_type"],
+				as_dict=True,
+			)
+			if cs and cs.status != "Pending Activation":
+				requires_conn = cint(frappe.db.get_value("Service Type", cs.service_type, "requires_connection_charge"))
+				if requires_conn:
+					frappe.throw(
+						_(
+							"Cannot cancel Connection Bill {0} because Contract Service {1} is already {2}."
+						).format(self.name, self.contract_service, _(cs.status))
+					)
+
+	def on_cancel(self) -> None:
 		self.remove_debt_ledger_entry()
 		self.db_set("status", "Cancelled")
 
-	def fetch_service_category(self):
-		"""Set service_category from the linked Service Contract."""
-		self.service_category = frappe.db.get_value(
-			"Service Contract", self.service_contract, "service_category"
+	def _validate_contract_and_service(self) -> None:
+		if not self.service_contract:
+			frappe.throw(_("Service Contract is required."))
+		sc = frappe.db.get_value(
+			"Service Contract",
+			self.service_contract,
+			["docstatus", "status", "subscriber", "full_name", "premises"],
+			as_dict=True,
 		)
+		if not sc or sc.docstatus != 1 or sc.status != "Active":
+			frappe.throw(_("Service Contract {0} must be submitted and Active.").format(self.service_contract))
+		self.subscriber = sc.subscriber
+		self.full_name = sc.full_name
+		self.premises = sc.premises
 
-	def apply_default_amount(self):
-		"""Set amount from Billing Settings default if not already provided."""
-		if not flt(self.amount):
-			self.amount = flt(frappe.db.get_single_value("Billing Settings", "default_connection_fee"))
+		if not self.contract_service:
+			frappe.throw(_("Contract Service is required for Connection Bill."))
+		cs = frappe.db.get_value(
+			"Contract Service",
+			self.contract_service,
+			["service_contract", "service_type", "service_category", "status"],
+			as_dict=True,
+		)
+		if not cs:
+			frappe.throw(_("Contract Service {0} does not exist.").format(self.contract_service))
+		if cs.service_contract != self.service_contract:
+			frappe.throw(
+				_("Contract Service {0} does not belong to Service Contract {1}.").format(
+					self.contract_service, self.service_contract
+				)
+			)
+		if cs.status not in ELIGIBLE_CS_STATUSES:
+			frappe.throw(
+				_("Cannot issue a Connection Bill for Contract Service {0} with status '{1}'.").format(
+					self.contract_service, _(cs.status)
+				)
+			)
+		self.service_type = cs.service_type
+		self.service_category = cs.service_category
 
-	def check_no_duplicate(self):
-		"""Raise an error if an active Connection Bill already exists for this contract."""
+	def _resolve_and_validate_amount(self) -> None:
+		native_type = get_native_charge_type("Connection")
+		posting_dt = self.posting_date or today()
+		use_submitted = self.amount is not None and str(self.amount) != ""
+		resolved = resolve_and_validate_charge_amount(
+			charge_type=native_type,
+			target_date=posting_dt,
+			service_type=self.service_type,
+			service_category=self.service_category,
+			submitted_amount=self.amount if use_submitted else None,
+			use_submitted_amount=use_submitted,
+			modification_reason=self.modification_reason,
+		)
+		self.charge_type = resolved["charge_type"]
+		self.service_charge_rate = resolved["rate_name"]
+		self.default_amount = resolved["default_amount"]
+		self.amount = resolved["amount"]
+		self.is_amount_modified = resolved["is_amount_modified"]
+		self.allow_modification_applied = resolved["allow_modification_applied"]
+		self.amount_modified_by = resolved["amount_modified_by"]
+		self.modification_reason = resolved["modification_reason"]
+
+	def check_no_duplicate(self) -> None:
+		"""Raise an error if an active Connection Bill already exists for this Contract Service."""
 		existing = frappe.db.exists(
 			"Connection Bill",
 			{
-				"service_contract": self.service_contract,
+				"contract_service": self.contract_service,
 				"docstatus": ["!=", 2],
-				"name": ["!=", self.name],
+				"name": ["!=", self.name or ""],
 			},
 		)
 		if existing:
 			frappe.throw(
-				_("A Connection Bill ({0}) already exists for contract {1}.").format(
-					existing, self.service_contract
+				_("A Connection Bill ({0}) already exists for Contract Service {1}.").format(
+					existing, self.contract_service
 				)
 			)
 
-	def create_debt_ledger_entry(self):
+	def create_debt_ledger_entry(self) -> None:
 		"""Create a Debt Ledger Entry for the connection fee amount."""
-		description = self.description or _("Connection fee for service contract {0}.").format(
-			self.service_contract
+		description = self.description or _("Connection fee for Contract Service {0} ({1}).").format(
+			self.contract_service, self.service_contract
 		)
 		make_debt_ledger_entry(
 			contract_name=self.service_contract,
@@ -86,8 +179,48 @@ class ConnectionBill(Document):
 			ref_dt="Connection Bill",
 			ref_dn=self.name,
 			description=description,
+			reference_date=self.posting_date,
 		)
 
-	def remove_debt_ledger_entry(self):
+	def remove_debt_ledger_entry(self) -> None:
 		"""Delete the associated Debt Ledger Entry when this charge is cancelled."""
 		clear_and_delete_debt("Connection Bill", self.name)
+
+
+@frappe.whitelist(methods=["POST"])
+def get_connection_charge_preview(contract_service: str, posting_date: str | None = None) -> dict:
+	"""Preview native Connection rate metadata and modification policy for a Contract Service."""
+	if frappe.session.user == "Guest":
+		frappe.throw(_("Authentication required."), frappe.PermissionError)
+	if not (
+		frappe.has_permission("Connection Bill", "create")
+		or frappe.has_permission("Connection Bill", "write")
+	):
+		frappe.throw(_("Not permitted to access Connection Bill."), frappe.PermissionError)
+
+	cs = frappe.db.get_value(
+		"Contract Service",
+		contract_service,
+		["service_contract", "service_type", "service_category", "status"],
+		as_dict=True,
+	)
+	if not cs:
+		frappe.throw(_("Contract Service {0} does not exist.").format(contract_service))
+
+	native_type = get_native_charge_type("Connection")
+	resolved = resolve_and_validate_charge_amount(
+		charge_type=native_type,
+		target_date=posting_date or today(),
+		service_type=cs.service_type,
+		service_category=cs.service_category,
+	)
+	return {
+		"service_contract": cs.service_contract,
+		"service_type": cs.service_type,
+		"service_category": cs.service_category,
+		"charge_type": resolved["charge_type"],
+		"service_charge_rate": resolved["rate_name"],
+		"default_amount": resolved["default_amount"],
+		"amount": resolved["default_amount"],
+		"allow_modification_applied": resolved["allow_modification_applied"],
+	}

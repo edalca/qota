@@ -18,15 +18,15 @@ msgstr ""
 "X-Crowdin-File-ID: 5\n"
 "Language: es_ES\n"
 
-#: qota/billing/report/aging_report/aging_report.py:22
+#: qota/collections/report/aging_report/aging_report.py:22
 msgid "31-60 Days"
 msgstr "31-60 Días"
 
-#: qota/billing/report/aging_report/aging_report.py:23
+#: qota/collections/report/aging_report/aging_report.py:23
 msgid "61-90 Days"
 msgstr "61-90 Días"
 
-#: qota/billing/report/aging_report/aging_report.py:24
+#: qota/collections/report/aging_report/aging_report.py:24
 msgid "91+ Days"
 msgstr "+91 Días"
 
@@ -236,10 +236,10 @@ msgstr "Edad"
 
 #. Name of a report
 #. Label of a Workspace Sidebar Item
-#: qota/billing/report/aging_report/aging_report.json
+#: qota/collections/report/aging_report/aging_report.json
 #: qota/workspace_sidebar/billing.json
 msgid "Aging Report"
-msgstr "Informe de Antigüedad"
+msgstr "Informe de antigüedad"
 
 #. Option for the 'Billing Basis' (Select) field in DocType 'Billing Cycle'
 #: qota/billing/doctype/billing_cycle/billing_cycle.json
@@ -580,7 +580,7 @@ msgstr "Año de facturación"
 #: qota/billing/report/billing_and_collections/billing_and_collections.json
 #: qota/workspace_sidebar/billing.json
 msgid "Billing and Collections"
-msgstr "Facturación y Recolección"
+msgstr "Facturación y recaudación"
 
 #. Label of the birth_date (Date) field in DocType 'Subscriber'
 #: qota/governance/doctype/subscriber/subscriber.json
@@ -608,7 +608,7 @@ msgstr "Bloque"
 #: qota/billing/doctype/connection_bill/connection_bill_list.js:43
 #: qota/billing/doctype/monthly_bill/monthly_bill_list.js:46
 #: qota/billing/doctype/payment_receipt/payment_receipt_list.js:43
-#: qota/billing/report/aging_report/aging_report.py:73
+#: qota/collections/report/aging_report/aging_report.py:73
 #: qota/governance/doctype/service_contract/service_contract_list.js:41
 #: qota/governance/doctype/service_reconnection/service_reconnection_list.js:41
 #: qota/governance/doctype/service_suspension/service_suspension_list.js:41
@@ -854,7 +854,7 @@ msgstr "Información de contacto"
 #: qota/billing/print_format/annual_payment_breakdown/annual_payment_breakdown.html:119
 #: qota/billing/print_format/payment_receipt/payment_receipt.html:225
 #: qota/billing/report/advances_and_surplus/advances_and_surplus.py:26
-#: qota/billing/report/aging_report/aging_report.py:17
+#: qota/collections/report/aging_report/aging_report.py:17
 #: qota/governance/print_format/delinquency_notice/delinquency_notice.html:49
 #: qota/governance/print_format/service_suspension_notice/service_suspension_notice.html:42
 #: qota/governance/report/delinquent_subscribers/delinquent_subscribers.py:19
@@ -933,7 +933,7 @@ msgstr "Tarjeta de crédito"
 msgid "Currency"
 msgstr "Moneda"
 
-#: qota/billing/report/aging_report/aging_report.py:21
+#: qota/collections/report/aging_report/aging_report.py:21
 msgid "Current (1-30)"
 msgstr "Actual (1-30)"
 
@@ -979,7 +979,7 @@ msgstr "Firma del Cliente"
 #: qota/billing/report/customer_statement/customer_statement.json
 #: qota/workspace_sidebar/billing.json
 msgid "Customer Statement"
-msgstr "Estado de Cuenta"
+msgstr "Estado de cuenta"
 
 #. Label of the cycle_sb (Section Break) field in DocType 'Billing Settings'
 #: qota/billing/doctype/billing_settings/billing_settings.json
@@ -1019,7 +1019,7 @@ msgstr "El DNI debe tener exactamente 13 dígitos."
 #: qota/billing/report/daily_collection/daily_collection.json
 #: qota/workspace_sidebar/billing.json
 msgid "Daily Collection"
-msgstr "Recaudación Diaria"
+msgstr "Recaudación diaria"
 
 #: qota/billing/print_format/annual_coupon_book/annual_coupon_book.html:227
 #: qota/billing/print_format/payment_receipt/payment_receipt.html:203
@@ -1996,7 +1996,7 @@ msgstr "Representante Legal"
 #: qota/billing/print_format/annual_coupon_book/annual_coupon_book.html:179
 #: qota/billing/print_format/annual_coupon_book/annual_coupon_book.html:218
 #: qota/billing/print_format/annual_payment_breakdown/annual_payment_breakdown.html:129
-#: qota/billing/report/aging_report/aging_report.py:19
+#: qota/collections/report/aging_report/aging_report.py:19
 #: qota/public/js/utils.js:41
 msgid "Location"
 msgstr "Ubicación"
@@ -3144,7 +3144,7 @@ msgstr "Origen"
 msgid "Spaces are not allowed in the ID Number."
 msgstr "No se permiten espacios en el número de identidad."
 
-#: qota/billing/report/aging_report/aging_report.js:15
+#: qota/collections/report/aging_report/aging_report.js:15
 msgid "Specific Premises"
 msgstr "Predios Especifico"
 
@@ -3273,7 +3273,7 @@ msgstr "ID del Abonado"
 #. Label of the full_name (Data) field in DocType 'Service Contract'
 #: qota/billing/doctype/connection_bill/connection_bill.json
 #: qota/billing/doctype/monthly_bill/monthly_bill_list.js:112
-#: qota/billing/report/aging_report/aging_report.py:18
+#: qota/collections/report/aging_report/aging_report.py:18
 #: qota/governance/doctype/service_contract/service_contract.json
 #: qota/governance/report/delinquent_subscribers/delinquent_subscribers.py:26
 #: qota/governance/report/scheduled_suspensions/scheduled_suspensions.py:26
@@ -3509,7 +3509,7 @@ msgstr "Umbral no cumplido en {0}. Requerido: {1} meses. Expirado actual: {2}."
 msgid "To (m3)"
 msgstr "Hasta (m3)"
 
-#: qota/billing/report/aging_report/aging_report.js:8
+#: qota/collections/report/aging_report/aging_report.js:8
 #: qota/billing/report/customer_statement/customer_statement.js:20
 #: qota/billing/report/daily_collection/daily_collection.js:14
 msgid "To Date"
@@ -3551,7 +3551,7 @@ msgstr "Total Recaudado"
 msgid "Total Contracts Processed"
 msgstr "Contratos Totales Procesados"
 
-#: qota/billing/report/aging_report/aging_report.py:20
+#: qota/collections/report/aging_report/aging_report.py:20
 #: qota/governance/print_format/delinquency_notice/delinquency_notice.html:110
 #: qota/governance/report/delinquent_subscribers/delinquent_subscribers.py:56
 #: qota/governance/report/scheduled_suspensions/scheduled_suspensions.py:182

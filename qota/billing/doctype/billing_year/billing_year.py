@@ -1,8 +1,10 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
-# import frappe
+import frappe
+from frappe import _
 from frappe.model.document import Document
+from frappe.utils import getdate
 
 
 class BillingYear(Document):
@@ -20,4 +22,24 @@ class BillingYear(Document):
 		year_name: DF.Int
 	# end: auto-generated types
 
-	pass
+	def validate(self):
+		if getdate(self.end_date) < getdate(self.start_date):
+			frappe.throw(_("End Date cannot be earlier than Start Date."))
+
+		overlap = frappe.db.sql(
+			"""
+			SELECT name
+			FROM `tabBilling Year`
+			WHERE name != %s
+			  AND start_date <= %s
+			  AND end_date >= %s
+			LIMIT 1
+			""",
+			(self.name or "", self.end_date, self.start_date),
+		)
+		if overlap:
+			frappe.throw(
+				_("Billing Year validity period overlaps with existing Billing Year {0}.").format(
+					overlap[0][0]
+				)
+			)

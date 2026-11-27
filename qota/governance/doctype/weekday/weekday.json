@@ -1,0 +1,78 @@
+{
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "module": "Governance",
+ "modified": "2026-11-26 00:00:00",
+ "owner": "Administrator",
+ "name": "Weekday",
+ "autoname": "field:weekday_name",
+ "naming_rule": "By fieldname",
+ "field_order": [
+  "weekday_name",
+  "day_order"
+ ],
+ "fields": [
+  {
+   "fieldname": "weekday_name",
+   "fieldtype": "Select",
+   "label": "Weekday",
+   "options": "Monday\nTuesday\nWednesday\nThursday\nFriday\nSaturday\nSunday",
+   "in_list_view": 1,
+   "reqd": 1,
+   "unique": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "day_order",
+   "fieldtype": "Int",
+   "label": "Day Order",
+   "hidden": 1,
+   "read_only": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "select": 1
+  },
+  {
+   "role": "Governance Manager",
+   "read": 1,
+   "select": 1
+  },
+  {
+   "role": "Governance User",
+   "read": 1,
+   "select": 1
+  },
+  {
+   "role": "Billing Manager",
+   "read": 1,
+   "select": 1
+  },
+  {
+   "role": "Billing User",
+   "read": 1,
+   "select": 1
+  },
+  {
+   "role": "Collections Manager",
+   "read": 1,
+   "select": 1
+  },
+  {
+   "role": "Collections User",
+   "read": 1,
+   "select": 1
+  },
+  {
+   "role": "Auditor",
+   "read": 1,
+   "select": 1
+  }
+ ],
+ "sort_field": "day_order",
+ "sort_order": "ASC",
+ "translated_doctype": 1
+}

@@ -7,32 +7,42 @@ from frappe.model.document import Document
 
 
 class ServiceContractLog(Document):
-    # begin: auto-generated types
-    # This code is auto-generated. Do not modify anything in this block.
+	# begin: auto-generated types
+	# This code is auto-generated. Do not modify anything in this block.
 
-    from typing import TYPE_CHECKING
+	from typing import TYPE_CHECKING
 
-    if TYPE_CHECKING:
-        from frappe.types import DF
+	if TYPE_CHECKING:
+		from frappe.types import DF
 
-        change_type: DF.Literal["Cistern Update",
-                                "Billing Basis Change",
-                                "Status Change"]
-        description: DF.SmallText | None
-        field_changed: DF.Data | None
-        operation_date: DF.Date
-        service_contract: DF.Link
-    # end: auto-generated types
+		change_type: DF.Literal[
+			"Contract Activation",
+			"Contract Closure",
+			"Contract Cancellation",
+			"Service Added",
+			"Cistern Update",
+			"Billing Basis Change",
+			"Status Change",
+		]
+		description: DF.SmallText | None
+		field_changed: DF.Data | None
+		operation_date: DF.Date
+		reference_doctype: DF.Link | None
+		reference_name: DF.DynamicLink | None
+		service_contract: DF.Link
+		user: DF.Link | None
+	# end: auto-generated types
 
-    def validate(self):
-        if not self.is_new():
-            frappe.throw(_(
-                "Audit logs cannot be modified "
-                "once they are created."))
+	def validate(self):
+		if not self.is_new():
+			frappe.throw(_("Audit logs cannot be modified once they are created."))
 
-    def on_trash(self):
-        if not "System Manager" in frappe.get_roles():
-            frappe.throw(_("Only System Managers can delete audit logs."))
+	def db_update(self):
+		frappe.throw(_("Audit logs cannot be modified once they are created."))
 
-    def before_insert(self):
-        self.user = frappe.session.user
+	def on_trash(self):
+		if "System Manager" not in frappe.get_roles():
+			frappe.throw(_("Only System Managers can delete audit logs."))
+
+	def before_insert(self):
+		self.user = frappe.session.user

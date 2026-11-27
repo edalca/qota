@@ -2,9 +2,14 @@
 * { -webkit-print-color-adjust: exact !important; color-adjust: exact !important; print-color-adjust: exact !important; }
 </style>
 {% set company = frappe.db.get_single_value("Billing Settings", "company_name") or _("WATER BOARD") %}
-{% set water_label = frappe.db.get_single_value("Billing Settings", "water_service_label") or _("Water Service") %}
 {% set premises = frappe.get_doc("Premises", doc.premises) if doc.premises else None %}
 {% set subscriber_doc = frappe.get_doc("Subscriber", doc.subscriber) if doc.subscriber else None %}
+{% set contract_services = frappe.get_all(
+    "Contract Service",
+    filters={"service_contract": doc.name},
+    fields=["name", "service_type", "service_category", "billing_basis", "status", "start_date", "activation_date", "end_date", "meter_id"],
+    order_by="creation asc, name asc"
+) %}
 
 <div style="font-family: 'Segoe UI', Arial, sans-serif; color: #2d3436; max-width: 680px; margin: 0 auto; padding: 10px;">
 
@@ -12,9 +17,6 @@
     <div style="text-align: center; border-bottom: 3px solid #2c3e50; padding-bottom: 14px; margin-bottom: 20px;">
         <div style="font-size: 20px; font-weight: 800; letter-spacing: 0.5px; text-transform: uppercase;">
             {{ company }}
-        </div>
-        <div style="font-size: 11px; color: #636e72; text-transform: uppercase; margin-top: 3px;">
-            {{ water_label }}
         </div>
         <div style="margin-top: 12px; display: inline-block; background: #2c3e50; border-radius: 4px; padding: 6px 22px;">
             <span style="font-size: 15px; font-weight: 700; color: #ffffff; text-transform: uppercase; letter-spacing: 1px;">
@@ -41,10 +43,11 @@
             <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">{{ subscriber_doc.id_number }}</td>
         </tr>
         {% endif %}
-        {% if subscriber_doc.phone or subscriber_doc.mobile_no %}
+        {% set subscriber_phone = subscriber_doc.primary_phone_e164 or subscriber_doc.primary_phone %}
+        {% if subscriber_phone %}
         <tr>
             <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Phone") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">{{ subscriber_doc.phone or subscriber_doc.mobile_no }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">{{ subscriber_phone }}</td>
         </tr>
         {% endif %}
         {% endif %}
@@ -76,47 +79,62 @@
             <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 700;">
                 {% if doc.status == "Active" %}
                     <span style="color: #00b894;">{{ _(doc.status) }}</span>
-                {% elif doc.status == "Suspended" %}
-                    <span style="color: #e17055;">{{ _(doc.status) }}</span>
+                {% elif doc.status in ("Closed", "Cancelled") %}
+                    <span style="color: #636e72;">{{ _(doc.status) }}</span>
                 {% else %}
                     {{ _(doc.status) }}
                 {% endif %}
             </td>
-            <td style="background: #eaecee; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Service Category") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ doc.service_category or "—" }}</td>
-        </tr>
-        <tr>
-            <td style="background: #eaecee; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Billing Basis") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ _(doc.billing_basis) if doc.billing_basis else "—" }}</td>
             <td style="background: #eaecee; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Start Date") }}</td>
             <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ frappe.utils.format_date(doc.start_date, "dd/MM/yyyy") if doc.start_date else "—" }}</td>
         </tr>
-        {% if doc.billing_basis == "Metered" %}
+        {% if doc.end_date %}
         <tr>
-            <td style="background: #eaecee; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Meter ID") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ doc.meter_id or "—" }}</td>
-            <td style="background: #eaecee; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Initial Reading") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ doc.start_reading or 0 }}</td>
+            <td style="background: #eaecee; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("End Date") }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">{{ frappe.utils.format_date(doc.end_date, "dd/MM/yyyy") }}</td>
         </tr>
         {% endif %}
-        {% if doc.has_cistern %}
+    </table>
+
+    {# CONTRACTED SERVICES #}
+    <table style="width: 100%; border-collapse: collapse; margin-bottom: 18px; font-size: 11px;">
         <tr>
-            <td style="background: #eaecee; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Cistern") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">{{ _("Yes") }} — {{ doc.cistern_capacity or 0 }} m³</td>
+            <td colspan="6" style="background: #2c3e50; color: #ffffff; font-weight: 700; padding: 8px 10px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px;">{{ _("Contracted Services") }}</td>
         </tr>
-        {% endif %}
-        {% if doc.status == "Suspended" %}
-        <tr>
-            <td style="background: #eaecee; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Suspended Since") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9; color: #e17055; font-weight: 700;">{{ frappe.utils.format_date(doc.suspended_since, "dd/MM/yyyy") if doc.suspended_since else "—" }}</td>
-            <td style="background: #eaecee; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Reason") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ _(doc.suspension_reason) if doc.suspension_reason else "—" }}</td>
+        {% if contract_services %}
+        <tr style="background: #eaecee; font-weight: 700; text-transform: uppercase; font-size: 10px;">
+            <td style="padding: 6px 8px; border: 1px solid #dfe6e9;">{{ _("Service ID") }}</td>
+            <td style="padding: 6px 8px; border: 1px solid #dfe6e9;">{{ _("Service Type") }}</td>
+            <td style="padding: 6px 8px; border: 1px solid #dfe6e9;">{{ _("Service Category") }}</td>
+            <td style="padding: 6px 8px; border: 1px solid #dfe6e9;">{{ _("Billing Basis") }}</td>
+            <td style="padding: 6px 8px; border: 1px solid #dfe6e9;">{{ _("Status") }}</td>
+            <td style="padding: 6px 8px; border: 1px solid #dfe6e9;">{{ _("Effective Dates") }}</td>
         </tr>
-        {% endif %}
-        {% if doc.reactivation_date %}
+        {% for svc in contract_services %}
+        {% set st_name = frappe.db.get_value("Service Type", svc.service_type, "service_name") or svc.service_type %}
         <tr>
-            <td style="background: #eaecee; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Reactivation Date") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">{{ frappe.utils.format_date(doc.reactivation_date, "dd/MM/yyyy") }}</td>
+            <td style="padding: 6px 8px; border: 1px solid #dfe6e9;">{{ svc.name }}</td>
+            <td style="padding: 6px 8px; border: 1px solid #dfe6e9;">{{ st_name }}</td>
+            <td style="padding: 6px 8px; border: 1px solid #dfe6e9;">{{ svc.service_category }}</td>
+            <td style="padding: 6px 8px; border: 1px solid #dfe6e9;">{{ _(svc.billing_basis) }}{% if svc.meter_id %} ({{ svc.meter_id }}){% endif %}</td>
+            <td style="padding: 6px 8px; border: 1px solid #dfe6e9;">{{ _(svc.status) }}</td>
+            <td style="padding: 6px 8px; border: 1px solid #dfe6e9;">
+                {{ frappe.utils.format_date(svc.activation_date or svc.start_date, "dd/MM/yyyy") if (svc.activation_date or svc.start_date) else "—" }}
+                {% if svc.end_date %} → {{ frappe.utils.format_date(svc.end_date, "dd/MM/yyyy") }}{% endif %}
+            </td>
+        </tr>
+        {% endfor %}
+        {% elif doc.service_category %}
+        <tr>
+            <td colspan="6" style="padding: 7px 10px; border: 1px solid #dfe6e9;">
+                {{ _("Legacy Category") }}: {{ doc.service_category }} | {{ _(doc.billing_basis) if doc.billing_basis else "—" }}
+            </td>
+        </tr>
+        {% else %}
+        <tr>
+            <td colspan="6" style="padding: 7px 10px; border: 1px solid #dfe6e9; color: #636e72;">
+                {{ _("No services assigned yet.") }}
+            </td>
         </tr>
         {% endif %}
     </table>

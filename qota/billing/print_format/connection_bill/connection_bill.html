@@ -11,54 +11,62 @@
     {# HEADER #}
     <div style="text-align: center; border-bottom: 3px solid #e67e22; padding-bottom: 14px; margin-bottom: 20px;">
         <div style="font-size: 20px; font-weight: 800; letter-spacing: 0.5px; text-transform: uppercase;">
-            {{ company }}
+            {{ company | e }}
         </div>
         <div style="font-size: 11px; color: #636e72; text-transform: uppercase; margin-top: 3px;">
-            {{ water_label }}
+            {{ water_label | e }}
         </div>
         <div style="margin-top: 12px; display: inline-block; background: #e67e22; border-radius: 4px; padding: 6px 22px;">
             <span style="font-size: 15px; font-weight: 700; color: #ffffff; text-transform: uppercase; letter-spacing: 1px;">
-                {{ _("CONNECTION BILL") }}
+                {{ _("CONNECTION BILL") | e }}
             </span>
         </div>
         <div style="margin-top: 8px; font-size: 11px; color: #636e72;">
-            {{ _("Ref") }}: <strong>{{ doc.name }}</strong>
+            {{ _("Ref") | e }}: <strong>{{ doc.name | e }}</strong>
             &nbsp;&nbsp;|&nbsp;&nbsp;
-            {{ _("Date") }}: <strong>{{ frappe.utils.format_date(doc.posting_date, "dd/MM/yyyy") if doc.posting_date else frappe.utils.format_date(frappe.utils.today(), "dd/MM/yyyy") }}</strong>
+            {{ _("Date") | e }}: <strong>{{ (frappe.utils.format_date(doc.posting_date, "dd/MM/yyyy") if doc.posting_date else frappe.utils.format_date(frappe.utils.today(), "dd/MM/yyyy")) | e }}</strong>
         </div>
     </div>
 
     {# SUBSCRIBER INFO #}
     <table style="width: 100%; border-collapse: collapse; margin-bottom: 18px; font-size: 12px;">
         <tr>
-            <td style="width: 30%; background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Subscriber") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 600; font-size: 14px;" colspan="3">{{ doc.full_name or "—" }}</td>
+            <td style="width: 30%; background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Subscriber") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 600; font-size: 14px;" colspan="3">{{ (doc.full_name or "—") | e }}</td>
         </tr>
         <tr>
-            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Contract") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ doc.service_contract }}</td>
-            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Service Category") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ doc.service_category or "—" }}</td>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Contract") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ doc.service_contract | e }}</td>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Service Category") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (doc.service_category or "—") | e }}</td>
         </tr>
+        {% if doc.contract_service or doc.service_type %}
+        <tr>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Contract Service") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (doc.contract_service or "—") | e }}</td>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Service Type") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (doc.service_type or "—") | e }}</td>
+        </tr>
+        {% endif %}
         {% if subscriber_doc and subscriber_doc.id_number %}
         <tr>
-            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _(subscriber_doc.id_type) if subscriber_doc.id_type else _("ID") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">{{ subscriber_doc.id_number }}</td>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ (_(subscriber_doc.id_type) if subscriber_doc.id_type else _("ID")) | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">{{ subscriber_doc.id_number | e }}</td>
         </tr>
         {% endif %}
         {% if premises %}
         <tr>
-            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Sector") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ premises.sector or "—" }}</td>
-            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Block") }} / {{ _("House No.") }}</td>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Sector") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (premises.sector or "—") | e }}</td>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Block") | e }} / {{ _("House No.") | e }}</td>
             <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">
-                {{ _("Block") }} <strong>{{ premises.block or "—" }}</strong> &nbsp; {{ _("House") }} <strong>{{ premises.house_number or "—" }}</strong>
+                {{ _("Block") | e }} <strong>{{ (premises.block or "—") | e }}</strong> &nbsp; {{ _("House") | e }} <strong>{{ (premises.house_number or "—") | e }}</strong>
             </td>
         </tr>
         {% if premises.address_reference %}
         <tr>
-            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Address Reference") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">{{ premises.address_reference }}</td>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Address Reference") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">{{ premises.address_reference | e }}</td>
         </tr>
         {% endif %}
         {% endif %}
@@ -67,19 +75,19 @@
     {# CONNECTION DETAILS #}
     <table style="width: 100%; border-collapse: collapse; margin-bottom: 18px; font-size: 12px;">
         <tr>
-            <td colspan="4" style="background: #e67e22; color: #ffffff; font-weight: 700; padding: 8px 10px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px;">{{ _("Connection Details") }}</td>
+            <td colspan="4" style="background: #e67e22; color: #ffffff; font-weight: 700; padding: 8px 10px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px;">{{ _("Connection Details") | e }}</td>
         </tr>
         <tr>
-            <td style="width: 30%; background: #fef5e7; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Amount") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 800; font-size: 18px; color: #e67e22;">{{ frappe.utils.fmt_money(doc.amount) }}</td>
-            <td style="background: #fef5e7; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Status") }}</td>
+            <td style="width: 30%; background: #fef5e7; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Amount") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 800; font-size: 18px; color: #e67e22;">{{ frappe.utils.fmt_money(doc.amount) | e }}</td>
+            <td style="background: #fef5e7; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Status") | e }}</td>
             <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 700;">
                 {% if doc.status == "Paid" %}
-                    <span style="color: #00b894;">{{ _(doc.status) }}</span>
+                    <span style="color: #00b894;">{{ _(doc.status) | e }}</span>
                 {% elif doc.status == "Unpaid" %}
-                    <span style="color: #d63031;">{{ _(doc.status) }}</span>
+                    <span style="color: #d63031;">{{ _(doc.status) | e }}</span>
                 {% else %}
-                    {{ _(doc.status) }}
+                    {{ _(doc.status) | e }}
                 {% endif %}
             </td>
         </tr>
@@ -88,8 +96,8 @@
     {# DESCRIPTION #}
     {% if doc.description %}
     <div style="border-left: 4px solid #e67e22; border-radius: 0 4px 4px 0; padding: 10px 14px; margin-bottom: 18px; background: #fef9f0; font-size: 11px;">
-        <div style="font-size: 10px; font-weight: 700; text-transform: uppercase; color: #636e72; margin-bottom: 4px;">{{ _("Description") }}</div>
-        <div>{{ doc.description }}</div>
+        <div style="font-size: 10px; font-weight: 700; text-transform: uppercase; color: #636e72; margin-bottom: 4px;">{{ _("Description") | e }}</div>
+        <div>{{ doc.description | e }}</div>
     </div>
     {% endif %}
 

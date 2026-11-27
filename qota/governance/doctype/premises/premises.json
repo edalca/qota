@@ -1,6 +1,7 @@
 {
  "actions": [],
  "allow_import": 1,
+ "allow_rename": 0,
  "autoname": "PR-.YY.####",
  "creation": "2026-01-26 22:45:00",
  "doctype": "DocType",
@@ -24,6 +25,8 @@
    "default": "Active",
    "fieldname": "status",
    "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
    "label": "Status",
    "options": "Active\nInactive"
   },
@@ -31,6 +34,7 @@
    "fieldname": "sector",
    "fieldtype": "Data",
    "in_list_view": 1,
+   "in_standard_filter": 1,
    "label": "Sector",
    "reqd": 1,
    "set_only_once": 1
@@ -65,8 +69,14 @@
   }
  ],
  "icon": "map-pin",
- "links": [],
- "modified": "2026-02-12 03:10:13.951683",
+ "links": [
+  {
+   "group": "Contracts",
+   "link_doctype": "Service Contract",
+   "link_fieldname": "premises"
+  }
+ ],
+ "modified": "2026-11-24 12:20:00",
  "modified_by": "Administrator",
  "module": "Governance",
  "name": "Premises",
@@ -76,15 +86,78 @@
   {
    "create": 1,
    "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
    "read": 1,
+   "report": 1,
    "role": "System Manager",
+   "share": 1,
    "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance User",
+   "write": 1
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing Manager"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing User"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections Manager"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections User"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Auditor"
   }
  ],
  "quick_entry": 1,
  "row_format": "Dynamic",
- "search_fields": "block,house_number",
+ "search_fields": "sector,block,house_number",
  "sort_field": "creation",
  "sort_order": "DESC",
- "states": []
+ "states": [],
+ "track_changes": 1
 }

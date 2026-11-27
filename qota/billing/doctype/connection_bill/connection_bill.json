@@ -9,19 +9,40 @@
   "service_contract",
   "subscriber",
   "full_name",
-  "column_break_1",
-  "service_category",
   "premises",
+  "column_break_1",
+  "contract_service",
+  "service_type",
+  "service_category",
+  "charge_type",
+  "service_charge_rate",
+  "charges_sb",
+  "default_amount",
   "amount",
   "status",
+  "column_break_charges",
+  "allow_modification_applied",
+  "is_amount_modified",
+  "amount_modified_by",
+  "modification_reason",
   "section_break_description",
   "description",
   "amended_from"
  ],
  "fields": [
   {
+   "default": "Today",
+   "fieldname": "posting_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Posting Date",
+   "reqd": 1
+  },
+  {
    "fieldname": "service_contract",
    "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
    "label": "Service Contract",
    "options": "Service Contract",
    "reqd": 1
@@ -52,6 +73,26 @@
    "read_only": 1
   },
   {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "contract_service",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Contract Service",
+   "options": "Contract Service",
+   "reqd": 1
+  },
+  {
+   "fieldname": "service_type",
+   "fieldtype": "Link",
+   "label": "Service Type",
+   "options": "Service Type",
+   "read_only": 1
+  },
+  {
    "fieldname": "service_category",
    "fieldtype": "Link",
    "in_list_view": 1,
@@ -60,25 +101,80 @@
    "read_only": 1
   },
   {
-   "fieldname": "column_break_1",
-   "fieldtype": "Column Break"
+   "fieldname": "charge_type",
+   "fieldtype": "Link",
+   "label": "Service Charge Type",
+   "options": "Service Charge Type",
+   "read_only": 1
+  },
+  {
+   "fieldname": "service_charge_rate",
+   "fieldtype": "Link",
+   "label": "Service Charge Rate",
+   "options": "Service Charge Rate",
+   "read_only": 1
+  },
+  {
+   "fieldname": "charges_sb",
+   "fieldtype": "Section Break",
+   "label": "Pricing & Settlement"
+  },
+  {
+   "fieldname": "default_amount",
+   "fieldtype": "Currency",
+   "label": "Default Rate Amount",
+   "read_only": 1
   },
   {
    "fieldname": "amount",
    "fieldtype": "Currency",
    "in_list_view": 1,
    "label": "Amount",
-   "reqd": 1
+   "non_negative": 1
   },
   {
    "allow_on_submit": 1,
-   "default": "Unpaid",
+   "default": "Draft",
    "fieldname": "status",
    "fieldtype": "Select",
    "in_list_view": 1,
+   "in_standard_filter": 1,
    "label": "Status",
-   "options": "Draft\nUnpaid\nPaid\nCancelled",
+   "options": "Draft\nUnpaid\nPartially Paid\nPaid\nCancelled",
    "read_only": 1
+  },
+  {
+   "fieldname": "column_break_charges",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "fieldname": "allow_modification_applied",
+   "fieldtype": "Check",
+   "label": "Modification Allowed by Policy",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "is_amount_modified",
+   "fieldtype": "Check",
+   "label": "Amount Modified",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.is_amount_modified==1",
+   "fieldname": "amount_modified_by",
+   "fieldtype": "Link",
+   "label": "Modified By",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.is_amount_modified==1",
+   "fieldname": "modification_reason",
+   "fieldtype": "Small Text",
+   "label": "Modification Reason",
+   "mandatory_depends_on": "eval:doc.is_amount_modified==1"
   },
   {
    "fieldname": "section_break_description",
@@ -99,21 +195,13 @@
    "print_hide": 1,
    "read_only": 1,
    "search_index": 1
-  },
-  {
-   "default": "Today",
-   "fieldname": "posting_date",
-   "fieldtype": "Date",
-   "in_list_view": 1,
-   "label": "Posting Date",
-   "reqd": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-05-06 21:43:14.201227",
+ "modified": "2026-11-25 22:00:00",
  "modified_by": "Administrator",
  "module": "Billing",
  "name": "Connection Bill",
@@ -133,18 +221,85 @@
    "share": 1,
    "submit": 1,
    "write": 1
+  },
+  {
+   "cancel": 1,
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing Manager",
+   "share": 1,
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing User",
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance Manager"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance User"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections Manager"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections User"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Auditor"
   }
  ],
  "row_format": "Dynamic",
- "search_fields": "service_contract,service_category",
+ "search_fields": "service_contract,contract_service,service_category",
  "show_title_field_in_link": 1,
  "sort_field": "creation",
  "sort_order": "DESC",
  "states": [
   {"color": "Gray", "title": "Draft"},
   {"color": "Red", "title": "Unpaid"},
+  {"color": "Orange", "title": "Partially Paid"},
   {"color": "Green", "title": "Paid"},
   {"color": "Gray", "title": "Cancelled"}
  ],
- "title_field": "full_name"
+ "title_field": "full_name",
+ "track_changes": 1
 }

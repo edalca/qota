@@ -1,100 +1,128 @@
 {
  "actions": [],
  "autoname": "MBILL-.YY.-.MM.-.####",
- "creation": "2026-02-11 02:17:49.133356",
+ "creation": "2026-01-27 12:18:10.305525",
  "doctype": "DocType",
  "engine": "InnoDB",
  "field_order": [
   "general_section",
-  "posting_date",
-  "edit_posting_date",
   "service_contract",
   "subscriber",
   "full_name",
   "premises",
   "column_break_4",
+  "billing_cycle",
   "fiscal_year",
   "fiscal_month",
+  "posting_date",
+  "edit_posting_date",
   "status",
-  "billing_cycle",
+  "amended_from",
   "service_period_sb",
   "start_date",
   "column_break_twdp",
   "end_date",
-  "debt_info_section",
-  "billing_details_json",
   "items_section",
   "items",
   "totals_section",
+  "gross_services_total",
+  "service_discounts_total",
+  "net_services_subtotal",
   "column_break_12",
+  "general_eligible_base",
+  "general_pct_discount_amount",
+  "general_fixed_discount_amount",
   "grand_total",
-  "amended_from"
+  "debt_info_section",
+  "applied_discounts_summary",
+  "billing_details_json"
  ],
  "fields": [
   {
    "fieldname": "general_section",
-   "fieldtype": "Section Break"
+   "fieldtype": "Section Break",
+   "label": "Contract & Subscriber"
   },
   {
    "fieldname": "service_contract",
    "fieldtype": "Link",
+   "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Service Contract",
    "options": "Service Contract",
    "reqd": 1
   },
   {
+   "fetch_from": "service_contract.subscriber",
+   "fieldname": "subscriber",
+   "fieldtype": "Link",
+   "label": "Subscriber",
+   "options": "Subscriber",
+   "read_only": 1
+  },
+  {
+   "fetch_from": "service_contract.full_name",
+   "fieldname": "full_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Full Name / Company Name",
+   "read_only": 1
+  },
+  {
+   "fetch_from": "service_contract.premises",
+   "fieldname": "premises",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Premises",
+   "options": "Premises",
+   "read_only": 1
+  },
+  {
    "fieldname": "column_break_4",
    "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "billing_cycle",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Billing Cycle",
+   "options": "Billing Cycle"
+  },
+  {
+   "fieldname": "fiscal_year",
+   "fieldtype": "Link",
+   "label": "Billing Year",
+   "options": "Billing Year",
+   "reqd": 1
+  },
+  {
+   "fieldname": "fiscal_month",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Fiscal Month",
+   "options": "January\nFebruary\nMarch\nApril\nMay\nJune\nJuly\nAugust\nSeptember\nOctober\nNovember\nDecember"
+  },
+  {
+   "default": "Today",
+   "fieldname": "posting_date",
+   "fieldtype": "Date",
+   "label": "Posting Date",
+   "read_only_depends_on": "eval:!doc.edit_posting_date",
+   "reqd": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "edit_posting_date",
+   "fieldtype": "Check",
+   "label": "Edit Posting Date"
   },
   {
    "default": "Draft",
    "fieldname": "status",
    "fieldtype": "Select",
+   "in_list_view": 1,
    "label": "Status",
    "options": "Draft\nUnpaid\nPartially Paid\nPaid\nCancelled",
-   "read_only": 1
-  },
-  {
-   "fieldname": "billing_cycle",
-   "fieldtype": "Link",
-   "label": "Billing Cycle",
-   "options": "Billing Cycle",
-   "read_only": 1
-  },
-  {
-   "fieldname": "debt_info_section",
-   "fieldtype": "Section Break"
-  },
-  {
-   "fieldname": "billing_details_json",
-   "fieldtype": "Small Text",
-   "hidden": 1
-  },
-  {
-   "fieldname": "items_section",
-   "fieldtype": "Section Break",
-   "label": "Breakdown of Monthly Fee"
-  },
-  {
-   "fieldname": "items",
-   "fieldtype": "Table",
-   "options": "Monthly Bill Item",
-   "read_only": 1
-  },
-  {
-   "fieldname": "totals_section",
-   "fieldtype": "Section Break"
-  },
-  {
-   "fieldname": "column_break_12",
-   "fieldtype": "Column Break"
-  },
-  {
-   "fieldname": "grand_total",
-   "fieldtype": "Currency",
-   "in_list_view": 1,
-   "label": "Total to Pay",
    "read_only": 1
   },
   {
@@ -107,55 +135,15 @@
    "read_only": 1
   },
   {
-   "fetch_from": "service_contract.full_name",
-   "fieldname": "full_name",
-   "fieldtype": "Data",
-   "label": "Full Name / Company Name",
-   "read_only": 1
-  },
-  {
-   "fieldname": "fiscal_year",
-   "fieldtype": "Link",
-   "in_list_view": 1,
-   "label": "Billing Year",
-   "link_filters": "[[\"Billing Year\",\"is_closed\",\"=\",0]]",
-   "options": "Billing Year",
-   "reqd": 1
-  },
-  {
-   "fieldname": "fiscal_month",
-   "fieldtype": "Select",
-   "in_list_view": 1,
-   "label": "Fiscal Month",
-   "options": "January\nFebruary\nMarch\nApril\nMay\nJune\nJuly\nAugust\nSeptember\nOctober\nNovember\nDecember"
-  },
-  {
-   "fetch_from": "service_contract.premises",
-   "fieldname": "premises",
-   "fieldtype": "Link",
-   "in_list_view": 1,
-   "label": "Premises",
-   "options": "Premises",
-   "read_only": 1
-  },
-  {
-   "default": "Today",
-   "fieldname": "posting_date",
-   "fieldtype": "Date",
-   "label": "Posting Date",
-   "read_only_depends_on": "eval:!doc.edit_posting_date",
-   "reqd": 1
-  },
-  {
    "fieldname": "service_period_sb",
    "fieldtype": "Section Break",
-   "label": "Coverage Period"
+   "label": "Billing Period"
   },
   {
    "fieldname": "start_date",
    "fieldtype": "Date",
-   "label": "Start Date",
-   "read_only": 1
+   "label": "Period Start Date",
+   "reqd": 1
   },
   {
    "fieldname": "column_break_twdp",
@@ -164,21 +152,89 @@
   {
    "fieldname": "end_date",
    "fieldtype": "Date",
-   "label": "End Date",
+   "label": "Period End Date",
+   "reqd": 1
+  },
+  {
+   "fieldname": "items_section",
+   "fieldtype": "Section Break",
+   "label": "Billing Breakdown"
+  },
+  {
+   "fieldname": "items",
+   "fieldtype": "Table",
+   "label": "Items",
+   "options": "Monthly Bill Item",
    "read_only": 1
   },
   {
-   "default": "0",
-   "fieldname": "edit_posting_date",
-   "fieldtype": "Check",
-   "label": "Edit Posting Date"
+   "fieldname": "totals_section",
+   "fieldtype": "Section Break",
+   "label": "Totals & Discounts Summary"
   },
   {
-   "fetch_from": "service_contract.subscriber",
-   "fieldname": "subscriber",
-   "fieldtype": "Link",
-   "label": "Subscriber ID",
-   "options": "Subscriber",
+   "fieldname": "gross_services_total",
+   "fieldtype": "Currency",
+   "label": "Gross Services Total",
+   "read_only": 1
+  },
+  {
+   "fieldname": "service_discounts_total",
+   "fieldtype": "Currency",
+   "label": "Service Discounts Total",
+   "read_only": 1
+  },
+  {
+   "fieldname": "net_services_subtotal",
+   "fieldtype": "Currency",
+   "label": "Net Services Subtotal",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_12",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "general_eligible_base",
+   "fieldtype": "Currency",
+   "label": "General Eligible Base",
+   "read_only": 1
+  },
+  {
+   "fieldname": "general_pct_discount_amount",
+   "fieldtype": "Currency",
+   "label": "General % Discount Amount",
+   "read_only": 1
+  },
+  {
+   "fieldname": "general_fixed_discount_amount",
+   "fieldtype": "Currency",
+   "label": "General Fixed Discount Amount",
+   "read_only": 1
+  },
+  {
+   "fieldname": "grand_total",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Grand Total",
+   "read_only": 1
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "debt_info_section",
+   "fieldtype": "Section Break",
+   "label": "Audit Details"
+  },
+  {
+   "fieldname": "applied_discounts_summary",
+   "fieldtype": "Small Text",
+   "label": "Applied Discounts",
+   "read_only": 1
+  },
+  {
+   "fieldname": "billing_details_json",
+   "fieldtype": "Small Text",
+   "label": "Billing Details JSON",
    "read_only": 1
   }
  ],
@@ -186,7 +242,7 @@
  "index_web_pages_for_search": 1,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-03-03 00:28:07.392410",
+ "modified": "2026-11-25 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "Billing",
  "name": "Monthly Bill",
@@ -194,6 +250,7 @@
  "owner": "Administrator",
  "permissions": [
   {
+   "amend": 1,
    "cancel": 1,
    "create": 1,
    "delete": 1,
@@ -206,6 +263,88 @@
    "share": 1,
    "submit": 1,
    "write": 1
+  },
+  {
+   "amend": 1,
+   "cancel": 1,
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing Manager",
+   "share": 1,
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing User",
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections Manager"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections User"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance Manager"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance User"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury Manager"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury User"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Auditor"
   }
  ],
  "row_format": "Dynamic",

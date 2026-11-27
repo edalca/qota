@@ -1,13 +1,15 @@
 {
  "actions": [],
- "allow_import": 1,
  "autoname": "DR-.YY.-.####.",
- "creation": "2026-01-27 00:30:00",
+ "creation": "2026-01-30 16:45:02.078556",
  "doctype": "DocType",
  "engine": "InnoDB",
  "field_order": [
   "discount_name",
   "is_active",
+  "application_scope",
+  "service_type",
+  "service_category",
   "section_conditions",
   "condition_type",
   "minimum_age",
@@ -23,15 +25,41 @@
   {
    "fieldname": "discount_name",
    "fieldtype": "Data",
+   "in_list_view": 1,
    "label": "Discount Name",
-   "reqd": 1,
-   "unique": 1
+   "reqd": 1
   },
   {
    "default": "1",
    "fieldname": "is_active",
    "fieldtype": "Check",
+   "in_list_view": 1,
    "label": "Is Active"
+  },
+  {
+   "default": "General",
+   "fieldname": "application_scope",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Application Scope",
+   "options": "General\nService",
+   "reqd": 1
+  },
+  {
+   "depends_on": "eval:doc.application_scope=='Service'",
+   "fieldname": "service_type",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Service Type",
+   "options": "Service Type"
+  },
+  {
+   "depends_on": "eval:doc.application_scope=='Service'",
+   "fieldname": "service_category",
+   "fieldtype": "Link",
+   "label": "Service Category",
+   "options": "Service Category"
   },
   {
    "fieldname": "section_conditions",
@@ -42,37 +70,41 @@
    "fieldname": "condition_type",
    "fieldtype": "Select",
    "in_list_view": 1,
+   "in_standard_filter": 1,
    "label": "Condition Type",
    "options": "Age\nManual Tag\nAll Subscribers",
    "reqd": 1
   },
   {
-   "depends_on": "eval:doc.condition_type=='Age'",
+   "depends_on": "eval:doc.condition_type==\"Age\"",
    "fieldname": "minimum_age",
    "fieldtype": "Int",
-   "label": "Minimum Age"
+   "label": "Minimum Age",
+   "mandatory_depends_on": "eval:doc.condition_type==\"Age\""
   },
   {
-   "depends_on": "eval:doc.condition_type=='Age'",
+   "default": "0",
+   "depends_on": "eval:doc.condition_type==\"Age\"",
+   "description": "Leave 0 if no upper limit.",
    "fieldname": "maximum_age",
    "fieldtype": "Int",
    "label": "Maximum Age"
   },
   {
    "default": "Irrelevant",
-   "description": "If 'Yes', subscriber must have cistern service. If 'No', they must NOT have it.",
    "fieldname": "requires_cistern",
    "fieldtype": "Select",
-   "label": "Requires Cistern?",
-   "options": "Irrelevant\nYes\nNo"
+   "hidden": 1,
+   "label": "Requires Cistern (Deprecated)",
+   "options": "Irrelevant\nYes\nNo",
+   "read_only": 1
   },
   {
    "fieldname": "section_calculation",
    "fieldtype": "Section Break",
-   "label": "Discount Calculation"
+   "label": "Calculation Configuration"
   },
   {
-   "default": "Fixed Amount",
    "fieldname": "discount_type",
    "fieldtype": "Select",
    "in_list_view": 1,
@@ -81,30 +113,29 @@
    "reqd": 1
   },
   {
-   "depends_on": "eval:doc.discount_type=='Fixed Amount'",
+   "depends_on": "eval:doc.discount_type==\"Fixed Amount\"",
    "fieldname": "fixed_amount",
    "fieldtype": "Currency",
-   "in_list_view": 1,
-   "label": "Fixed Amount"
+   "label": "Fixed Discount Amount",
+   "mandatory_depends_on": "eval:doc.discount_type==\"Fixed Amount\""
   },
   {
-   "default": "0",
-   "depends_on": "eval:doc.discount_type=='Percentage'",
+   "depends_on": "eval:doc.discount_type==\"Percentage\"",
    "fieldname": "discount_percentage",
    "fieldtype": "Percent",
-   "in_list_view": 1,
-   "label": "Discount Percentage"
+   "label": "Discount Percentage",
+   "mandatory_depends_on": "eval:doc.discount_type==\"Percentage\""
   },
   {
    "fieldname": "description",
    "fieldtype": "Small Text",
-   "in_list_view": 1,
    "label": "Description"
   }
  ],
- "icon": "percent",
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-02-23 01:06:26.134064",
+ "modified": "2026-11-25 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "Billing",
  "name": "Discount Rule",
@@ -114,14 +145,95 @@
   {
    "create": 1,
    "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
    "read": 1,
+   "report": 1,
    "role": "System Manager",
+   "share": 1,
    "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing User"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections Manager"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections User"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance Manager"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance User"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury Manager"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury User"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Auditor"
   }
  ],
  "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
  "sort_field": "creation",
  "sort_order": "DESC",
- "states": [],
- "title_field": "discount_name"
+ "states": []
 }

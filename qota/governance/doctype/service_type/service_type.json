@@ -1,0 +1,462 @@
+{
+ "actions": [],
+ "allow_import": 1,
+ "autoname": "ST-.####",
+ "creation": "2026-11-26 19:12:07.291591",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "general_tab",
+  "is_active",
+  "service_name",
+  "description",
+  "billing_tab",
+  "allowed_billing_modalities",
+  "policy_effective_from",
+  "allow_discounts",
+  "column_break_billing",
+  "incomplete_period_policy",
+  "incomplete_period_threshold_days",
+  "operational_tab",
+  "operational_policies_section",
+  "is_suspendable",
+  "arrears_section",
+  "allow_suspension_for_arrears",
+  "min_overdue_monthly_count",
+  "min_overdue_monthly_amount",
+  "column_break_arrears",
+  "allow_suspension_for_refinancing_arrears",
+  "min_overdue_refinancing_count",
+  "min_overdue_refinancing_amount",
+  "other_reasons_section",
+  "allow_suspension_on_request",
+  "column_break_other_reasons",
+  "allow_suspension_for_infraction",
+  "suspension_schedule_section",
+  "grace_period_days",
+  "min_suspension_notice_days",
+  "column_break_suspension_schedule",
+  "allowed_suspension_weekdays",
+  "requires_technical_cut",
+  "reconnection_schedule_section",
+  "allowed_reconnection_weekdays",
+  "column_break_reconnection_schedule",
+  "requires_technical_reconnection",
+  "service_charges_tab",
+  "charge_policies_section",
+  "requires_connection_charge",
+  "reconnection_charges_section",
+  "reconnection_charge_on_arrears",
+  "reconnection_charge_on_infraction",
+  "reconnection_charge_on_request",
+  "fine_policies_section",
+  "allows_fines",
+  "policy_history_tab",
+  "policy_revisions_html"
+ ],
+ "fields": [
+  {
+   "fieldname": "general_tab",
+   "fieldtype": "Tab Break",
+   "label": "General"
+  },
+  {
+   "fieldname": "service_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Service Name",
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "default": "1",
+   "fieldname": "is_active",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Is Active"
+  },
+  {
+   "fieldname": "description",
+   "fieldtype": "Small Text",
+   "label": "Description"
+  },
+  {
+   "fieldname": "billing_tab",
+   "fieldtype": "Tab Break",
+   "label": "Billing"
+  },
+  {
+   "default": "Flat Rate Only",
+   "fieldname": "allowed_billing_modalities",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Allowed Billing Modalities",
+   "options": "Flat Rate Only\nMetered Only\nBoth",
+   "reqd": 1
+  },
+  {
+   "default": "Today",
+   "fieldname": "policy_effective_from",
+   "fieldtype": "Date",
+   "label": "Initial Policy Effective From",
+   "reqd": 1,
+   "set_only_once": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "allow_discounts",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Allow Social/Legal Discounts"
+  },
+  {
+   "fieldname": "column_break_billing",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "Full Charge",
+   "fieldname": "incomplete_period_policy",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Incomplete Period Policy",
+   "options": "Full Charge\nProportional\nMinimum Days Threshold\nProportional With Full Threshold",
+   "reqd": 1
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:['Minimum Days Threshold', 'Proportional With Full Threshold'].includes(doc.incomplete_period_policy)",
+   "fieldname": "incomplete_period_threshold_days",
+   "fieldtype": "Int",
+   "label": "Minimum Threshold Days",
+   "mandatory_depends_on": "eval:['Minimum Days Threshold', 'Proportional With Full Threshold'].includes(doc.incomplete_period_policy)"
+  },
+  {
+   "fieldname": "operational_tab",
+   "fieldtype": "Tab Break",
+   "label": "Suspension & Reconnection"
+  },
+  {
+   "fieldname": "operational_policies_section",
+   "fieldtype": "Section Break",
+   "label": "Suspension Eligibility"
+  },
+  {
+   "default": "1",
+   "fieldname": "is_suspendable",
+   "fieldtype": "Check",
+   "label": "Is Suspendable"
+  },
+  {
+   "depends_on": "eval:doc.is_suspendable==1",
+   "fieldname": "arrears_section",
+   "fieldtype": "Section Break",
+   "label": "Suspension for Arrears"
+  },
+  {
+   "default": "1",
+   "depends_on": "eval:doc.is_suspendable==1",
+   "fieldname": "allow_suspension_for_arrears",
+   "fieldtype": "Check",
+   "label": "Allow Suspension for Monthly Arrears"
+  },
+  {
+   "default": "2",
+   "depends_on": "eval:doc.is_suspendable==1 && doc.allow_suspension_for_arrears==1",
+   "fieldname": "min_overdue_monthly_count",
+   "fieldtype": "Int",
+   "label": "Min Overdue Monthly Bills",
+   "non_negative": 1
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.is_suspendable==1 && doc.allow_suspension_for_arrears==1",
+   "fieldname": "min_overdue_monthly_amount",
+   "fieldtype": "Currency",
+   "label": "Min Overdue Monthly Amount",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "column_break_arrears",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "1",
+   "depends_on": "eval:doc.is_suspendable==1",
+   "fieldname": "allow_suspension_for_refinancing_arrears",
+   "fieldtype": "Check",
+   "label": "Allow Suspension for Refinancing Arrears"
+  },
+  {
+   "default": "1",
+   "depends_on": "eval:doc.is_suspendable==1 && doc.allow_suspension_for_refinancing_arrears==1",
+   "fieldname": "min_overdue_refinancing_count",
+   "fieldtype": "Int",
+   "label": "Min Overdue Refinancing Installments",
+   "non_negative": 1
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.is_suspendable==1 && doc.allow_suspension_for_refinancing_arrears==1",
+   "fieldname": "min_overdue_refinancing_amount",
+   "fieldtype": "Currency",
+   "label": "Min Overdue Refinancing Amount",
+   "non_negative": 1
+  },
+  {
+   "depends_on": "eval:doc.is_suspendable==1",
+   "fieldname": "other_reasons_section",
+   "fieldtype": "Section Break",
+   "label": "Other Suspension Reasons"
+  },
+  {
+   "default": "1",
+   "depends_on": "eval:doc.is_suspendable==1",
+   "fieldname": "allow_suspension_on_request",
+   "fieldtype": "Check",
+   "label": "Allow Suspension on Subscriber Request"
+  },
+  {
+   "fieldname": "column_break_other_reasons",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "1",
+   "depends_on": "eval:doc.is_suspendable==1",
+   "fieldname": "allow_suspension_for_infraction",
+   "fieldtype": "Check",
+   "label": "Allow Suspension for Infraction"
+  },
+  {
+   "depends_on": "eval:doc.is_suspendable==1",
+   "fieldname": "suspension_schedule_section",
+   "fieldtype": "Section Break",
+   "label": "Suspension Scheduling"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.is_suspendable==1",
+   "fieldname": "grace_period_days",
+   "fieldtype": "Int",
+   "label": "Grace Period (Days)",
+   "non_negative": 1
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.is_suspendable==1",
+   "fieldname": "min_suspension_notice_days",
+   "fieldtype": "Int",
+   "label": "Min Suspension Notice (Days)",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "column_break_suspension_schedule",
+   "fieldtype": "Column Break"
+  },
+  {
+   "depends_on": "eval:doc.is_suspendable==1",
+   "description": "Leave empty to allow any day of the week.",
+   "fieldname": "allowed_suspension_weekdays",
+   "fieldtype": "Table MultiSelect",
+   "label": "Allowed Suspension Weekdays",
+   "options": "Service Policy Weekday"
+  },
+  {
+   "default": "1",
+   "depends_on": "eval:doc.is_suspendable==1",
+   "fieldname": "requires_technical_cut",
+   "fieldtype": "Check",
+   "label": "Requires Technical Cut"
+  },
+  {
+   "depends_on": "eval:doc.is_suspendable==1",
+   "fieldname": "reconnection_schedule_section",
+   "fieldtype": "Section Break",
+   "label": "Reconnection Scheduling"
+  },
+  {
+   "depends_on": "eval:doc.is_suspendable==1",
+   "description": "Leave empty to allow any day of the week.",
+   "fieldname": "allowed_reconnection_weekdays",
+   "fieldtype": "Table MultiSelect",
+   "label": "Allowed Reconnection Weekdays",
+   "options": "Service Policy Weekday"
+  },
+  {
+   "fieldname": "column_break_reconnection_schedule",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "1",
+   "depends_on": "eval:doc.is_suspendable==1",
+   "fieldname": "requires_technical_reconnection",
+   "fieldtype": "Check",
+   "label": "Requires Technical Reconnection"
+  },
+  {
+   "fieldname": "service_charges_tab",
+   "fieldtype": "Tab Break",
+   "label": "Service Charges"
+  },
+  {
+   "fieldname": "charge_policies_section",
+   "fieldtype": "Section Break",
+   "label": "Connection"
+  },
+  {
+   "default": "0",
+   "fieldname": "requires_connection_charge",
+   "fieldtype": "Check",
+   "label": "Requires Connection Charge"
+  },
+  {
+   "depends_on": "eval:doc.is_suspendable==1",
+   "fieldname": "reconnection_charges_section",
+   "fieldtype": "Section Break",
+   "label": "Reconnection"
+  },
+  {
+   "default": "1",
+   "depends_on": "eval:doc.is_suspendable==1 && (doc.allow_suspension_for_arrears==1 || doc.allow_suspension_for_refinancing_arrears==1)",
+   "fieldname": "reconnection_charge_on_arrears",
+   "fieldtype": "Check",
+   "label": "Charge Reconnection on Arrears"
+  },
+  {
+   "default": "1",
+   "depends_on": "eval:doc.is_suspendable==1 && doc.allow_suspension_for_infraction==1",
+   "fieldname": "reconnection_charge_on_infraction",
+   "fieldtype": "Check",
+   "label": "Charge Reconnection on Infraction"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.is_suspendable==1 && doc.allow_suspension_on_request==1",
+   "fieldname": "reconnection_charge_on_request",
+   "fieldtype": "Check",
+   "label": "Charge Reconnection on Subscriber Request"
+  },
+  {
+   "fieldname": "fine_policies_section",
+   "fieldtype": "Section Break",
+   "label": "Fines"
+  },
+  {
+   "default": "1",
+   "fieldname": "allows_fines",
+   "fieldtype": "Check",
+   "label": "Allows Fines"
+  },
+  {
+   "fieldname": "policy_history_tab",
+   "fieldtype": "Tab Break",
+   "label": "Policy History"
+  },
+  {
+   "fieldname": "policy_revisions_html",
+   "fieldtype": "HTML",
+   "label": "Policy Revisions"
+  }
+ ],
+ "icon": "layers",
+ "index_web_pages_for_search": 1,
+ "links": [
+  {
+   "group": "Configuration",
+   "link_doctype": "Service Category",
+   "link_fieldname": "service_type"
+  },
+  {
+   "group": "History",
+   "link_doctype": "Service Type Policy Revision",
+   "link_fieldname": "service_type"
+  },
+  {
+   "group": "Contracts",
+   "link_doctype": "Contract Service",
+   "link_fieldname": "service_type"
+  }
+ ],
+ "modified": "2026-11-26 19:43:16.913812",
+ "modified_by": "Administrator",
+ "module": "Governance",
+ "name": "Service Type",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance User"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing Manager"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing User"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections Manager"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections User"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Auditor"
+  }
+ ],
+ "row_format": "Dynamic",
+ "search_fields": "service_name",
+ "show_title_field_in_link": 1,
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "service_name",
+ "track_changes": 1
+}

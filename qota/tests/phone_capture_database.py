@@ -66,12 +66,14 @@ class PhoneDatabaseTests(unittest.TestCase):
 		self.stack.close()
 
 	def new(self, **phone):
+		id_number = phone.pop('id_number', f"{self.fx.prefix}{uuid.uuid4().hex[:6]}")
 		return frappe.get_doc(dict(doctype='Subscriber', subscriber_type='Natural Person',
-			full_name=self.fx.prefix+'Person', id_type='Passport', id_number=self.fx.prefix, **phone))
+			full_name=self.fx.prefix+'Person', id_type='Passport', id_number=id_number, **phone))
 
 	def historical(self, raw='123456789', region=None, **values):
+		id_number = values.pop('id_number', f"{self.fx.prefix}{uuid.uuid4().hex[:6]}")
 		return self.fx.insert('Subscriber', subscriber_type='Natural Person', full_name=self.fx.prefix+'Historical',
-			id_type='Passport', id_number=self.fx.prefix, primary_phone=raw, primary_phone_region=region, **values)
+			id_type='Passport', id_number=id_number, primary_phone=raw, primary_phone_region=region, **values)
 
 	def default(self, region):
 		doc=frappe.get_doc('Institutional Settings');doc.default_phone_region=region;doc.save()

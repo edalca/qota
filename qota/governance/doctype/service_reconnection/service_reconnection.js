@@ -4,7 +4,8 @@
 frappe.ui.form.on("Service Reconnection", {
     onload(frm) {
         frm.set_query("service_contract", () => ({
-            filters: { status: "Suspended" }
+            query: "qota.governance.doctype.service_contract.service_contract.service_contract_query",
+            filters: { docstatus: 1, status: ["in", ["Active", "Suspended"]] }
         }));
     },
 

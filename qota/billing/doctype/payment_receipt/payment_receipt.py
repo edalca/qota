@@ -8,12 +8,15 @@ from frappe.utils import (
     flt,
     today,
     getdate,
+    get_datetime,
     add_months,
     format_date,
     nowdate,
     add_days
 )
 from datetime import date
+
+from qota.governance.contract_closure import get_currency_quantum, to_decimal
 
 
 class PaymentReceipt(Document):
@@ -53,8 +56,8 @@ class PaymentReceipt(Document):
     def validate_payment_sequence(self):
         """
         Ensures that no billing periods are skipped.
-        All unpaid debts must be included if an advance is present,
-        and selected months must be sequential.
+        Exception (P04/P05): newer Monthly Fee bills covering Active services may be paid even if
+        older Monthly Fee bills are captured in an open executed suspension of another service.
         """
         from frappe.utils import add_months
 
@@ -73,12 +76,81 @@ class PaymentReceipt(Document):
 
         selected_items.sort(key=lambda x: parse_period(x.billing_period))
 
-        oldest_pending_debt = frappe.db.get_value("Debt Ledger Entry", {
+        exempt_dle_rows = frappe.db.sql(
+            """
+            SELECT DISTINCT ob.debt_ledger_entry
+            FROM `tabService Status Cycle Obligation` ob
+            INNER JOIN `tabService Status Cycle` ssc ON ssc.name = ob.parent
+            WHERE ssc.service_contract = %s
+              AND ssc.docstatus = 1
+              AND ssc.status IN ('Suspension Executed', 'Pending Reconnection Payment', 'Reconnection Scheduled')
+            """,
+            (self.service_contract,),
+            pluck="debt_ledger_entry",
+        )
+        exempt_dle_ids = set(exempt_dle_rows or [])
+        active_services = set(
+            frappe.get_all(
+                "Contract Service",
+                filters={"service_contract": self.service_contract, "status": "Active"},
+                pluck="name",
+            )
+            or []
+        )
+
+        # Only apply the suspension chronological exception when the contract still has an Active service
+        # and at least one selected Monthly Fee bill covers an Active service (or no item breakdown blocks it).
+        applies_exception = False
+        if exempt_dle_ids and active_services:
+            selected_dles = [d.debt_ledger_entry for d in selected_items if d.debt_ledger_entry]
+            if not selected_dles:
+                selected_dles = frappe.get_all(
+                    "Debt Ledger Entry",
+                    filters={
+                        "service_contract": self.service_contract,
+                        "entry_type": "Monthly Fee",
+                        "billing_period": ["in", [d.billing_period for d in selected_items]],
+                        "docstatus": ["!=", 2],
+                    },
+                    pluck="name",
+                )
+            for dle_name in selected_dles:
+                if dle_name in exempt_dle_ids:
+                    continue
+                mb_name = frappe.db.get_value("Debt Ledger Entry", dle_name, "reference_name")
+                if mb_name:
+                    mb_items = frappe.get_all(
+                        "Monthly Bill Item",
+                        filters={"parent": mb_name},
+                        fields=["contract_service", "amount"],
+                    )
+                    if not mb_items:
+                        applies_exception = True
+                        break
+                    bill_services = {
+                        row.contract_service
+                        for row in mb_items
+                        if row.contract_service and flt(row.amount or 0) > 0
+                    }
+                    if bill_services and (bill_services & active_services):
+                        applies_exception = True
+                        break
+
+        pending_filters = {
             "service_contract": self.service_contract,
             "entry_type": "Monthly Fee",
             "outstanding_amount": [">", 0],
-            "docstatus": ["!=", 2]
-        }, "billing_period", order_by="due_date asc")
+            "docstatus": ["!=", 2],
+        }
+        if applies_exception:
+            pending_filters["name"] = ["not in", list(exempt_dle_ids)]
+
+        oldest_pending_debt = frappe.db.get_value(
+            "Debt Ledger Entry",
+            pending_filters,
+            "billing_period",
+            order_by="due_date asc",
+        )
 
         if oldest_pending_debt:
             first_selected = selected_items[0].billing_period
@@ -93,11 +165,33 @@ class PaymentReceipt(Document):
                     .format(frappe.bold(oldest_pending_debt))
                 )
 
+        exempt_periods = set()
+        if applies_exception and exempt_dle_ids:
+            exempt_periods = set(
+                frappe.get_all(
+                    "Debt Ledger Entry",
+                    filters={"name": ["in", list(exempt_dle_ids)]},
+                    pluck="billing_period",
+                )
+                or []
+            )
+
         for i in range(len(selected_items) - 1):
             curr_date = parse_period(selected_items[i].billing_period)
             next_date = parse_period(selected_items[i+1].billing_period)
 
             if next_date != add_months(curr_date, 1):
+                if applies_exception:
+                    cursor = add_months(curr_date, 1)
+                    non_exempt_gap = False
+                    while cursor < next_date:
+                        p_str = f"{cursor.month:02d}-{cursor.year}"
+                        if p_str not in exempt_periods:
+                            non_exempt_gap = True
+                            break
+                        cursor = add_months(cursor, 1)
+                    if not non_exempt_gap:
+                        continue
                 frappe.throw(
                     _(
                         "Sequence error: There is a gap between {0} and {1}. "
@@ -108,32 +202,81 @@ class PaymentReceipt(Document):
 
     def validate_reconnection_fee_eligibility(self):
         """
-        If this receipt includes a Reconnection Fee, all outstanding overdue
-        debts for the contract must be included in the same receipt.
-        Refinancing Installments are exempt (the original debt was already zeroed).
+        Validate eligibility before paying a Reconnection Fee.
+        For Service Status Cycle, require only that the cycle's captured obligations are paid or included.
+        For legacy Service Reconnection, require all contract non-refinancing debts be covered.
         """
-        has_reconnection_fee = any(
-            d.payment_concept == "Reconnection Fee"
-            for d in self.payment_items
-        )
-        if not has_reconnection_fee:
+        reconn_items = [
+            d for d in self.payment_items if d.payment_concept == "Reconnection Fee"
+        ]
+        if not reconn_items:
             return
 
-        # DLE IDs already covered by this receipt
         covered_dle_ids = {
             d.debt_ledger_entry
             for d in self.payment_items
             if d.debt_ledger_entry
         }
 
-        # Outstanding overdue debts NOT covered by this receipt
-        # Refinancing Installments are excluded — the original debt was zeroed on refinancing
+        has_legacy_reconn = False
+        for item in reconn_items:
+            if not item.debt_ledger_entry:
+                continue
+            ref = frappe.db.get_value(
+                "Debt Ledger Entry",
+                item.debt_ledger_entry,
+                ["reference_doctype", "reference_name"],
+                as_dict=True,
+            )
+            if not ref or ref.reference_doctype != "Service Status Cycle":
+                has_legacy_reconn = True
+                continue
+            captured_names = frappe.get_all(
+                "Service Status Cycle Obligation",
+                filters={"parent": ref.reference_name},
+                pluck="debt_ledger_entry",
+            )
+            if captured_names:
+                quantum, _precision = get_currency_quantum()
+                allocations = {}
+                for row in self.payment_items:
+                    if row.debt_ledger_entry in captured_names:
+                        allocated = allocations.get(row.debt_ledger_entry, 0)
+                        allocations[row.debt_ledger_entry] = allocated + to_decimal(row.amount, quantum)
+                pending_captured = frappe.get_all(
+                    "Debt Ledger Entry",
+                    filters={
+                        "name": ["in", captured_names],
+                        "outstanding_amount": [">", 0],
+                        "docstatus": ["!=", 2],
+                    },
+                    fields=["name", "entry_type", "billing_period", "outstanding_amount"],
+                    order_by="due_date asc",
+                )
+                pending_captured = [
+                    d for d in pending_captured
+                    if to_decimal(d.outstanding_amount, quantum) > allocations.get(d.name, 0)
+                ]
+                if pending_captured:
+                    details = ", ".join(
+                        f"{d.billing_period or d.entry_type} ({frappe.utils.fmt_money(d.outstanding_amount)})"
+                        for d in pending_captured[:5]
+                    )
+                    frappe.throw(
+                        _(
+                            "Cannot pay the Reconnection Fee while captured obligations of {0} remain unpaid: {1}."
+                        ).format(ref.reference_name, frappe.bold(details))
+                    )
+
+        if not has_legacy_reconn:
+            return
+
         exempt_types = ("Refinancing Installment", "Refinancing Down Payment")
         pending = frappe.get_all(
             "Debt Ledger Entry",
             filters={
                 "service_contract": self.service_contract,
-                "outstanding_amount": [">", 0.01],
+                "outstanding_amount": [">", 0],
                 "entry_type": ["not in", list(exempt_types)],
                 "docstatus": ["!=", 2],
                 "name": ["not in", list(covered_dle_ids)] if covered_dle_ids else ["!=", ""],
@@ -174,6 +317,8 @@ class PaymentReceipt(Document):
             self.status = "Cancelled"
 
     def process_ledger_updates(self, cancel=False):
+        # Match the cycle and refinancing lock order before taking any obligation lock.
+        frappe.db.get_value("Service Contract", self.service_contract, "name", for_update=True)
         for item in self.payment_items:
             if not cancel and flt(item.balance) == 0:
                 item.balance = item.amount
@@ -185,32 +330,41 @@ class PaymentReceipt(Document):
                     item.db_set("debt_ledger_entry", item.debt_ledger_entry)
 
             if item.debt_ledger_entry:
-                debt = frappe.get_doc("Debt Ledger Entry",
-                                      item.debt_ledger_entry)
-
-                amount_to_apply = payment_application(item.balance, debt.outstanding_amount)
-
+                frappe.db.sql(
+                    "SELECT name FROM `tabDebt Ledger Entry` WHERE name = %s FOR UPDATE",
+                    (item.debt_ledger_entry,),
+                )
+                debt = frappe.get_doc("Debt Ledger Entry", item.debt_ledger_entry)
+                quantum, _precision = get_currency_quantum()
                 if cancel:
-                    applied_in_this_item = flt(item.amount) - flt(item.balance)
-                    debt.outstanding_amount += applied_in_this_item
-                    debt.paid_amount -= applied_in_this_item
+                    applied_in_this_item = to_decimal(item.amount, quantum) - to_decimal(item.balance, quantum)
+                    if applied_in_this_item > 0:
+                        paid_dec = to_decimal(debt.paid_amount, quantum)
+                        adv_dec = to_decimal(debt.advance_applied_amount, quantum)
+                        if get_datetime(self.creation) < get_datetime(debt.creation) and adv_dec >= applied_in_this_item:
+                            debt.advance_applied_amount = float(adv_dec - applied_in_this_item)
+                        elif paid_dec >= applied_in_this_item:
+                            debt.paid_amount = float(paid_dec - applied_in_this_item)
+                        else:
+                            from_paid = min(paid_dec, applied_in_this_item)
+                            rem = applied_in_this_item - from_paid
+                            debt.paid_amount = float(paid_dec - from_paid)
+                            debt.advance_applied_amount = float(max(to_decimal(0, quantum), adv_dec - rem))
                     item.balance = item.amount
                 else:
+                    amount_to_apply = payment_application(item.balance, debt.outstanding_amount)
                     if amount_to_apply <= 0:
                         continue
+                    apply_dec = to_decimal(amount_to_apply, quantum)
+                    debt.paid_amount = float(to_decimal(debt.paid_amount, quantum) + apply_dec)
+                    item.balance = float(to_decimal(item.balance, quantum) - apply_dec)
 
-                    debt.outstanding_amount -= amount_to_apply
-                    debt.paid_amount += amount_to_apply
-
-                    item.balance = flt(item.balance) - amount_to_apply
-
-                if flt(debt.outstanding_amount) <= 0.01:
-                    debt.status = "Paid"
-                elif flt(debt.paid_amount) > 0:
-                    debt.status = "Partially Paid"
-                else:
-                    debt.status = "Unpaid"
-
+                if not cancel:
+                    debt.flags._settlement_trigger = {
+                        "doctype": "Payment Receipt",
+                        "name": self.name,
+                    }
+                debt.flags._authorized_ledger_write = True
                 debt.flags.ignore_validate_update_after_submit = True
                 debt.save(ignore_permissions=True)
 
@@ -229,7 +383,7 @@ class PaymentReceipt(Document):
                     "billing_period": item.billing_period,
                     "entry_type": "Monthly Fee",
                     "docstatus": ["!=", 2],
-                    "outstanding_amount": [">", 0.01],
+                    "outstanding_amount": [">", 0],
                 },
                 "name",
             )
@@ -260,10 +414,9 @@ class PaymentReceipt(Document):
         self.unallocated_amount = unallocated_amount
         self.total_pending = flt(self.current_debt) - applied_amount
 
-    @frappe.whitelist()
+    @frappe.whitelist(methods=["GET", "POST"])
     @staticmethod
     def get_next_billing_advances(
-        self,
         contract_name,
         qty=12,
         ignore_existing=False
@@ -279,6 +432,7 @@ class PaymentReceipt(Document):
         """
         from qota.billing.utils import get_monthly_billing_breakdown
 
+        frappe.has_permission("Service Contract", "read", doc=contract_name, throw=True)
         contract = frappe.get_doc("Service Contract", contract_name)
         settings = frappe.get_single("Billing Settings")
         start_day = int(settings.cycle_start_day or 1)
@@ -319,6 +473,7 @@ class PaymentReceipt(Document):
             start_year = max(effective_start_date.year, min_year)
             current_date = date(start_year, effective_start_date.month, 1)
 
+        quantum, precision = get_currency_quantum()
         advances = []
         today_date = nowdate()
 
@@ -358,8 +513,8 @@ class PaymentReceipt(Document):
             )
 
             if not ignore_existing and prepaid > 0:
-                shortfall = flt(current_rate - prepaid)
-                if shortfall <= 0.01:
+                shortfall = float(to_decimal(current_rate, quantum) - to_decimal(prepaid, quantum))
+                if shortfall <= 0:
                     current_date = add_months(current_date, 1)
                     continue
                 is_rate_adjustment = True
@@ -383,12 +538,18 @@ class PaymentReceipt(Document):
                 flt(breakdown.get("discount_amount", 0)),
                 "description": description,
                 "billing_details": details,
+                "currency_precision": precision,
                 "is_rate_adjustment": is_rate_adjustment,
             })
 
             current_date = add_months(current_date, 1)
 
         return advances
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def get_coupon_book_advances(contract_name):
+    return PaymentReceipt.get_next_billing_advances(contract_name, qty=12, ignore_existing=True)
 
 
 def payment_application(amount, outstanding):
@@ -457,11 +618,12 @@ def _get_prepaid_monthly_fees(contract_name):
     return {row.billing_period: flt(row.total_prepaid) for row in rows}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET", "POST"])
 def get_pending_balances(contract):
     """
     Fetches existing debts and determines mandatory status based on due dates.
     """
+    frappe.has_permission("Service Contract", "read", doc=contract, throw=True)
     debts = frappe.get_all(
         "Debt Ledger Entry",
         filters={

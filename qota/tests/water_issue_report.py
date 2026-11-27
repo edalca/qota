@@ -298,7 +298,7 @@ class WaterIssueReportTests(unittest.TestCase):
         self.assertTrue(setup._water_issue_link_matches(links[0]))
         labels = [row.label for row in sidebar.items]
         self.assertLess(labels.index("Operations"), labels.index("Water Issue Report"))
-        self.assertLess(labels.index("Service Reconnection"), labels.index("Water Issue Report"))
+        self.assertLess(labels.index("Service Status Cycle"), labels.index("Water Issue Report"))
         self.assertLess(labels.index("Water Issue Report"), labels.index("Reports"))
         self.assertEqual(self._other_items(), before)
 

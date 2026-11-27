@@ -117,7 +117,8 @@ class PaymentReceiptSummaryTests(unittest.TestCase):
 
     def test_repeated_items_and_surplus_only_project_actual_applications(self):
         debt = self.insert('Debt Ledger Entry', service_contract=self.contract, entry_type='Other Fee',
-            due_date='2026-10-01', amount=160, outstanding_amount=160, paid_amount=0, status='Unpaid')
+            due_date='2026-10-01', amount=160, outstanding_amount=160, paid_amount=0, status='Unpaid',
+            reference_doctype='Service Contract', reference_name=self.contract)
         items = [dict(payment_concept='Other Fee', debt_ledger_entry=debt, amount=100) for _ in range(2)]
         doc = self.create_receipt(items, current_debt=0)
         self.assert_accounting(doc, 160, 0, [(debt, 160, 0)])

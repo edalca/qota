@@ -1,62 +1,60 @@
 {% set company = frappe.db.get_single_value("Billing Settings", "company_name") or _("WATER BOARD") %}
 {% set water_label = frappe.db.get_single_value("Billing Settings", "water_service_label") or _("Water Service") %}
 {% set premises = frappe.get_doc("Premises", doc.premises) if doc.premises else None %}
-{% set outstanding = frappe.db.sql("""
-    SELECT COALESCE(SUM(outstanding_amount), 0)
-    FROM `tabDebt Ledger Entry`
-    WHERE service_contract = %s
-      AND entry_type = 'Monthly Fee'
-      AND outstanding_amount > 0
-      AND docstatus != 2
-""", doc.service_contract)[0][0] or 0 %}
 
 <div style="font-family: 'Segoe UI', Arial, sans-serif; color: #2d3436; max-width: 680px; margin: 0 auto; padding: 10px;">
 
     {# HEADER #}
     <div style="text-align: center; border-bottom: 3px solid #2d3436; padding-bottom: 14px; margin-bottom: 20px;">
         <div style="font-size: 20px; font-weight: 800; letter-spacing: 0.5px; text-transform: uppercase;">
-            {{ company }}
+            {{ company | e }}
         </div>
         <div style="font-size: 11px; color: #636e72; text-transform: uppercase; margin-top: 3px;">
-            {{ water_label }}
+            {{ water_label | e }}
         </div>
         <div style="margin-top: 12px; display: inline-block; border: 2px solid #e17055; border-radius: 4px; padding: 4px 18px;">
             <span style="font-size: 15px; font-weight: 700; color: #e17055; text-transform: uppercase; letter-spacing: 1px;">
-                {{ _("SERVICE SUSPENSION NOTICE") }}
+                {{ _("SERVICE SUSPENSION NOTICE") | e }}
             </span>
         </div>
         <div style="margin-top: 8px; font-size: 11px; color: #636e72;">
-            {{ _("Ref") }}: <strong>{{ doc.name }}</strong>
+            {{ _("Ref") | e }}: <strong>{{ doc.name | e }}</strong>
             &nbsp;&nbsp;|&nbsp;&nbsp;
-            {{ _("Date") }}: <strong>{{ frappe.utils.format_datetime(doc.posting_date, "dd/MM/yyyy") }}</strong>
+            {{ _("Order Date") | e }}: <strong>{{ (frappe.utils.format_date(doc.suspension_order_date, "dd/MM/yyyy") if doc.suspension_order_date else frappe.utils.format_date(frappe.utils.today(), "dd/MM/yyyy")) | e }}</strong>
         </div>
     </div>
 
     {# SUBSCRIBER INFO #}
     <table style="width: 100%; border-collapse: collapse; margin-bottom: 18px; font-size: 12px;">
         <tr>
-            <td style="width: 30%; background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Subscriber") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 600; font-size: 14px;" colspan="3">{{ doc.full_name }}</td>
+            <td style="width: 30%; background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Subscriber") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 600; font-size: 14px;" colspan="3">{{ (doc.full_name or "—") | e }}</td>
         </tr>
         <tr>
-            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Contract") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ doc.service_contract }}</td>
-            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Billing Basis") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ _(doc.billing_basis) if doc.billing_basis else "—" }}</td>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Contract") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ doc.service_contract | e }}</td>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Contract Service") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ doc.contract_service | e }} ({{ (doc.service_type or "—") | e }})</td>
+        </tr>
+        <tr>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Billing Basis") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (_(doc.billing_basis) if doc.billing_basis else "—") | e }}</td>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Status") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 700;">{{ _(doc.status) | e }}</td>
         </tr>
         {% if premises %}
         <tr>
-            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Sector") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ premises.sector or "—" }}</td>
-            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Block") }} / {{ _("House No.") }}</td>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Sector") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (premises.sector or "—") | e }}</td>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Block") | e }} / {{ _("House No.") | e }}</td>
             <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">
-                {{ _("Block") }} <strong>{{ premises.block or "—" }}</strong> &nbsp; {{ _("House") }} <strong>{{ premises.house_number or "—" }}</strong>
+                {{ _("Block") | e }} <strong>{{ (premises.block or "—") | e }}</strong> &nbsp; {{ _("House") | e }} <strong>{{ (premises.house_number or "—") | e }}</strong>
             </td>
         </tr>
         {% if premises.address_reference %}
         <tr>
-            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Address Reference") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">{{ premises.address_reference }}</td>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Address Reference") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">{{ premises.address_reference | e }}</td>
         </tr>
         {% endif %}
         {% endif %}
@@ -65,37 +63,35 @@
     {# SUSPENSION DETAILS #}
     <table style="width: 100%; border-collapse: collapse; margin-bottom: 18px; font-size: 12px;">
         <tr>
-            <td style="width: 30%; background: #fff3cd; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Suspension Reason") }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">{{ _(doc.suspension_type) }}</td>
+            <td style="width: 30%; background: #fff3cd; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Suspension Reason") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">{{ _(doc.suspension_reason) | e }}</td>
         </tr>
         <tr>
-            <td style="background: #fff3cd; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Effective Date") }}</td>
+            <td style="background: #fff3cd; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Scheduled Suspension Date") | e }}</td>
             <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 700; color: #e17055;">
-                {{ frappe.utils.format_date(doc.effective_date, "dd/MM/yyyy") if doc.effective_date else "—" }}
+                {{ (frappe.utils.format_date(doc.scheduled_suspension_date, "dd/MM/yyyy") if doc.scheduled_suspension_date else "—") | e }}
             </td>
-            <td style="background: #fff3cd; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Outstanding Debt") }}</td>
+            <td style="background: #fff3cd; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Captured Obligations Total") | e }}</td>
             <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 800; font-size: 15px; color: #d63031;">
-                {{ frappe.utils.fmt_money(outstanding) }}
+                {{ frappe.utils.fmt_money(doc.captured_obligations_total or 0) | e }}
             </td>
         </tr>
+        {% if doc.executed_suspension_date %}
+        <tr>
+            <td style="background: #fff3cd; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Executed Suspension Date") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 700;">{{ frappe.utils.format_date(doc.executed_suspension_date, "dd/MM/yyyy") | e }}</td>
+            <td style="background: #fff3cd; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Closing Reading") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (doc.suspension_closing_reading if doc.billing_basis == "Metered" else "—") | e }}</td>
+        </tr>
+        {% endif %}
     </table>
 
-    {% if doc.remarks %}
+    {% if doc.suspension_notes %}
     <div style="border: 1px solid #dfe6e9; border-radius: 4px; padding: 10px 14px; margin-bottom: 18px; background: #f9f9f9; font-size: 12px;">
-        <div style="font-size: 10px; font-weight: 700; text-transform: uppercase; color: #636e72; margin-bottom: 4px;">{{ _("Remarks") }}</div>
-        <div>{{ doc.remarks }}</div>
+        <div style="font-size: 10px; font-weight: 700; text-transform: uppercase; color: #636e72; margin-bottom: 4px;">{{ _("Suspension Notes") | e }}</div>
+        <div>{{ doc.suspension_notes | e }}</div>
     </div>
     {% endif %}
-
-    {# NOTICE TEXT #}
-    <div style="border: 1px solid #e17055; border-radius: 4px; padding: 12px 16px; margin-bottom: 24px; background: #fff5f4; font-size: 11.5px; line-height: 1.7;">
-        {{ _("Subscriber {0} is hereby notified that the water service for contract {1} will be suspended").format("<strong>" + doc.full_name + "</strong>", "<strong>" + doc.service_contract + "</strong>") }}
-        {% if doc.effective_date %}
-            {{ _("effective {0}").format("<strong>" + frappe.utils.format_date(doc.effective_date, "dd/MM/yyyy") + "</strong>") }}
-        {% endif %}
-        {{ _("due to {0}.").format("<strong>" + _(doc.suspension_type) | lower + "</strong>") }}
-        {{ _("To request reconnection, the account balance must be settled at the water board office.") }}
-    </div>
 
     {# SIGNATURES #}
     <table style="width: 100%; font-size: 11px; text-align: center; margin-top: 60px;">
@@ -115,10 +111,4 @@
             </td>
         </tr>
     </table>
-
-    {# FOOTER #}
-    <div style="margin-top: 30px; text-align: center; font-size: 9px; color: #b2bec3; border-top: 1px dashed #dfe6e9; padding-top: 10px;">
-        {{ _("Document generated by Qota System on") }} {{ frappe.utils.format_datetime(frappe.utils.now_datetime(), "dd/MM/yyyy HH:mm") }}
-    </div>
-
 </div>

@@ -1,0 +1,44 @@
+{% set company = frappe.db.get_single_value("Billing Settings", "company_name") or _("WATER BOARD") %}
+{% set water_label = frappe.db.get_single_value("Billing Settings", "water_service_label") or _("Water Service") %}
+
+<div style="font-family: 'Segoe UI', Arial, sans-serif; color: #2d3436; max-width: 680px; margin: 0 auto; padding: 10px;">
+    <div style="text-align: center; border-bottom: 3px solid #6c5ce7; padding-bottom: 14px; margin-bottom: 20px;">
+        <div style="font-size: 20px; font-weight: 800; text-transform: uppercase;">{{ company | e }}</div>
+        <div style="font-size: 11px; color: #636e72; text-transform: uppercase; margin-top: 3px;">{{ water_label | e }}</div>
+        <div style="margin-top: 12px; display: inline-block; background: #6c5ce7; border-radius: 4px; padding: 6px 22px;">
+            <span style="font-size: 15px; font-weight: 700; color: #ffffff; text-transform: uppercase;">
+                {{ _("SERVICE CHARGE") | e }} — {{ (_(doc.charge_category) if doc.charge_category else "") | e }}
+            </span>
+        </div>
+        <div style="margin-top: 8px; font-size: 11px; color: #636e72;">
+            {{ _("Ref") | e }}: <strong>{{ doc.name | e }}</strong> &nbsp;|&nbsp;
+            {{ _("Date") | e }}: <strong>{{ (frappe.utils.format_date(doc.posting_date, "dd/MM/yyyy") if doc.posting_date else "") | e }}</strong>
+        </div>
+    </div>
+
+    <table style="width: 100%; border-collapse: collapse; margin-bottom: 18px; font-size: 12px;">
+        <tr>
+            <td style="width: 30%; background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9;">{{ _("Subscriber") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 600;" colspan="3">{{ (doc.full_name or "—") | e }}</td>
+        </tr>
+        <tr>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9;">{{ _("Contract") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ doc.service_contract | e }}</td>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9;">{{ _("Contract Service") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ doc.contract_service | e }} ({{ (doc.service_type or "—") | e }})</td>
+        </tr>
+        <tr>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9;">{{ _("Amount") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 800; font-size: 16px;">{{ frappe.utils.fmt_money(doc.amount) | e }}</td>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9;">{{ _("Status") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 700;">{{ _(doc.status) | e }}</td>
+        </tr>
+    </table>
+
+    {% if doc.description %}
+    <div style="border-left: 4px solid #6c5ce7; padding: 10px 14px; background: #f8f7ff; font-size: 11px;">
+        <div style="font-size: 10px; font-weight: 700; text-transform: uppercase; color: #636e72; margin-bottom: 4px;">{{ _("Description") | e }}</div>
+        <div>{{ doc.description | e }}</div>
+    </div>
+    {% endif %}
+</div>

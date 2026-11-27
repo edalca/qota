@@ -17,8 +17,21 @@
   "amended_from",
   "service_period_sb",
   "start_date",
+  "reading_window_days_applied",
+  "reading_window_start",
   "column_break_7",
   "end_date",
+  "reading_window_end",
+  "earliest_billing_date",
+  "transition_sb",
+  "is_transition_cycle",
+  "previous_cycle_start_day",
+  "applied_cycle_start_day",
+  "transition_effective_date",
+  "column_break_trans",
+  "cycle_change_user",
+  "cycle_change_at",
+  "cycle_change_reason",
   "summary_section",
   "total_generated",
   "column_break_11",
@@ -50,7 +63,7 @@
    "reqd": 1
   },
   {
-   "default": "Flat Rate",
+   "default": "All",
    "fieldname": "billing_basis",
    "fieldtype": "Select",
    "in_list_view": 1,
@@ -75,19 +88,33 @@
    "default": "Draft",
    "fieldname": "status",
    "fieldtype": "Select",
+   "in_list_view": 1,
    "label": "Status",
-   "options": "Draft\nQueue\nCompleted\nCancelled",
+   "options": "Draft\nQueue\nPending\nCompleted\nCancelled",
    "read_only": 1
   },
   {
    "fieldname": "service_period_sb",
    "fieldtype": "Section Break",
-   "label": "Coverage Period"
+   "label": "Coverage Period & Reading Window"
   },
   {
    "fieldname": "start_date",
    "fieldtype": "Date",
-   "label": "Start Date"
+   "label": "Start Date",
+   "reqd": 1
+  },
+  {
+   "fieldname": "reading_window_days_applied",
+   "fieldtype": "Int",
+   "label": "Reading Window Days Applied",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reading_window_start",
+   "fieldtype": "Date",
+   "label": "Reading Window Start",
+   "read_only": 1
   },
   {
    "fieldname": "column_break_7",
@@ -96,7 +123,75 @@
   {
    "fieldname": "end_date",
    "fieldtype": "Date",
-   "label": "End Date"
+   "label": "End Date",
+   "reqd": 1
+  },
+  {
+   "fieldname": "reading_window_end",
+   "fieldtype": "Date",
+   "label": "Reading Window End",
+   "read_only": 1
+  },
+  {
+   "fieldname": "earliest_billing_date",
+   "fieldtype": "Date",
+   "label": "Earliest Billing Date",
+   "read_only": 1
+  },
+  {
+   "collapsible": 1,
+   "depends_on": "eval:doc.is_transition_cycle",
+   "fieldname": "transition_sb",
+   "fieldtype": "Section Break",
+   "label": "Cycle Transition Metadata"
+  },
+  {
+   "default": "0",
+   "fieldname": "is_transition_cycle",
+   "fieldtype": "Check",
+   "label": "Is Transition Cycle",
+   "read_only": 1
+  },
+  {
+   "fieldname": "previous_cycle_start_day",
+   "fieldtype": "Int",
+   "label": "Previous Cycle Start Day",
+   "read_only": 1
+  },
+  {
+   "fieldname": "applied_cycle_start_day",
+   "fieldtype": "Int",
+   "label": "Applied Cycle Start Day",
+   "read_only": 1
+  },
+  {
+   "fieldname": "transition_effective_date",
+   "fieldtype": "Date",
+   "label": "Transition Effective Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_trans",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "cycle_change_user",
+   "fieldtype": "Link",
+   "label": "Cycle Change User",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "cycle_change_at",
+   "fieldtype": "Datetime",
+   "label": "Cycle Change At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "cycle_change_reason",
+   "fieldtype": "Small Text",
+   "label": "Cycle Change Reason",
+   "read_only": 1
   },
   {
    "fieldname": "summary_section",
@@ -152,7 +247,7 @@
  "index_web_pages_for_search": 1,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-02-18 00:50:46.969901",
+ "modified": "2026-11-25 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "Billing",
  "name": "Billing Cycle",
@@ -160,6 +255,8 @@
  "owner": "Administrator",
  "permissions": [
   {
+   "amend": 1,
+   "cancel": 1,
    "create": 1,
    "delete": 1,
    "email": 1,
@@ -171,6 +268,88 @@
    "share": 1,
    "submit": 1,
    "write": 1
+  },
+  {
+   "amend": 1,
+   "cancel": 1,
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing Manager",
+   "share": 1,
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing User",
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections Manager"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections User"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance Manager"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance User"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury Manager"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury User"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Auditor"
   }
  ],
  "row_format": "Dynamic",
@@ -185,6 +364,10 @@
   {
    "color": "Yellow",
    "title": "Queue"
+  },
+  {
+   "color": "Cyan",
+   "title": "Pending"
   },
   {
    "color": "Blue",

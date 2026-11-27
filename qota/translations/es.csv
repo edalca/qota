@@ -304,3 +304,340 @@ The water report name must match its process execution.,El nombre del reporte de
 A textual description and a localizable location are required.,Se requieren una descripción textual y una ubicación localizable.,
 Water report content and references are immutable.,El contenido y las referencias del reporte de agua son inmutables.,
 A water report can only be marked as Seen.,Un reporte de agua solo puede marcarse como Visto.,
+Collections,Cobros
+Governance Manager,Gerente de Gobernanza
+Governance User,Usuario de Gobernanza
+Billing Manager,Gerente de Facturación
+Billing User,Usuario de Facturación
+Collections Manager,Gerente de Cobros
+Collections User,Usuario de Cobros
+Treasury Manager,Gerente de Tesorería
+Treasury User,Usuario de Tesorería
+Auditor,Auditor
+Service Type,Tipo de Servicio
+Service Type Policy Revision,Revisión de Política de Tipo de Servicio
+Contract Service,Servicio Contratado
+Contract Service History,Historial de Servicio Contratado
+Category Name,Nombre de Categoría
+Service Name,Nombre del Servicio
+Is Active,Activo
+Initial Policy Effective From,Vigencia Inicial Desde
+Allowed Billing Modalities,Modalidades de Facturación Permitidas
+Flat Rate Only,Solo Tarifa Fija
+Metered Only,Solo Medido
+Both,Ambas
+Incomplete Period Policy,Política de Períodos Incompletos
+Full Charge,Cobro Completo
+Proportional,Proporcional
+Minimum Days Threshold,Umbral Mínimo de Días
+Proportional With Full Threshold,Proporcional con Umbral Completo
+Minimum Threshold Days,Días Mínimos del Umbral
+Policy Revision History,Historial de Revisiones de Política
+Record Policy Revision,Registrar Revisión de Política
+Save Revision,Guardar Revisión
+Policy revision recorded successfully.,Revisión de política registrada correctamente.
+Suspension & Operational Policies,Políticas Operativas y de Suspensión
+Is Suspendable,Permitir suspensión
+Allow Suspension for Arrears,Permitir Suspensión por Mora
+Allow Suspension on Subscriber Request,Permitir Suspensión por Solicitud
+Allow Suspension for Infraction,Permitir Suspensión por Infracción
+Requires Technical Cut,Requiere Corte Técnico
+Requires Technical Reconnection,Requiere Reconexión Técnica
+Allows Fines,Permite Multas
+Requires Connection Charge,Requiere Cargo de Conexión
+Charge Reconnection on Arrears,Cobrar Reconexión por Mora
+Charge Reconnection on Infraction,Cobrar Reconexión por Infracción
+Charge Reconnection on Subscriber Request,Cobrar Reconexión por Solicitud del Abonado
+Revision Number,Número de Revisión
+Effective To,Vigente Hasta
+Superseded,Sustituida
+Supersedes Revision,Sustituye Revisión
+Superseded By,Sustituida Por
+Recorded By,Registrado Por
+Recorded At,Registrado El
+Change Reason,Motivo del Cambio
+Pending Activation,Pendiente de Activación
+Terminated,Finalizado
+Activation Date,Fecha de Activación
+End Date,Fecha de Finalización
+Meter Max Reading,Lectura Máxima del Medidor
+Meter Installation Date,Fecha de Instalación del Medidor
+Has Ambiguous History,Tiene Historial Ambiguo
+Ambiguity Notes,Notas de Ambigüedad
+Edit Pending Plan,Editar Plan Pendiente
+Activate Service,Activar Servicio
+Change Category / Modality,Cambiar Categoría / Modalidad
+Suspend Service,Suspender Servicio
+Reconnect Service,Reconectar Servicio
+Terminate Service,Finalizar Servicio
+Contracted Services,Servicios Contratados
+Add Service,Agregar Servicio
+Close Contract,Cerrar Contrato
+Closing Date,Fecha de Cierre
+Reason for Closing,Motivo de Cierre
+Contract closed successfully.,Contrato cerrado correctamente.
+Service ID,ID de Servicio
+Effective Dates,Fechas Efectivas
+No services assigned yet.,Aún no hay servicios asignados.
+National ID,Documento Nacional de Identidad
+Tax ID,Identificación Tributaria
+Contract Activation,Activación de Contrato
+Contract Closure,Cierre de Contrato
+Contract Cancellation,Cancelación de Contrato
+Service Added,Servicio Agregado
+Registration,Registro
+Activation,Activación
+Suspension,Suspensión
+Reconnection,Reconexión
+Category Change,Cambio de Categoría
+Modality Change,Cambio de Modalidad
+Meter Change,Cambio de Medidor
+Plan Change,Cambio de Plan
+Termination,Terminación
+Historical Ambiguity,Ambigüedad Histórica
+Service Identification,Identificación del Servicio
+Billing & Discount Policies,Políticas de Facturación y Descuentos
+Contract & Service Definition,Definición de Contrato y Servicio
+Historical Evidence Notes,Notas de Evidencia Histórica
+Plan & Lifecycle History,Historial de Plan y Ciclo de Vida
+Billing Policy Snapshot,Instantánea de Política de Facturación
+Revision Lineage & Audit,Linaje y Auditoría de Revisión
+Quick Add Subscriber,Registro Rápido de Abonado
+Quick Add Premises,Registro Rápido de Inmueble
+View History Log,Ver Bitácora Histórica
+Rev.,Rev.
+Discounts,Descuentos
+Threshold,Umbral
+Actor,Actor
+services,Servicios
+obligations,Obligaciones
+accrued_periods,Períodos Devengados
+refinancings,Refinanciamientos
+operational_orders,Órdenes Operativas
+advances,Anticipos
+passed,Aprobado
+impediment,Impedimento
+indeterminate,Indeterminado
+Direct activation is unavailable for services that require a connection charge.,La activación directa no está disponible para los servicios que requieren un cargo de conexión.
+Settlement must be verified before a suspended service can be terminated.,Debe verificarse la liquidación antes de dar de baja un servicio suspendido.
+A service type and effective date are required to resolve a policy revision.,Se requieren el tipo de servicio y la fecha de vigencia para determinar la revisión de política aplicable.
+No effective policy revision for Service Type {0} on {1}.,El tipo de servicio {0} carece de una revisión de política vigente el {1}.
+Rate Scope,Alcance de Tarifa
+Standard,Estándar
+Individual,Particular
+End Rate Agreement,Finalizar Acuerdo Tarifario
+Metered Calculation Method,Método de Cálculo Medido
+Progressive Tiered,Escalonado Progresivo
+Block Reached,Bloque Alcanzado
+Reading Type,Tipo de Lectura
+Periodic,Periódica
+Initial,Inicial
+Suspension Cut,Corte por Suspensión
+Reconnection Start,Inicio por Reconexión
+Meter Replacement Final,Cierre por Sustitución de Medidor
+Meter Replacement Initial,Inicial por Sustitución de Medidor
+Termination Final,Cierre por Terminación
+Odometer Rollover,Vuelta de Odómetro
+Is Late Reading,Es Lectura Tardía
+Application Scope,Alcance de Aplicación
+General,General
+Service,Por Servicio
+Contract Discount Selection Priority,Prioridad de Selección por Contrato
+Benefit Selection Priority,Prioridad de Selección de Beneficios
+Highest,Mayor
+Lowest,Menor
+Process Pending Bills,Procesar Mensualidades Pendientes
+Change Cycle Start Day,Cambiar Día de Inicio de Ciclo
+Is Transition Cycle,Es Ciclo de Transición
+Previous Cycle Start Day,Día de Inicio Anterior
+Applied Cycle Start Day,Día de Inicio Aplicado
+Transition Effective Date,Fecha Efectiva de Transición
+Cycle Change Reason,Motivo del Cambio de Ciclo
+Reading Window Days Applied,Días de Ventana de Lectura Aplicados
+Reading Window Start,Inicio de Ventana de Lectura
+Reading Window End,Fin de Ventana de Lectura
+Earliest Billing Date,Fecha Mínima de Facturación
+Gross Services Total,Total Bruto de Servicios
+Service Discounts Total,Total Descuentos por Servicio
+Net Services Subtotal,Subtotal Neto de Servicios
+General Eligible Base,Base Elegible General
+General % Discount Amount,Monto Descuento % General
+General Fixed Discount Amount,Monto Descuento Fijo General
+Applied Discounts,Descuentos Aplicados
+Advance Applied Amount,Monto Aplicado de Anticipo
+Refinanced Amount,Monto Refinanciado
+Waived Amount,Monto Condonado
+Adjustment Credit Amount,Monto Crédito por Ajuste
+Deactivate Benefit,Desactivar Beneficio
+Deactivation Reason,Motivo de Desactivación
+Debt Ledger Entry,Registro de Libro de Deuda
+Issue Code,Código de Incidencia
+Gross Amount,Monto Bruto
+Service Discount,Descuento de Servicio
+Charge Mode,Modo de Cobro
+Active Days,Días Activos
+Reference Days,Días de Referencia
+Readings must be nonnegative and strictly below the configured meter modulus.,Las lecturas deben ser mayores o iguales a cero y menores que el módulo configurado para el medidor.
+Rollover requires a decreasing reading on the same meter.,El retorno a cero requiere una lectura decreciente en el mismo medidor.
+Record the required periodic reading for earlier cycle {0} first.,Registre primero la lectura periódica obligatoria del ciclo anterior {0}.
+Debt Ledger Entries can only be changed through their source transactions.,Las obligaciones del libro de deuda solo pueden modificarse mediante las transacciones que les dan origen.
+Invalid source for obligation type {0}.,El documento de origen no es válido para el tipo de obligación {0}.
+The obligation requires a submitted source for the same contract.,La obligación requiere un documento de origen confirmado para el mismo contrato.
+The obligation must identify one scheduled installment by due date.,La obligación debe identificar una única cuota programada por su fecha de vencimiento.
+The obligation amount must equal its source amount.,El importe de la obligación debe coincidir con el de su documento de origen.
+The obligation and its source must belong to the same billing cycle.,La obligación y su documento de origen deben pertenecer al mismo ciclo de facturación.
+An obligation already exists for this source and charge.,Ya existe una obligación para este documento de origen y este cargo.
+Each installment must be at least one monetary unit of precision.,El importe de cada cuota debe alcanzar la unidad mínima de la moneda.
+Service Status Cycle,Ciclo de Estado de Servicio
+Service Status Cycle Obligation,Obligación de Ciclo de Estado
+Service Charge,Cargo de Servicio
+Service Charge Type,Tipo de Cargo de Servicio
+Service Charge Rate,Tarifa de Cargo de Servicio
+Allow Connection Charge Modification,Permitir Modificar Cargo de Conexión
+Allow Reconnection Charge Modification,Permitir Modificar Cargo de Reconexión
+Allow Fine Modification,Permitir Modificar Multas
+Allow Surcharge Modification,Permitir Modificar Recargos
+Non-Recurring Charge Controls,Controles de Cargos No Recurrentes
+Charge Name,Nombre del Cargo
+Charge Code,Código del Cargo
+Charge Category,Categoría del Cargo
+Is Native Concept,Es Concepto Nativo
+Allows Infraction Suspension,Permite Suspensión por Infracción
+Connection,Conexión
+Fine,Multa
+Surcharge,Recargo
+Scope,Alcance
+Default Rate Amount,Monto de Tarifa por Defecto
+Modification Allowed by Policy,Modificación Permitida por Política
+Amount Modified,Monto Modificado
+Modified By,Modificado Por
+Modification Reason,Motivo de Modificación
+Reason / Description,Motivo / Descripción
+Suspension Scheduled,Suspensión Programada
+Suspension Executed,Suspensión Ejecutada
+Pending Reconnection Payment,Pendiente de Pago de Reconexión
+Reconnection Scheduled,Reconexión Programada
+Closed by Termination,Cerrado por Terminación
+Create by Contract,Crear por Contrato
+Create Service Status Cycles by Contract,Crear Ciclos de Estado por Contrato
+Eligible Active Services,Servicios Activos Elegibles
+Create Independent Cycles,Crear Ciclos Independientes
+Create Suspension Order,Crear Orden de Suspensión
+Create Connection Bill,Crear Cobro de Conexión
+Execute Suspension,Ejecutar Suspensión
+Cancel Scheduled Suspension,Cancelar Suspensión Programada
+Issue Reconnection Order,Emitir Orden de Reconexión
+Schedule Reconnection,Programar Reconexión
+Execute Reconnection,Ejecutar Reconexión
+Confirm Execution,Confirmar Ejecución
+Confirm Reconnection,Confirmar Reconexión
+Suspension Order Date,Fecha de Orden de Suspensión
+Scheduled Suspension Date,Fecha Programada de Suspensión
+Executed Suspension Date,Fecha Ejecutada de Suspensión
+Closing Meter Reading,Lectura de Cierre
+Suspension Meter Reading Record,Registro de Lectura de Suspensión
+Suspension Execution Evidence,Evidencia de Ejecución de Suspensión
+Execution Evidence,Evidencia de Ejecución
+Cancellation Details,Detalles de Cancelación
+Cancelled At,Cancelado El
+Cancelled By,Cancelado Por
+Cancellation Trigger Doctype,Tipo de Documento Detonante
+Cancellation Trigger Reference,Referencia Detonante de Cancelación
+Cancellation Trigger Obligation,Obligación Detonante
+Settled Amount Triggering Cancellation,Monto Liquidado Detonante
+Cancellation Reason,Motivo de Cancelación
+Reconnection Order Date,Fecha de Orden de Reconexión
+Reconnection Ordered By,Reconexión Ordenada Por
+Reconnection Ordered At,Reconexión Ordenada El
+Reconnection Charge Applies,Aplica Cargo de Reconexión
+Reconnection Charge Type,Tipo de Cargo de Reconexión
+Reconnection Charge Rate,Tarifa de Cargo de Reconexión
+Reconnection Default Amount,Monto por Defecto de Reconexión
+Reconnection Final Amount,Monto Final de Reconexión
+Reconnection Payment Status,Estado de Pago de Reconexión
+Reconnection Debt Ledger Entry,Registro de Deuda de Reconexión
+Scheduled Reconnection Date,Fecha Programada de Reconexión
+Executed Reconnection Date,Fecha Ejecutada de Reconexión
+Reconnection Start Reading,Lectura de Inicio de Reconexión
+Termination Closure,Cierre por Terminación
+Terminated At,Terminado El
+Terminated By,Terminado Por
+Closure Reference Doctype,Tipo de Documento de Cierre
+Closure Reference Name,Referencia de Cierre
+Termination Reason,Motivo de Terminación
+Captured Obligations,Obligaciones Capturadas
+Captured Obligations Total,Total de Obligaciones Capturadas
+Obligation Class,Clase de Obligación
+Monthly Arrears,Mora Mensual
+Refinancing Arrears,Mora de Refinanciamiento
+Captured Original Amount,Monto Original Capturado
+Captured Outstanding Amount,Saldo Pendiente Capturado
+Infraction,Infracción
+Not Applicable,No Aplica
+Allow Suspension for Monthly Arrears,Permitir Suspensión por Mora Mensual
+Allow Suspension for Refinancing Arrears,Permitir Suspensión por Mora de Refinanciamiento
+Min Overdue Monthly Bills,Mínimo de Mensualidades Vencidas
+Min Overdue Monthly Amount,Monto Mínimo de Mora Mensual
+Min Overdue Refinancing Installments,Mínimo de Cuotas de Refinanciamiento Vencidas
+Min Overdue Refinancing Amount,Monto Mínimo de Mora de Refinanciamiento
+Min Suspension Notice (Days),Días Mínimos de Aviso de Suspensión
+Allowed Suspension Weekdays,Días Permitidos de Suspensión
+Allowed Reconnection Weekdays,Días Permitidos de Reconexión
+Overdue Refinancing,Cuotas Vencidas
+Active Suspensions,Suspensiones Activas
+Reconnection Charge,Cargo de Reconexión
+SERVICE CHARGE,CARGO DE SERVICIO
+Source Service Charge,Cargo de Servicio Origen
+Policy Revision,Revisión de Política
+Suspension Notes,Notas de Suspensión
+Captured Currency,Moneda de la captura,
+Captured Currency Precision,Precisión monetaria de la captura,
+Cannot trace source obligation {0} on this contract.,No se puede identificar la obligación de origen {0} en este contrato.,
+Cannot trace all original obligations of refinancing {0}.,No se pueden identificar todas las obligaciones originales del refinanciamiento {0}.,
+Execution must be on or after the scheduled date and cannot be in the future.,La ejecución debe realizarse a partir de la fecha programada y no puede ser futura.,
+Scheduled Reconnection Date cannot precede Reconnection Order Date.,La fecha programada de reconexión debe ser igual o posterior a la fecha de la orden.,
+A captured obligation is missing or cancelled.,Falta una obligación capturada o fue anulada.,
+The reconnection charge is missing its ledger entry.,Falta el asiento de deuda del cargo de reconexión.,
+This suspension reason has no reconnection charge.,Este motivo de suspensión no genera cargo de reconexión.,
+Projected Outstanding After Advances,Saldo proyectado tras aplicar anticipos,
+Modify Reconnection Charge,Modificar cargo de reconexión,
+Billing,Facturación
+Suspension & Reconnection,Suspensión y reconexión
+Service Charges,Cargos de servicio
+Policy History,Historial de políticas
+Suspension Eligibility,Configuración general
+Suspension for Arrears,Suspensión por mora
+Other Suspension Reasons,Otros motivos de suspensión
+Suspension Scheduling,Programación de suspensiones
+Reconnection Scheduling,Programación de reconexiones
+Fines,Multas
+Service Policy Weekday,Día de política de servicio
+Leave empty to allow any day of the week.,Deje la selección vacía para permitir cualquier día de la semana.
+The weekday catalog is fixed and cannot be changed.,El catálogo de días de la semana es fijo.
+Select weekdays from the weekday catalog.,Seleccione los días en el catálogo de días de la semana.
+Select each weekday only once.,Seleccione cada día una sola vez.
+Services,Servicios
+Operations,Operaciones
+Reports,Informes
+Settings,Ajustes
+Rates and Charges,Tarifas y cargos
+Aging Report,Informe de antigüedad
+Daily Collection,Recaudación diaria
+Customer Statement,Estado de cuenta
+Billing and Collections,Facturación y recaudación
+Billing Settings,Ajustes de facturación
+Policy Revisions,Revisiones de políticas
+No policy revisions recorded.,Aún no hay revisiones de políticas.
+Suspendable services must allow at least one suspension reason.,"Si se permite suspender el servicio, seleccione al menos un motivo."
+Minimum overdue amounts cannot be negative.,Los montos mínimos de mora deben ser iguales o superiores a cero.
+Specify Min Overdue Monthly Bills (> 0) or Min Overdue Monthly Amount (> 0) when monthly arrears suspension is enabled.,"Cuando permita suspender por mora mensual, indique un mínimo de mensualidades vencidas o un monto mínimo de mora superior a cero."
+Specify Min Overdue Refinancing Installments (> 0) or Min Overdue Refinancing Amount (> 0) when refinancing arrears suspension is enabled.,"Cuando permita suspender por mora de refinanciamiento, indique un mínimo de cuotas vencidas o un monto mínimo de mora superior a cero."
+Scheduled Suspension Date ({0}) falls on a weekday not permitted by Service Type policy.,La fecha programada de suspensión ({0}) cae en un día que la política del tipo de servicio no permite.
+Execution date ({0}) falls on a weekday not permitted by Service Type policy.,La fecha de ejecución ({0}) cae en un día que la política del tipo de servicio no permite.
+Scheduled Reconnection Date ({0}) falls on a weekday not permitted by Service Type policy.,La fecha programada de reconexión ({0}) cae en un día que la política del tipo de servicio no permite.
+Executed Reconnection Date ({0}) falls on a weekday not permitted by Service Type policy.,La fecha de ejecución de la reconexión ({0}) cae en un día que la política del tipo de servicio no permite.
+Policy revision field '{0}' is immutable and cannot be modified.,El campo «{0}» de la revisión de política es inmutable.
+Policy field '{0}' cannot be edited directly. Use 'Record Policy Revision' to register an effective-dated change.,"Para cambiar el campo de política «{0}», use «Registrar revisión de política» e indique la fecha de vigencia."
+Select a valid incomplete period policy.,Seleccione una política válida para los períodos incompletos.
+Minimum threshold days must be between 1 and 31.,El umbral mínimo debe estar entre 1 y 31 días.
+Select valid allowed billing modalities.,Seleccione las modalidades de facturación permitidas.

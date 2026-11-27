@@ -28,8 +28,10 @@
   "min_debt_for_suspension",
   "discounts_sb",
   "max_discounts_per_subscriber",
+  "contract_discount_selection_priority",
   "column_break_disc",
   "max_discounts_per_connection",
+  "benefit_selection_priority",
   "truncate_discount_decimals",
   "taxes_sb",
   "apply_isv",
@@ -40,8 +42,14 @@
   "late_fee_type",
   "late_fee_value",
   "section_break_reconn",
-  "default_connection_fee",
+  "allow_connection_charge_modification",
+  "allow_reconnection_charge_modification",
+  "column_break_charge_controls",
+  "allow_fine_modification",
+  "allow_surcharge_modification",
   "connection_debt_deadline_days",
+  "charge_controls_sb",
+  "default_connection_fee",
   "column_break_umuo",
   "reconnection_fee_item",
   "section_break_focd",
@@ -113,10 +121,12 @@
   },
   {
    "default": "0",
-   "description": "If unchecked, the cistern fee will be added to the Base Service amount in a single line.",
+   "description": "Deprecated transitional flag; ignored by P03A tariff categories and removed in P09.",
    "fieldname": "separate_cistern_fee",
    "fieldtype": "Check",
-   "label": "Show Cistern Fee as separate line item?"
+   "hidden": 1,
+   "label": "Show Cistern Fee as separate line item?",
+   "read_only": 1
   },
   {
    "fieldname": "rules_sb",
@@ -144,16 +154,17 @@
   {
    "fieldname": "credit_policy_section",
    "fieldtype": "Section Break",
-   "label": "Credit & Suspension Policy"
+   "label": "Payment Deadlines"
   },
   {
    "default": "2",
-   "description": "Number of unpaid months before service is suspended.",
+   "description": "Deprecated global parameter; suspension eligibility is governed by Service Type policy revisions (DP-04).",
    "fieldname": "suspension_months_limit",
    "fieldtype": "Int",
+   "hidden": 1,
    "label": "Suspension Threshold (Months)",
    "non_negative": 1,
-   "reqd": 1
+   "read_only": 1
   },
   {
    "fieldname": "column_break_policy",
@@ -168,10 +179,12 @@
    "non_negative": 1
   },
   {
-   "description": "Do not suspend if total debt is less than this amount (avoids cutting service for pennies).",
+   "description": "Deprecated global parameter; minimum arrears thresholds are governed by Service Type policy revisions (DP-04).",
    "fieldname": "min_debt_for_suspension",
    "fieldtype": "Currency",
-   "label": "Minimum Debt for Suspension"
+   "hidden": 1,
+   "label": "Minimum Debt for Suspension",
+   "read_only": 1
   },
   {
    "fieldname": "discounts_sb",
@@ -187,10 +200,29 @@
   },
   {
    "default": "1",
-   "description": "How many different benefit rules can apply to a single connection.",
+   "description": "How many different benefit rules can apply to a single contract.",
    "fieldname": "max_discounts_per_connection",
    "fieldtype": "Int",
-   "label": "Max Benefits per Connection"
+   "label": "Max Benefits per Contract",
+   "non_negative": 1
+  },
+  {
+   "default": "Highest",
+   "description": "Priority when selecting contracts if a subscriber exceeds Max Discounts per Subscriber.",
+   "fieldname": "contract_discount_selection_priority",
+   "fieldtype": "Select",
+   "label": "Contract Discount Selection Priority",
+   "options": "Highest\nLowest",
+   "reqd": 1
+  },
+  {
+   "default": "Highest",
+   "description": "Priority when selecting benefits if a contract exceeds Max Benefits per Contract.",
+   "fieldname": "benefit_selection_priority",
+   "fieldtype": "Select",
+   "label": "Benefit Selection Priority",
+   "options": "Highest\nLowest",
+   "reqd": 1
   },
   {
    "fieldname": "column_break_disc",
@@ -249,13 +281,53 @@
   {
    "fieldname": "section_break_reconn",
    "fieldtype": "Section Break",
-   "label": "Connection & Reconnection Defaults"
+   "label": "Non-Recurring Charge Controls"
   },
   {
-   "description": "Default amount charged when creating a new service connection. Can be overridden per Connection Bill.",
+   "default": "0",
+   "description": "Allow modifying the resolved Connection Charge Rate amount when creating a Connection Bill.",
+   "fieldname": "allow_connection_charge_modification",
+   "fieldtype": "Check",
+   "label": "Allow Connection Charge Modification"
+  },
+  {
+   "default": "0",
+   "description": "Allow modifying the resolved Reconnection Charge Rate amount when issuing a reconnection order.",
+   "fieldname": "allow_reconnection_charge_modification",
+   "fieldtype": "Check",
+   "label": "Allow Reconnection Charge Modification"
+  },
+  {
+   "fieldname": "column_break_charge_controls",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "description": "Allow modifying the resolved Fine rate amount when recording a Fine Service Charge.",
+   "fieldname": "allow_fine_modification",
+   "fieldtype": "Check",
+   "label": "Allow Fine Modification"
+  },
+  {
+   "default": "0",
+   "description": "Allow modifying the resolved Surcharge rate amount when recording a Surcharge Service Charge.",
+   "fieldname": "allow_surcharge_modification",
+   "fieldtype": "Check",
+   "label": "Allow Surcharge Modification"
+  },
+  {
+   "fieldname": "charge_controls_sb",
+   "fieldtype": "Section Break",
+   "hidden": 1,
+   "label": "Deprecated Global Defaults"
+  },
+  {
+   "description": "Deprecated transitional field; Connection Bills resolve rates from Service Charge Rate.",
    "fieldname": "default_connection_fee",
    "fieldtype": "Currency",
-   "label": "Default Connection Fee"
+   "hidden": 1,
+   "label": "Default Connection Fee",
+   "read_only": 1
   },
   {
    "fieldname": "section_break_focd",
@@ -271,18 +343,22 @@
    "fieldtype": "Column Break"
   },
   {
-   "description": "Fee to apply automatically if no specific category rule is found.",
+   "description": "Deprecated transitional field; reconnection charges resolve rates from Service Charge Rate.",
    "fieldname": "reconnection_fee_item",
    "fieldtype": "Currency",
+   "hidden": 1,
    "label": "Default Reconnection Fee",
-   "options": "0"
+   "options": "0",
+   "read_only": 1
   },
   {
-   "default": "1",
-   "description": "If checked, decimals will be removed from discount amounts (e.g., 78.75 becomes 78).",
+   "default": "0",
+   "description": "Deprecated transitional flag; P03A uses ROUND_HALF_UP currency precision.",
    "fieldname": "truncate_discount_decimals",
    "fieldtype": "Check",
-   "label": "Truncate Discount Decimals?"
+   "hidden": 1,
+   "label": "Truncate Discount Decimals?",
+   "read_only": 1
   },
   {
    "default": "7",
@@ -316,11 +392,46 @@
    "role": "System Manager",
    "share": 1,
    "write": 1
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "read": 1,
+   "role": "Billing User"
+  },
+  {
+   "read": 1,
+   "role": "Governance Manager"
+  },
+  {
+   "read": 1,
+   "role": "Governance User"
+  },
+  {
+   "read": 1,
+   "role": "Collections Manager"
+  },
+  {
+   "read": 1,
+   "role": "Collections User"
+  },
+  {
+   "read": 1,
+   "role": "Auditor"
   }
  ],
  "row_format": "Dynamic",
  "rows_threshold_for_grid_search": 20,
  "sort_field": "creation",
  "sort_order": "DESC",
- "states": []
+ "states": [],
+ "track_changes": 1
 }

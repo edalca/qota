@@ -1,35 +1,169 @@
 {
  "actions": [],
  "allow_rename": 1,
- "creation": "2026-02-11 02:18:24.530412",
+ "creation": "2026-01-27 12:12:41.946247",
  "doctype": "DocType",
  "editable_grid": 1,
  "engine": "InnoDB",
  "field_order": [
   "description",
-  "amount"
+  "amount",
+  "contract_service",
+  "service_type",
+  "service_category",
+  "billing_basis",
+  "service_rate",
+  "rate_scope",
+  "policy_revision",
+  "segment_start",
+  "segment_end",
+  "active_days",
+  "reference_days",
+  "consumption_m3",
+  "meter_reading",
+  "gross_amount",
+  "service_discount_amount",
+  "allow_discounts",
+  "charge_mode"
  ],
  "fields": [
   {
+   "columns": 4,
    "fieldname": "description",
    "fieldtype": "Data",
    "in_list_view": 1,
-   "label": "Description",
+   "label": "Concept / Description",
    "reqd": 1
   },
   {
+   "columns": 2,
    "fieldname": "amount",
    "fieldtype": "Currency",
    "in_list_view": 1,
    "label": "Amount",
    "reqd": 1
+  },
+  {
+   "columns": 2,
+   "fieldname": "contract_service",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Contract Service",
+   "options": "Contract Service",
+   "read_only": 1
+  },
+  {
+   "fieldname": "service_type",
+   "fieldtype": "Link",
+   "label": "Service Type",
+   "options": "Service Type",
+   "read_only": 1
+  },
+  {
+   "fieldname": "service_category",
+   "fieldtype": "Link",
+   "label": "Service Category",
+   "options": "Service Category",
+   "read_only": 1
+  },
+  {
+   "fieldname": "billing_basis",
+   "fieldtype": "Data",
+   "label": "Billing Basis",
+   "read_only": 1
+  },
+  {
+   "fieldname": "service_rate",
+   "fieldtype": "Link",
+   "label": "Service Rate",
+   "options": "Service Rate",
+   "read_only": 1
+  },
+  {
+   "fieldname": "rate_scope",
+   "fieldtype": "Data",
+   "label": "Rate Scope",
+   "read_only": 1
+  },
+  {
+   "fieldname": "policy_revision",
+   "fieldtype": "Link",
+   "label": "Policy Revision",
+   "options": "Service Type Policy Revision",
+   "read_only": 1
+  },
+  {
+   "fieldname": "segment_start",
+   "fieldtype": "Date",
+   "label": "Segment Start",
+   "read_only": 1
+  },
+  {
+   "fieldname": "segment_end",
+   "fieldtype": "Date",
+   "label": "Segment End",
+   "read_only": 1
+  },
+  {
+   "columns": 1,
+   "fieldname": "active_days",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Active Days",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reference_days",
+   "fieldtype": "Int",
+   "label": "Reference Days",
+   "read_only": 1
+  },
+  {
+   "fieldname": "consumption_m3",
+   "fieldtype": "Float",
+   "label": "Consumption (m3)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "meter_reading",
+   "fieldtype": "Link",
+   "label": "Meter Reading",
+   "options": "Meter Reading",
+   "read_only": 1
+  },
+  {
+   "fieldname": "gross_amount",
+   "fieldtype": "Currency",
+   "label": "Gross Amount",
+   "read_only": 1
+  },
+  {
+   "fieldname": "service_discount_amount",
+   "fieldtype": "Currency",
+   "label": "Service Discount",
+   "read_only": 1
+  },
+  {
+   "default": "1",
+   "fieldname": "allow_discounts",
+   "fieldtype": "Check",
+   "label": "Allow Discounts",
+   "read_only": 1
+  },
+  {
+   "columns": 1,
+   "fieldname": "charge_mode",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Charge Mode",
+   "read_only": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "istable": 1,
  "links": [],
- "modified": "2026-02-11 02:18:24.530412",
+ "modified": "2026-11-25 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "Billing",
  "name": "Monthly Bill Item",

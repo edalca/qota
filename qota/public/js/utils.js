@@ -36,11 +36,15 @@ qota.utils = {
 
 	set_premises_description: function (frm) {
 		qota.utils.location(frm, function (location) {
+			const sector = frappe.utils.escape_html(location.sector || "");
+			const block = frappe.utils.escape_html(location.block || "");
+			const house = frappe.utils.escape_html(location.house_number || "");
 			const description_html = `
                 <div style="margin-top: 5px; padding: 5px; background-color: #f8f9fa; border-left: 3px solid #3498db;">
                     <b style="color: #2980b9;">${__("Location")}:</b>
-                    ${__("Block")} ${location.block},
-                    ${__("House Number")} ${location.house_number}
+                    ${__("Sector")} ${sector},
+                    ${__("Block")} ${block},
+                    ${__("House Number")} ${house}
                 </div>
             `;
 

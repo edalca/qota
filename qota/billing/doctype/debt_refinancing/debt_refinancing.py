@@ -6,7 +6,8 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import add_months, getdate, flt, today
 
-from qota.billing.doctype.debt_ledger_entry.debt_ledger_entry import make_debt_ledger_entry
+from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import make_debt_ledger_entry
+from qota.governance.contract_closure import get_currency_quantum, to_decimal
 
 
 class DebtRefinancing(Document):
@@ -44,6 +45,9 @@ class DebtRefinancing(Document):
 
     def calculate_schedule(self):
         """Build the amortization schedule based on the current debt and installment settings."""
+        if flt(self.down_payment) < 0:
+            frappe.throw(_("Down payment cannot be negative."))
+
         if self.current_total_debt <= 0:
             frappe.throw(_("This contract has no debt to refinance."))
 
@@ -53,19 +57,20 @@ class DebtRefinancing(Document):
         if self.installments < 1:
             frappe.throw(_("Installments must be at least 1."))
 
-        self.new_financed_debt = flt(self.current_total_debt) - flt(self.down_payment)
-        self.monthly_installment_amount = self.new_financed_debt / self.installments
-
+        quantum, _precision = get_currency_quantum()
+        financed = to_decimal(self.current_total_debt, quantum) - to_decimal(self.down_payment, quantum)
+        self.new_financed_debt = financed
+        monthly_payment = to_decimal(financed / self.installments, quantum)
+        self.monthly_installment_amount = monthly_payment
         self.amortization_schedule = []
         start_date = getdate(self.start_payment_date)
-        current_balance = self.new_financed_debt
-        monthly_payment = self.monthly_installment_amount
+        current_balance = financed
 
+        if financed < quantum * self.installments:
+            frappe.throw(_("Each installment must be at least one monetary unit of precision."))
         for i in range(self.installments):
-            if i == self.installments - 1:
-                amount = current_balance
-            else:
-                amount = monthly_payment
+            remaining = self.installments - i - 1
+            amount = min(monthly_payment, current_balance - quantum * remaining) if remaining else current_balance
 
             self.append("amortization_schedule", {
                 "due_date": add_months(start_date, i),
@@ -80,48 +85,40 @@ class DebtRefinancing(Document):
         2. Create a DLE for the down payment (due immediately) if applicable.
         3. Create one DLE per installment with each installment's due date.
         """
-        # 1. Zero out existing outstanding debt entries
-        existing_dles = frappe.get_all(
-            "Debt Ledger Entry",
-            filters={
-                "service_contract": self.service_contract,
-                "status": ["in", ["Unpaid", "Partially Paid"]],
-                "docstatus": ["!=", 2],
-            },
-            fields=[
-                "name",
-                "amount",
-                "outstanding_amount",
-                "entry_type",
-                "billing_period",
-                "reference_doctype",
-                "reference_name",
-            ],
+        # 1. Zero out existing eligible outstanding debt entries under lock (exclude Reconnection Fee)
+        frappe.db.sql(
+            "SELECT name FROM `tabService Contract` WHERE name = %s FOR UPDATE",
+            (self.service_contract,),
+        )
+        existing_dles = frappe.db.sql(
+            """
+            SELECT name, amount, outstanding_amount, entry_type, billing_period,
+                   reference_doctype, reference_name
+            FROM `tabDebt Ledger Entry`
+            WHERE service_contract = %s
+              AND status IN ('Unpaid', 'Partially Paid')
+              AND entry_type != 'Reconnection Fee'
+              AND docstatus != 2
+            ORDER BY name ASC
+            FOR UPDATE
+            """,
+            (self.service_contract,),
+            as_dict=True,
         )
         _record_settled_debts(self.name, existing_dles)
+        quantum, _precision = get_currency_quantum()
         for dle in existing_dles:
-            frappe.db.set_value(
-                "Debt Ledger Entry",
-                dle.name,
-                {
-                    "paid_amount": flt(dle.amount),
-                    "outstanding_amount": 0,
-                    "status": "Paid",
-                },
-                update_modified=False,
+            dle_doc = frappe.get_doc("Debt Ledger Entry", dle.name)
+            dle_doc.refinanced_amount = float(
+                to_decimal(dle_doc.refinanced_amount, quantum)
+                + to_decimal(dle_doc.outstanding_amount, quantum)
             )
-            # Sync the referenced document (e.g. Monthly Bill) to Paid
-            if dle.reference_doctype and dle.reference_name:
-                if frappe.db.exists(dle.reference_doctype, dle.reference_name):
-                    meta = frappe.get_meta(dle.reference_doctype)
-                    if meta.has_field("status"):
-                        frappe.db.set_value(
-                            dle.reference_doctype,
-                            dle.reference_name,
-                            "status",
-                            "Paid",
-                            update_modified=False,
-                        )
+            dle_doc.flags._authorized_ledger_write = True
+            dle_doc.flags._settlement_trigger = {
+                "doctype": "Debt Refinancing",
+                "name": self.name,
+            }
+            dle_doc.save(ignore_permissions=True)
 
         # 2. Down payment DLE (due immediately)
         if flt(self.down_payment) > 0:
@@ -160,7 +157,7 @@ def _record_settled_debts(refinancing_name, debts):
     idx = 1
     for debt in debts:
         settled = flt(debt.outstanding_amount)
-        if settled <= 0.01:
+        if settled <= 0:
             continue
         row = frappe.new_doc("Refinancing Settled Debt")
         row.parent = refinancing_name
@@ -180,19 +177,21 @@ def _record_settled_debts(refinancing_name, debts):
         idx += 1
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET", "POST"])
 def get_current_debt(contract_id):
     """Return the current outstanding balance for the given contract."""
+    frappe.has_permission("Service Contract", "read", doc=contract_id, throw=True)
     return get_contract_balance(contract_id)
 
 
 def get_contract_balance(contract_id):
-    """Query the ledger and return the total outstanding balance for a contract."""
+    """Query the ledger and return the total refinancable outstanding balance for a contract."""
     balance = frappe.db.sql("""
         SELECT COALESCE(SUM(outstanding_amount), 0)
         FROM `tabDebt Ledger Entry`
         WHERE service_contract = %s
-          AND outstanding_amount > 0.01
+          AND outstanding_amount > 0
+          AND entry_type != 'Reconnection Fee'
           AND docstatus != 2
     """, (contract_id,))
     return flt(balance[0][0]) if balance else 0.0

@@ -70,12 +70,28 @@ identidad técnica, sus capacidades, plantillas, proveedores o transporte.
 
 ## Modules
 
-`qota/modules.txt` lists three modules, in this order:
+`qota/modules.txt` lists four modules, in this order:
 
-- `Governance` holds subscribers, premises, contracts, suspensions,
-  reconnections, water issue reports, and institutional settings.
-- `Billing` holds charges, receipts, refinancing, rates, and billing setup.
-- `Expenditures` holds expense vouchers and categories.
+- `Governance` holds subscribers, premises, contracts (`Service Contract`,
+  `Service Contract Log`), service catalog (`Service Type`,
+  `Service Category`, `Service Type Policy Revision`, `Weekday`,
+  `Service Policy Weekday`), contracted services (`Contract Service`,
+  `Contract Service History`), service suspension and reconnection lifecycle
+  (`Service Status Cycle`, `Service Status Cycle Obligation`, operationally
+  replacing `Service Suspension` and `Service Reconnection`), water issue reports,
+  and institutional settings.
+- `Billing` holds `Billing Settings`,
+  `Billing Year`, `Billing Cycle`, `Service Rate`, `Service Charge Type`,
+  `Service Charge Rate`, `Meter Reading`, `Discount Rule`, `Benefit Discount`,
+  `Monthly Bill`, `Connection Bill`, `Service Charge` (operationally replacing
+  `Service Fine`), receipts, and refinancing.
+- `Collections` is registered in `qota/modules.txt` (`qota/collections/`) as
+  the fourth domain module and owns `Debt Ledger Entry` (transferred from `Billing`
+  in P03A with explicit settlement decomposition, mandatory origin references, and
+  bidirectional source-status sync) and the `Aging Report`. Payment receipts, advances, and debt
+  refinancing remain in `Billing` until their scheduled transfer in P05.
+- `Expenditures` holds expense vouchers and categories (scheduled to evolve
+  into `Treasury` in a later phase).
 
 A DocType stays in the module that owns its files under
 `qota/<module>/doctype/`. Menu changes do not move DocTypes between modules.
@@ -108,30 +124,31 @@ app mark remains the teal drop in `logo.svg` and `favicon.svg`.
 
 - `Collection` (Cobro), module Billing, icon `collection-cash-duotone`.
   The glyph is an old cash register: a square body and a small display.
-  The drawer slides open on hover. Opens on Payment Receipt. Items: Payment Receipt, Debt Refinancing, then
-  Reports (Daily Collection, Customer Statement, Advance Payments,
-  Advances and Surplus). File:
+  The drawer slides open on hover. Opens on Payment Receipt. Items: Payment Receipt,
+  Debt Refinancing, Debt Ledger Entry, then Reports (Daily Collection, Customer Statement,
+  Aging Report, Advance Payments, Advances and Surplus). File:
   `qota/billing/sidebar/collection/collection.json`.
 - `Governance` (Gobernanza), destination sidebar `Subscribers`, module Governance, icon
-  `subscribers-card-duotone`. Opens on Subscriber. Items: Subscriber,
-  Premises, Service Contract, then Operations (Service Suspension, Service
-  Reconnection, Water Issue Report), then Reports (Delinquent Subscribers, Service
-  Suspensions), then a final root Governance Settings link to Institutional Settings. File:
+  `subscribers-card-duotone`. Opens on Subscriber. The root links are Subscriber,
+  Premises and Service Contract. Operations has Service Status Cycle and Water
+  Issue Report. Services has Service Type and Service Category. Reports has
+  Delinquent Subscribers and Service Suspensions. Settings has Governance Settings
+  linking to Institutional Settings. File:
   `qota/governance/sidebar/subscribers/subscribers.json`.
 - `Billing` (Facturación), icon `billing-drop-duotone`. Opens on Monthly
-  Bill. Items: Monthly Bill, Connection Bill, Meter Reading, Service Fine,
-  then Masters (Billing Year, Service Rate, Discount Rule, Benefit
-  Discount), then Reports (Aging Report, Billing and Collections), then
-  Settings (Billing Cycle, Billing Settings).
+  Bill. The root links are Monthly Bill, Connection Bill, Meter Reading and
+  Service Charge. Rates and Charges has Service Rate, Service Charge Type and
+  Service Charge Rate. Discounts has Discount Rule and Benefit Discount. Reports
+  has Billing and Collections. Settings has Billing Year, Billing Cycle and
+  Billing Settings.
 - `Expenditures` (Gastos), icon `expenditures-coin-duotone`. Opens on
   Expense Voucher. Items: Expense Voucher, Expense Category.
 
 `qota/governance/sidebar/governance/governance.json` stays titled
 Governance and is not on the dock. It keeps one Home link to the Governance
 workspace, so the shell is not empty and the desk does not recompute it
-from the whole module. Subscriber, Premises, the contract, the cut, the
-reconnection, the water issue report, and the two reports are listed on
-Subscribers, which is where those screens open. Its header icon is
+from the whole module. Contract Service remains accessible from its links on
+Service Contract and other related forms. Its header icon is
 `subscribers-card-duotone`. The
 house symbol `governance-house-duotone` remains in the sprite and is unused.
 
@@ -153,11 +170,50 @@ pointer touches the left edge.
 
 ## Billing
 
-Charges are Debt Ledger Entry documents. The customer statement debits every
-ledger amount and credits every submitted Payment Receipt Item amount, plus
-one credit per submitted Debt Refinancing equal to its current total debt.
-The running balance is debits minus credits. A prepaid position can be
+Charges are `Debt Ledger Entry` documents in `Collections`, carrying explicit
+settlement decomposition (`paid_amount`, `advance_applied_amount`,
+`refinanced_amount`, `waived_amount`, `adjustment_credit_amount`), mandatory
+origin references (`reference_doctype`, `reference_name`), and payment status
+derived from the ledger. Each new obligation matches the contract and amount
+of a submitted source. A refinancing installment is identified by its due date.
+Settlement components are nonnegative and their sum cannot exceed the charge.
+Operational orders retain their `Executed` status. The customer
+statement debits every ledger amount and credits every submitted Payment Receipt
+Item amount, plus one credit per submitted Debt Refinancing equal to its current
+total debt. The running balance is debits minus credits. A prepaid position can be
 negative while some ledger rows still show an outstanding amount.
+
+Consolidated monthly billing (`qota/billing/engine.py`) evaluates all active/suspended
+`Contract Service`s of a `Service Contract` in `Decimal` (`ROUND_HALF_UP`, Largest
+Remainder reconciliation across sub-segments), using the same currency precision as Collections:
+- `Billing Settings.cycle_start_day` (`1..28`) is locked once cycles exist and may be
+  changed only via `change_cycle_start_day`, creating a contiguous transition `Billing Cycle`
+  whose fixed component prorates against ordinary reference durations even under `Full Charge`.
+- Every `Billing Cycle` snapshots `reading_window_days_applied`, `reading_window_start`,
+  `reading_window_end`, and `earliest_billing_date`; both cycle submission and `Monthly Bill`
+  submission enforce `earliest_billing_date`. `reading_window_days == 0` is blocked whenever
+  active/suspended or pending `Metered` services exist.
+- `Meter Reading` tracks `contract_service`, `billing_cycle`, `reading_type` (`Periodic` and
+  operational/replacement types), `recorded_at`, `is_late_reading`, `is_rollover`, and
+  `exception_reason` (supporting late unbilled `Periodic` readings with reason and rollover
+  formula `(meter_max_reading - prev) + curr`). With a positive modulus every
+  reading must satisfy `0 <= reading < meter_max_reading`.
+- `Service Rate` (`Standard` | `Individual`, `Individual > Standard`) supports historical
+  lookup independent of current `status`, `Flat Rate` + `Metered` coexistence (`Progressive Tiered`
+  | `Block Reached`), strictly ascending ordinary `effective_from` without altering billed periods,
+  and controlled `end_individual_rate`. `cistern_fee` and `additional_fees` are retired from
+  engine calculation.
+- `Discount Rule` (`General` | `Service` × `Percentage` | `Fixed Amount`) follows the 7-step DP-02
+  pipeline: service percentages are additive and each fixed rule applies once per
+  eligible contracted service across its sub-segments (with `allow_discounts == 1`), `General Percentage`
+  applies to eligible net subtotal, and `General Fixed Amount` applies to remaining invoice net
+  independent of `allow_discounts` without distributing general discounts across child items.
+  Multi-contract competition under `max_discounts_per_subscriber` evaluates all contracts of a
+  subscriber simultaneously under canonical row locks (`contract_discount_selection_priority`,
+  `benefit_selection_priority`), leaving competing contracts `Pending` when a sibling lacks a reading.
+- `reprocess_cycle_bills`, `reset_status`, and `update_dle_totals` are retired. Unbilled contracts
+  in submitted `Pending` cycles are resolved incrementally via `process_pending_bills`.
+  Earlier required readings and accrued cycles take precedence during late capture and billing.
 
 Payment Receipt derives `current_debt` in backend validation from
 `get_pending_balances`: outstanding ledger debt before the receipt is applied.
@@ -173,45 +229,94 @@ concept is Monthly Fee and the billing period matches. Apply unused advance
 to the oldest matching period first. The item `balance` is the unused
 advance. The receipt header `unallocated_amount` can be stale.
 
-Service Fine, on submit, creates only a Service Fine ledger entry. It does
-not create a Service Suspension.
+Service Charge (`SCH-.YY.-.#####`) unifies non-recurring `Fine` and `Surcharge` charges
+against a non-terminated `Contract Service`, resolving historical rates from
+`Service Charge Type` and `Service Charge Rate` (`Service Category > Service Type > General`,
+where `0` is valid and missing rates raise `MissingServiceChargeRate`), respecting the
+four independent modification flags in `Billing Settings` (`allow_connection_charge_modification`,
+`allow_reconnection_charge_modification`, `allow_fine_modification`,
+`allow_surcharge_modification`), and creating a `Debt Ledger Entry` (`Service Fine` or
+`Surcharge`) on submit without creating a suspension implicitly. `Connection Bill` is
+similarly bound to `Contract Service` and resolved from the native `Connection` rate.
+
+Payment Receipt enforces chronological order per concept, with the P04/P05 exception
+that newer `Monthly Fee` bills covering `Active` services may be paid even when older
+`Monthly Fee` bills are captured in an open executed `Service Status Cycle` of another
+service on the same contract. `Debt Refinancing` excludes `Reconnection Fee` obligations.
 
 Do not reintroduce Refinancing Credit ledger entries. Debt Refinancing is
 recorded by `qota.patches.v16_10_0_record_refinanced_debts`.
 
-Delinquent Subscribers counts a month only when its due date plus grace is
-before today and unused Monthly Fee advance does not cover it, oldest first.
-Net outstanding may be negative. Rows with net at or under 0.01, or with
-fewer uncovered periods than the minimum, are excluded.
+Delinquent Subscribers evaluates DP-04 monthly arrears and refinancing arrears
+policies per `Contract Service` from `Service Type Policy Revision` (with legacy fallback
+only for unmigrated contracts without `Contract Service` rows), using outstanding
+ledger balances for thresholds and capture. Available monthly advances are shown separately.
+Only the report projection deducts available credit against matching periods.
 
 ## Governance
 
-Service Suspension is the only service cut. `suspension_type` is the reason.
-The options are `Subscriber Request`, `Arrears`, and `By Fine`. There is no
-separate reason field. A physical `reason` column may still exist in the
-database. Do not add the field back.
+`Service Contract` represents the subscriber–premises legal relationship (`SC-.YY.###`)
+and can be created and submitted without initially having any `Contract Service`.
+Submitting locks `Premises` with `SELECT ... FOR UPDATE` and blocks any other
+submitted contract whose `status` is not `Closed` or `Cancelled` (regardless of
+whether linked services are active or suspended). Direct mutations after submit
+are rejected; insecure `update_contract_property` has been removed and contract
+closure is executed only through `close_contract` (`qota/governance/contract_closure.py`)
+after verifying all six `REQ-GOV-08` conditions at `0.01` currency precision under
+row locks (with `indeterminate` blocking closure until later-phase sources are
+integrated).
 
-`By Fine` must link an unpaid submitted Service Fine for that contract.
+`Service Type` (`ST-.####`) defines configurable operational and billing policies
+without hardcoded potable-water assumptions, backed by immutable effective-dated
+`Service Type Policy Revision` snapshots (`STPR-.YY.-.#####`) rather than Frappe's
+`Version` DocType (retained only for UI change auditability via `track_changes = 1`).
+Its native Desk tabs are General, Billing, Suspension & Reconnection, Service
+Charges and Policy History. Suspension and reconnection weekdays use separate
+Table MultiSelect fields backed by `Service Policy Weekday` and the fixed Monday–Sunday
+`Weekday` catalog. An empty selection permits every day. Each dated revision owns
+its own child rows. `Service Category` belongs to `Governance`, links to a mandatory
+`Service Type` and keeps `allow_discounts` as a hidden read-only policy mirror during
+the transition. Billing retains authorized access and uses the same categories in rates. `Contract Service` (`CS-.YY.-.#####`) models each independent service
+subscription on a contract with an append-only `Contract Service History` child table
+and controlled transitions (`Pending Activation`, `Active`, `Suspended`, `Terminated`)
+via `activate_service`, `change_service_plan`, `suspend_service`, `reconnect_service`,
+and `terminate_service`. Suspension and reconnection are internal transitions reserved for operational orders.
+Direct activation when `requires_connection_charge = 1` requires a submitted and
+confirmed `Paid` `Connection Bill` for that `Contract Service`.
+Termination requires a manager and resolved operational orders. For a suspended
+service the contract/service ledger and refinancing records must establish settlement,
+and any executed open `Service Status Cycle` transitions to `Closed by Termination`.
+A policy lookup with no revision covering the requested date raises an explicit error.
+Cutting or terminating a service does not suspend or close
+the parent `Service Contract`.
 
-Submit moves a draft suspension to `Scheduled`. Confirm Technical Cut calls
-`execute_suspension_logic`, which sets `Executed`, writes `executed_date`,
-sets the contract to Suspended, and for a metered contract creates a Meter
-Reading. `executed_date` is the technical cut date. It can differ from
-`effective_date` because the crew may arrive on another day.
+`Premises` enforces uniqueness and post-creation immutability across normalized
+`(sector, block, house_number)`, supporting clean alphanumeric identifiers (such as
+`573-2`). `Subscriber` enforces normalized uniqueness of `(id_type, id_number)` and
+supports institutional document types (`National ID`, `Tax ID`, etc.) alongside legacy
+local rules for `DNI` and `RTN`.
 
-An executed suspension cannot be cancelled. A scheduled suspension can be
-cancelled when its Service Fine has no recorded payment. If that fine has
-payments, those Payment Receipts have to be cancelled first. Cancelling a
-scheduled order is how a programmed cut is withdrawn after the subscriber
-catches up.
+`Service Status Cycle` (`SSC-.YY.-.#####`) is the sole operational lifecycle for
+service suspension and reconnection, bound 1:1 to a `Service Contract` + a single
+`Contract Service` (with the `Create by Contract` list action creating independent
+cycles per selected service). Suspension reasons are `Arrears`, `Subscriber Request`,
+and `Infraction` (from an unpaid `Fine` `Service Charge` whose type allows infraction
+suspension). DP-04 policies (`is_suspendable`, independent monthly vs refinancing
+arrears thresholds, grace/notice days, suspension & reconnection weekdays, technical cut/
+reconnection flags) are stored historically on `Service Type` and `Service Type Policy
+Revision`. Any valid settlement reduction (`>= 1` currency quantum) on a captured
+`Debt Ledger Entry` automatically cancels `Suspension Scheduled` cycles referencing it
+and is never reactivated by a later receipt cancellation; `execute_suspension` revalidates
+under pessimistic locks. The cycle snapshots currency, precision, obligation class, original
+and outstanding amounts and the effective policy revision. Execution must be on or after
+the scheduled date and cannot be future-dated. Reconnection requires all captured obligations of the cycle to
+have zero outstanding balance and generates a `Reconnection Fee` charge only after
+execution (`reconnection_charge_on_*`, `Service Charge Rate`), which must be paid in full
+through ledger payments or applied advances before scheduling or executing reconnection (same-day allowed).
 
-The reconnection fee is zero only when the last executed suspension type is
-`Subscriber Request`.
-
-The Service Suspensions report lists scheduled, executed, and cancelled
-orders. Cancelled means the document was cancelled (`docstatus` 2): the
-order had been programmed and was then withdrawn, which sets `status` back
-to Draft. The desk name is Service Suspensions (Suspensiones de Servicio).
+`Service Suspension`, `Service Reconnection`, and `Service Fine` are operationally
+retired (kept read-only solely for historical records and migration); `Service Suspensions`
+report queries `Service Status Cycle`.
 
 ## Institutional Settings and telephone capture
 
@@ -260,11 +365,15 @@ assigns only missing regions without invoking `Subscriber.save` or altering
 phone numbers, preserves invalid historical numbers for later correction, and
 records counts, actor, date, and region in `Version`.
 
-`qota/setup.py` (`ensure_navigation` and `_save_navigation`) ensures the
-Water Issue Report link inside Operations on the `Subscribers` sidebar, with
-the same properties as `subscribers.json`, plus the Governance Settings link
-and the `Governance` dock title. A later run leaves an already correct
-sidebar unchanged. Install and migrate do not export site layouts to source.
+`qota/setup.py` (`after_install`) idempotently ensures the fixed seven weekdays and
+the nine native Qota domain roles without the `QOTA` prefix (`Governance Manager`, `Governance User`,
+`Billing Manager`, `Billing User`, `Collections Manager`, `Collections User`,
+`Treasury Manager`, `Treasury User`, `Auditor`), the unique native `Connection` and
+`Reconnection` `Service Charge Type` records, the `Service Status Cycle` and
+`Water Issue Report` links inside Operations on the `Subscribers` sidebar,
+the Governance Settings link in Settings, and the `Governance` dock title.
+A later run leaves already correct roles and sidebars unchanged. Install and
+migrate do not export site layouts to source.
 
 ## Data fixes and historical migrations
 

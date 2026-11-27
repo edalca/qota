@@ -1,6 +1,6 @@
 {
  "actions": [],
- "allow_import": 1,
+ "allow_import": 0,
  "autoname": "DLE-.YY.-.#####",
  "creation": "2026-01-31 04:18:22.922138",
  "doctype": "DocType",
@@ -10,13 +10,18 @@
   "service_contract",
   "entry_type",
   "billing_period",
+  "billing_cycle",
   "column_break_4",
   "status",
   "due_date",
   "finance_sb",
   "amount",
   "paid_amount",
+  "advance_applied_amount",
+  "refinanced_amount",
   "column_break_10",
+  "waived_amount",
+  "adjustment_credit_amount",
   "outstanding_amount",
   "reference_sb",
   "reference_doctype",
@@ -39,6 +44,7 @@
    "in_standard_filter": 1,
    "label": "Service Contract",
    "options": "Service Contract",
+   "read_only": 1,
    "reqd": 1
   },
   {
@@ -47,7 +53,8 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Entry Type",
-   "options": "Monthly Fee\nConnection Fee\nLate Fee\nReconnection Fee\nOther Fee\nService Fine\nRefinancing Down Payment\nRefinancing Installment",
+   "options": "Monthly Fee\nConnection Fee\nLate Fee\nReconnection Fee\nOther Fee\nService Fine\nSurcharge\nRefinancing Down Payment\nRefinancing Installment\nPayment Difference\nRegularization Adjustment",
+   "read_only": 1,
    "reqd": 1
   },
   {
@@ -75,6 +82,7 @@
    "fieldtype": "Currency",
    "in_list_view": 1,
    "label": "Original Amount",
+   "read_only": 1,
    "reqd": 1
   },
   {
@@ -82,12 +90,40 @@
    "fieldname": "paid_amount",
    "fieldtype": "Currency",
    "in_list_view": 1,
-   "label": "Total Paid",
+   "label": "Paid Amount",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "advance_applied_amount",
+   "fieldtype": "Currency",
+   "label": "Advance Applied Amount",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "refinanced_amount",
+   "fieldtype": "Currency",
+   "label": "Refinanced Amount",
    "read_only": 1
   },
   {
    "fieldname": "column_break_10",
    "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "fieldname": "waived_amount",
+   "fieldtype": "Currency",
+   "label": "Waived Amount",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "adjustment_credit_amount",
+   "fieldtype": "Currency",
+   "label": "Adjustment Credit Amount",
+   "read_only": 1
   },
   {
    "fieldname": "outstanding_amount",
@@ -104,9 +140,11 @@
   {
    "fieldname": "reference_doctype",
    "fieldtype": "Link",
+   "in_standard_filter": 1,
    "label": "Reference Doctype",
    "options": "DocType",
-   "read_only": 1
+   "read_only": 1,
+   "reqd": 1
   },
   {
    "fieldname": "column_break_14",
@@ -115,9 +153,12 @@
   {
    "fieldname": "reference_name",
    "fieldtype": "Dynamic Link",
+   "in_list_view": 1,
    "label": "Reference Name",
    "options": "reference_doctype",
-   "read_only": 1
+   "read_only": 1,
+   "reqd": 1,
+   "search_index": 1
   },
   {
    "fieldname": "section_break_16",
@@ -126,7 +167,8 @@
   {
    "fieldname": "description",
    "fieldtype": "Small Text",
-   "label": "Description"
+   "label": "Description",
+   "read_only": 1
   },
   {
    "fieldname": "amended_from",
@@ -140,7 +182,8 @@
   {
    "fieldname": "due_date",
    "fieldtype": "Date",
-   "label": "Due Date"
+   "label": "Due Date",
+   "read_only": 1
   },
   {
    "fieldname": "billing_period",
@@ -148,33 +191,92 @@
    "in_list_view": 1,
    "label": "Billing Period",
    "read_only": 1
+  },
+  {
+   "fieldname": "billing_cycle",
+   "fieldtype": "Link",
+   "label": "Billing Cycle",
+   "options": "Billing Cycle",
+   "read_only": 1,
+   "search_index": 1
   }
  ],
  "grid_page_length": 50,
  "in_create": 1,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-02-22 19:14:02.917156",
+ "modified": "2026-11-25 02:10:00",
  "modified_by": "Administrator",
- "module": "Billing",
+ "module": "Collections",
  "name": "Debt Ledger Entry",
  "naming_rule": "Expression",
  "owner": "Administrator",
  "permissions": [
   {
-   "create": 1,
-   "delete": 1,
    "email": 1,
    "export": 1,
    "print": 1,
    "read": 1,
    "report": 1,
-   "role": "System Manager",
-   "share": 1,
-   "write": 1
+   "role": "System Manager"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections Manager"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections User"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing Manager"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing User"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance Manager"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance User"
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Auditor"
   }
  ],
- "read_only": 1,
  "row_format": "Dynamic",
  "rows_threshold_for_grid_search": 20,
  "sort_field": "creation",
@@ -192,5 +294,6 @@
    "color": "Green",
    "title": "Paid"
   }
- ]
+ ],
+ "track_changes": 1
 }
