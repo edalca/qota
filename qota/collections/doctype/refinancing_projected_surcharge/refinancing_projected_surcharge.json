@@ -1,0 +1,105 @@
+{
+ "actions": [],
+ "autoname": "hash",
+ "creation": "2026-11-26 23:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "service_charge_type",
+  "contract_service",
+  "source_monthly_bill",
+  "source_dle",
+  "surcharge_days",
+  "projected_amount",
+  "materialized_service_charge",
+  "materialized_dle"
+ ],
+ "fields": [
+  {
+   "columns": 2,
+   "fieldname": "service_charge_type",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Service Charge Type",
+   "options": "Service Charge Type",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "columns": 2,
+   "fieldname": "contract_service",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Contract Service",
+   "options": "Contract Service",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "columns": 2,
+   "fieldname": "source_monthly_bill",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Source Monthly Bill",
+   "options": "Monthly Bill",
+   "read_only": 1
+  },
+  {
+   "columns": 2,
+   "fieldname": "source_dle",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Source Debt Ledger Entry",
+   "options": "Debt Ledger Entry",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "columns": 1,
+   "default": "0",
+   "fieldname": "surcharge_days",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Days",
+   "read_only": 1
+  },
+  {
+   "columns": 1,
+   "default": "0",
+   "fieldname": "projected_amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Projected Amount",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "materialized_service_charge",
+   "fieldtype": "Link",
+   "label": "Materialized Service Charge",
+   "options": "Service Charge",
+   "read_only": 1
+  },
+  {
+   "fieldname": "materialized_dle",
+   "fieldtype": "Link",
+   "label": "Materialized Debt Ledger Entry",
+   "options": "Debt Ledger Entry",
+   "read_only": 1
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-11-26 23:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Collections",
+ "name": "Refinancing Projected Surcharge",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

@@ -1,0 +1,406 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "ADV-.YY.-.#####",
+ "creation": "2026-11-26 23:10:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "general_sb",
+  "operation_type",
+  "posting_date",
+  "status",
+  "column_break_general",
+  "service_contract",
+  "subscriber",
+  "available_balance_snapshot",
+  "amount",
+  "remaining_advance_balance",
+  "transfer_sb",
+  "destination_contract",
+  "column_break_transfer",
+  "destination_subscriber",
+  "refund_sb",
+  "refund_mode",
+  "column_break_refund",
+  "treasury_reference",
+  "renunciation_sb",
+  "no_cash_outflow_acknowledged",
+  "allocations_sb",
+  "allocations",
+  "authorization_sb",
+  "authorization_reference",
+  "reason",
+  "amended_from"
+ ],
+ "fields": [
+  {
+   "fieldname": "general_sb",
+   "fieldtype": "Section Break",
+   "label": "Operation Details"
+  },
+  {
+   "fieldname": "operation_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Operation Type",
+   "options": "Application\nTransfer\nRefund\nRenunciation",
+   "reqd": 1
+  },
+  {
+   "default": "Today",
+   "fieldname": "posting_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Posting Date",
+   "reqd": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "Draft",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Status",
+   "options": "Draft\nExecuted\nCancelled",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_general",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "service_contract",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Service Contract",
+   "options": "Service Contract",
+   "reqd": 1
+  },
+  {
+   "fetch_from": "service_contract.subscriber",
+   "fieldname": "subscriber",
+   "fieldtype": "Link",
+   "label": "Subscriber",
+   "options": "Subscriber",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "available_balance_snapshot",
+   "fieldtype": "Currency",
+   "label": "Available Advance Balance",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Amount",
+   "reqd": 1
+  },
+  {
+   "depends_on": "eval:doc.operation_type=='Application'",
+   "fieldname": "remaining_advance_balance",
+   "fieldtype": "Currency",
+   "label": "Remaining Advance Balance",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.operation_type=='Transfer'",
+   "fieldname": "transfer_sb",
+   "fieldtype": "Section Break",
+   "label": "Transfer Destination"
+  },
+  {
+   "depends_on": "eval:doc.operation_type=='Transfer'",
+   "fieldname": "destination_contract",
+   "fieldtype": "Link",
+   "label": "Destination Contract",
+   "mandatory_depends_on": "eval:doc.operation_type=='Transfer'",
+   "options": "Service Contract"
+  },
+  {
+   "fieldname": "column_break_transfer",
+   "fieldtype": "Column Break"
+  },
+  {
+   "depends_on": "eval:doc.operation_type=='Transfer'",
+   "fetch_from": "destination_contract.subscriber",
+   "fieldname": "destination_subscriber",
+   "fieldtype": "Link",
+   "label": "Destination Subscriber",
+   "options": "Subscriber",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.operation_type=='Refund'",
+   "fieldname": "refund_sb",
+   "fieldtype": "Section Break",
+   "label": "Refund Information"
+  },
+  {
+   "default": "Cash",
+   "depends_on": "eval:doc.operation_type=='Refund'",
+   "fieldname": "refund_mode",
+   "fieldtype": "Select",
+   "label": "Refund Mode",
+   "options": "\nCash\nBank Transfer\nCheck"
+  },
+  {
+   "fieldname": "column_break_refund",
+   "fieldtype": "Column Break"
+  },
+  {
+   "depends_on": "eval:doc.operation_type=='Refund'",
+   "description": "Reference for recording the refund in Treasury when available.",
+   "fieldname": "treasury_reference",
+   "fieldtype": "Data",
+   "label": "Treasury Reference"
+  },
+  {
+   "depends_on": "eval:doc.operation_type=='Renunciation'",
+   "fieldname": "renunciation_sb",
+   "fieldtype": "Section Break",
+   "label": "Renunciation Confirmation"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.operation_type=='Renunciation'",
+   "description": "Renunciation extinguishes available contract advances with zero cash outflow and zero fictitious income.",
+   "fieldname": "no_cash_outflow_acknowledged",
+   "fieldtype": "Check",
+   "label": "No Cash Outflow (Renunciation)",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.operation_type=='Application'",
+   "fieldname": "allocations_sb",
+   "fieldtype": "Section Break",
+   "label": "Obligation Allocations"
+  },
+  {
+   "depends_on": "eval:doc.operation_type=='Application'",
+   "fieldname": "allocations",
+   "fieldtype": "Table",
+   "label": "Allocations",
+   "options": "Advance Operation Allocation"
+  },
+  {
+   "fieldname": "authorization_sb",
+   "fieldtype": "Section Break",
+   "label": "Authorization & Reason"
+  },
+  {
+   "fieldname": "authorization_reference",
+   "fieldtype": "Data",
+   "label": "Subscriber Authorization Reference",
+   "mandatory_depends_on": "eval:doc.docstatus==0 && !!doc.operation_type",
+   "description": "Record how the subscriber authorized this specific operation."
+  },
+  {
+   "fieldname": "reason",
+   "fieldtype": "Small Text",
+   "label": "Reason",
+   "reqd": 1
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "label": "Amended From",
+   "no_copy": 1,
+   "options": "Advance Operation",
+   "print_hide": 1,
+   "read_only": 1,
+   "search_index": 1
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "is_submittable": 1,
+ "links": [],
+ "modified": "2026-11-26 23:10:00.000000",
+ "modified_by": "Administrator",
+ "module": "Collections",
+ "name": "Advance Operation",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "submit": 1,
+   "cancel": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections Manager",
+   "share": 1,
+   "submit": 1,
+   "cancel": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections User",
+   "share": 0,
+   "submit": 1,
+   "cancel": 0,
+   "write": 1
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Auditor",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Qota Business Reader",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [
+  {
+   "color": "Gray",
+   "title": "Draft"
+  },
+  {
+   "color": "Green",
+   "title": "Executed"
+  },
+  {
+   "color": "Red",
+   "title": "Cancelled"
+  }
+ ],
+ "track_changes": 1
+}

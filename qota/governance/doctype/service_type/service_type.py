@@ -13,6 +13,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import add_days, cint, flt, getdate, now_datetime, today
 
+from qota.common.money import get_currency_quantum, to_decimal
 from qota.governance.service_policy_weekdays import (
 	WEEKDAY_POLICY_FIELDS,
 	attach_policy_weekdays,
@@ -46,7 +47,7 @@ SUSPENSION_REASON_MAP = {
 	"By Fine": ("allow_suspension_for_infraction",),
 }
 
-DP04_POLICY_FIELDS = (
+SERVICE_OPERATION_POLICY_FIELDS = (
 	"is_suspendable",
 	"allow_suspension_for_arrears",
 	"allow_suspension_for_refinancing_arrears",
@@ -63,17 +64,80 @@ DP04_POLICY_FIELDS = (
 	*WEEKDAY_POLICY_FIELDS,
 )
 
+LATE_PAYMENT_CALCULATION_METHODS = ("Daily Fixed Amount", "Daily Percentage")
+
+LATE_PAYMENT_POLICY_FIELDS = (
+	"enable_late_payment_charges",
+	"late_payment_grace_days",
+	"late_payment_max_days",
+	"late_payment_calculation_method",
+	"late_payment_charge_type",
+)
+
 _REVISION_CONTROLLED_FIELDS = (
 	"policy_effective_from",
 	"allow_discounts",
 	"incomplete_period_policy",
 	"incomplete_period_threshold_days",
-	*DP04_POLICY_FIELDS,
+	*SERVICE_OPERATION_POLICY_FIELDS,
+	*LATE_PAYMENT_POLICY_FIELDS,
 )
 
 
-def validate_dp04_policy_values(values: dict) -> dict:
-	"""Validate and normalize DP-04 suspension & reconnection policy fields."""
+def validate_late_payment_policy_values(values: dict) -> dict:
+	"""Validate late payment surcharge policy fields without clearing stored values when disabled."""
+	enabled = cint(values.get("enable_late_payment_charges"))
+	grace = cint(values.get("late_payment_grace_days") or 0)
+	max_days = cint(values.get("late_payment_max_days") or 0)
+	method = (values.get("late_payment_calculation_method") or "").strip()
+	charge_type = (values.get("late_payment_charge_type") or "").strip() or None
+
+	if grace < 0:
+		frappe.throw(_("Late Payment Grace Days cannot be negative."))
+	if max_days < 0:
+		frappe.throw(_("Late Payment Max Days cannot be negative."))
+	if method and method not in LATE_PAYMENT_CALCULATION_METHODS:
+		frappe.throw(
+			_("Late Payment Calculation Method must be one of: {0}.").format(
+				", ".join(LATE_PAYMENT_CALCULATION_METHODS)
+			)
+		)
+
+	if enabled:
+		if max_days <= 0:
+			frappe.throw(_("Late Payment Max Days must be greater than 0 when Late Payment Charges are enabled."))
+		if method not in LATE_PAYMENT_CALCULATION_METHODS:
+			frappe.throw(_("Late Payment Calculation Method is required when Late Payment Charges are enabled."))
+		if not charge_type:
+			frappe.throw(_("Late Payment Charge Type is required when Late Payment Charges are enabled."))
+		ct = frappe.db.get_value(
+			"Service Charge Type",
+			charge_type,
+			["charge_category", "surcharge_mode", "is_active"],
+			as_dict=True,
+		)
+		if not ct:
+			frappe.throw(_("Service Charge Type '{0}' does not exist.").format(charge_type))
+		if not cint(ct.is_active):
+			frappe.throw(_("Service Charge Type '{0}' is inactive.").format(charge_type))
+		if ct.charge_category != "Surcharge" or ct.surcharge_mode != "Automatic Late Payment":
+			frappe.throw(
+				_(
+					"Late Payment Charge Type must be a Surcharge with Surcharge Mode 'Automatic Late Payment'."
+				)
+			)
+
+	return {
+		"enable_late_payment_charges": enabled,
+		"late_payment_grace_days": grace,
+		"late_payment_max_days": max_days,
+		"late_payment_calculation_method": method,
+		"late_payment_charge_type": charge_type,
+	}
+
+
+def validate_service_operation_policy_values(values: dict) -> dict:
+	"""Validate and normalize suspension and reconnection policy fields."""
 	selected_weekdays = {field: weekday_rows(values.get(field, [])) for field in WEEKDAY_POLICY_FIELDS}
 	is_suspendable = cint(values.get("is_suspendable"))
 	if not is_suspendable:
@@ -100,8 +164,6 @@ def validate_dp04_policy_values(values: dict) -> dict:
 	on_inf = cint(values.get("allow_suspension_for_infraction"))
 	if not any((m_arr, r_arr, on_req, on_inf)):
 		frappe.throw(_("Suspendable services must allow at least one suspension reason."))
-
-	from qota.governance.contract_closure import get_currency_quantum, to_decimal
 
 	quantum, _prec = get_currency_quantum()
 	m_count = cint(values.get("min_overdue_monthly_count") or 0)
@@ -313,13 +375,19 @@ class ServiceType(Document):
 		if self.allowed_billing_modalities not in MODALITY_OPTIONS:
 			frappe.throw(_("Select valid allowed billing modalities."))
 
-		dp04 = validate_dp04_policy_values(
-			{field: self.get(field) for field in DP04_POLICY_FIELDS}
+		operation_policy = validate_service_operation_policy_values(
+			{field: self.get(field) for field in SERVICE_OPERATION_POLICY_FIELDS}
 		)
-		for field, val in dp04.items():
+		for field, val in operation_policy.items():
 			if field not in WEEKDAY_POLICY_FIELDS:
 				self.set(field, val)
 		sort_weekday_children(self)
+
+		late_cfg = validate_late_payment_policy_values(
+			{field: self.get(field) for field in LATE_PAYMENT_POLICY_FIELDS}
+		)
+		for field, val in late_cfg.items():
+			self.set(field, val)
 
 		if not cint(self.is_suspendable):
 			self.reconnection_charge_on_arrears = 0
@@ -360,9 +428,15 @@ class ServiceType(Document):
 					"min_overdue_refinancing_count",
 					"grace_period_days",
 					"min_suspension_notice_days",
+					"enable_late_payment_charges",
+					"late_payment_grace_days",
+					"late_payment_max_days",
 				):
 					prev_val = cint(prev_val)
 					curr_val = cint(curr_val)
+				elif field in ("late_payment_calculation_method", "late_payment_charge_type"):
+					prev_val = prev_val or ""
+					curr_val = curr_val or ""
 				elif field in ("min_overdue_monthly_amount", "min_overdue_refinancing_amount"):
 					prev_val = flt(prev_val)
 					curr_val = flt(curr_val)
@@ -421,8 +495,9 @@ class ServiceType(Document):
 				"incomplete_period_threshold_days": cint(self.incomplete_period_threshold_days),
 				**{
 					field: weekday_rows(self.get(field)) if field in WEEKDAY_POLICY_FIELDS else self.get(field)
-					for field in DP04_POLICY_FIELDS
+					for field in SERVICE_OPERATION_POLICY_FIELDS
 				},
+				**{field: self.get(field) for field in LATE_PAYMENT_POLICY_FIELDS},
 				"recorded_by": frappe.session.user,
 				"recorded_at": now_datetime(),
 				"change_reason": reason,
@@ -481,6 +556,8 @@ def _find_effective_policy_revision(service_type: str, target_date: str | dateti
 			min_overdue_monthly_count, min_overdue_monthly_amount,
 			min_overdue_refinancing_count, min_overdue_refinancing_amount,
 			grace_period_days, min_suspension_notice_days,
+			enable_late_payment_charges, late_payment_grace_days, late_payment_max_days,
+			late_payment_calculation_method, late_payment_charge_type,
 			supersedes_revision, superseded_by, recorded_by, recorded_at, change_reason
 		FROM `tabService Type Policy Revision`
 		WHERE service_type = %s
@@ -520,7 +597,8 @@ def get_policy_revisions(service_type: str) -> list[dict]:
 			"allow_discounts",
 			"incomplete_period_policy",
 			"incomplete_period_threshold_days",
-			*(field for field in DP04_POLICY_FIELDS if field not in WEEKDAY_POLICY_FIELDS),
+			*(field for field in SERVICE_OPERATION_POLICY_FIELDS if field not in WEEKDAY_POLICY_FIELDS),
+			*LATE_PAYMENT_POLICY_FIELDS,
 			"supersedes_revision",
 			"superseded_by",
 			"recorded_by",
@@ -541,15 +619,15 @@ def record_policy_revision(
 	incomplete_period_policy: str,
 	incomplete_period_threshold_days: int | str | None = 0,
 	change_reason: str = "",
-	**dp04_policies,
+	**operation_policies,
 ) -> dict:
 	"""Atomically record a strictly ascending ordinary policy revision for a Service Type."""
 	doc = frappe.get_doc("Service Type", service_type)
 	doc.check_permission("write")
 	for field in WEEKDAY_POLICY_FIELDS:
-		if isinstance(dp04_policies.get(field), str):
+		if isinstance(operation_policies.get(field), str):
 			try:
-				dp04_policies[field] = json.loads(dp04_policies[field])
+				operation_policies[field] = json.loads(operation_policies[field])
 			except json.JSONDecodeError:
 				frappe.throw(_("Select weekdays from the weekday catalog."))
 	return _record_policy_revision_internal(
@@ -559,7 +637,7 @@ def record_policy_revision(
 		incomplete_period_policy=incomplete_period_policy,
 		incomplete_period_threshold_days=incomplete_period_threshold_days,
 		change_reason=change_reason,
-		dp04_policies=dp04_policies or None,
+		operation_policies=operation_policies or None,
 		allow_historical=False,
 	)
 
@@ -571,7 +649,7 @@ def record_controlled_historical_policy_revision(
 	incomplete_period_policy: str,
 	incomplete_period_threshold_days: int | str | None = 0,
 	change_reason: str = "",
-	**dp04_policies,
+	**operation_policies,
 ) -> dict:
 	"""Internal controlled helper for historical policy revision corrections (not whitelisted)."""
 	doc = frappe.get_doc("Service Type", service_type)
@@ -583,7 +661,7 @@ def record_controlled_historical_policy_revision(
 		incomplete_period_policy=incomplete_period_policy,
 		incomplete_period_threshold_days=incomplete_period_threshold_days,
 		change_reason=change_reason,
-		dp04_policies=dp04_policies or None,
+		operation_policies=operation_policies or None,
 		allow_historical=True,
 	)
 
@@ -632,7 +710,7 @@ def _record_policy_revision_internal(
 	incomplete_period_policy: str,
 	incomplete_period_threshold_days: int | str | None = 0,
 	change_reason: str = "",
-	dp04_policies: dict | None = None,
+	operation_policies: dict | None = None,
 	allow_historical: bool = False,
 ) -> dict:
 	reason = (change_reason or "").strip()
@@ -652,15 +730,24 @@ def _record_policy_revision_internal(
 		frappe.throw(_("Service Type {0} not found.").format(doc.name))
 
 	doc = frappe.get_doc("Service Type", doc.name, for_update=True)
-	merged_dp04 = {
+	merged_operation_policy = {
 		field: (
-			dp04_policies[field]
-			if dp04_policies and field in dp04_policies and dp04_policies[field] is not None
+			operation_policies[field]
+			if operation_policies and field in operation_policies and operation_policies[field] is not None
 			else doc.get(field)
 		)
-		for field in DP04_POLICY_FIELDS
+		for field in SERVICE_OPERATION_POLICY_FIELDS
 	}
-	norm_dp04 = validate_dp04_policy_values(merged_dp04)
+	normalized_operation_policy = validate_service_operation_policy_values(merged_operation_policy)
+	merged_late = {
+		field: (
+			operation_policies[field]
+			if operation_policies and field in operation_policies and operation_policies[field] is not None
+			else doc.get(field)
+		)
+		for field in LATE_PAYMENT_POLICY_FIELDS
+	}
+	norm_late = validate_late_payment_policy_values(merged_late)
 
 	all_revisions = frappe.db.sql(
 		"""
@@ -672,7 +759,9 @@ def _record_policy_revision_internal(
 			requires_technical_cut, requires_technical_reconnection,
 			min_overdue_monthly_count, min_overdue_monthly_amount,
 			min_overdue_refinancing_count, min_overdue_refinancing_amount,
-			grace_period_days, min_suspension_notice_days
+			grace_period_days, min_suspension_notice_days,
+			enable_late_payment_charges, late_payment_grace_days, late_payment_max_days,
+			late_payment_calculation_method, late_payment_charge_type
 		FROM `tabService Type Policy Revision`
 		WHERE service_type = %s
 		ORDER BY revision_number ASC
@@ -695,15 +784,23 @@ def _record_policy_revision_internal(
 			and target.incomplete_period_policy == norm_policy
 			and cint(target.incomplete_period_threshold_days) == norm_threshold
 		)
-		same_dp04 = all(
+		same_operation_policy = all(
 			(
 				weekday_names(target[field]) == weekday_names(value)
 				if field in WEEKDAY_POLICY_FIELDS
 				else flt(target.get(field)) == flt(value)
 			)
-			for field, value in norm_dp04.items()
+			for field, value in normalized_operation_policy.items()
 		)
-		if same_billing and same_dp04:
+		same_late = all(
+			(
+				cint(target.get(field)) == cint(value)
+				if field in ("enable_late_payment_charges", "late_payment_grace_days", "late_payment_max_days")
+				else (target.get(field) or "") == (value or "")
+			)
+			for field, value in norm_late.items()
+		)
+		if same_billing and same_operation_policy and same_late:
 			frappe.throw(
 				_("Policy revision {0} already has identical policy values for effective date {1}.").format(
 					target.name, new_from
@@ -722,7 +819,8 @@ def _record_policy_revision_internal(
 			"allow_discounts": norm_discounts,
 			"incomplete_period_policy": norm_policy,
 			"incomplete_period_threshold_days": norm_threshold,
-			**norm_dp04,
+			**normalized_operation_policy,
+			**norm_late,
 			"supersedes_revision": plan["target"]["name"]
 			if plan["action"] == "supersede_same_start"
 			else None,
@@ -780,15 +878,17 @@ def _sync_service_type_current_policy_snapshot(service_type: str) -> None:
 	st_doc.allow_discounts = cint(effective["allow_discounts"])
 	st_doc.incomplete_period_policy = effective["incomplete_period_policy"]
 	st_doc.incomplete_period_threshold_days = cint(effective["incomplete_period_threshold_days"])
-	for field in DP04_POLICY_FIELDS:
+	for field in SERVICE_OPERATION_POLICY_FIELDS:
 		value = effective[field]
 		if field in WEEKDAY_POLICY_FIELDS and weekday_names(st_doc.get(field)) == weekday_names(value):
 			continue
 		st_doc.set(field, value)
+	for field in LATE_PAYMENT_POLICY_FIELDS:
+		st_doc.set(field, effective.get(field))
 	st_doc.flags._recording_policy_revision = True
 	st_doc.save(ignore_permissions=True)
 
-	# Keep deprecated hidden mirror in Service Category aligned for P02->P03A transition.
+	# Keep the deprecated hidden mirror in Service Category aligned with the current policy.
 	frappe.db.sql(
 		"""
 		UPDATE `tabService Category`

@@ -1,0 +1,311 @@
+{
+ "actions": [],
+ "creation": "2026-11-26 22:30:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "payments_tab",
+  "allow_partial_payments",
+  "enable_change_calculation",
+  "refinancing_tab",
+  "payment_terms_section",
+  "installment_due_days",
+  "down_payment_policies_section",
+  "require_down_payment",
+  "minimum_down_payment_percentage",
+  "column_break_down_payment",
+  "down_payment_validity_days",
+  "interest_policies_section",
+  "allow_interest_refinancing",
+  "allow_flat_interest",
+  "allow_reducing_balance_interest",
+  "column_break_interest",
+  "default_annual_interest_rate",
+  "allow_interest_capitalization_on_restructuring"
+ ],
+ "fields": [
+  {
+   "fieldname": "payments_tab",
+   "fieldtype": "Tab Break",
+   "label": "Payments"
+  },
+  {
+   "default": "0",
+   "description": "When enabled, Payment Receipt allows ordinary partial payments on eligible obligations. When disabled, obligations must be settled in full.",
+   "fieldname": "allow_partial_payments",
+   "fieldtype": "Check",
+   "label": "Allow Partial Payments"
+  },
+  {
+   "default": "0",
+   "description": "When submitting a cash receipt, prompts for the amount tendered and automatically calculates the change to return.",
+   "fieldname": "enable_change_calculation",
+   "fieldtype": "Check",
+   "label": "Enable Change Calculation"
+  },
+  {
+   "fieldname": "refinancing_tab",
+   "fieldtype": "Tab Break",
+   "label": "Refinancing"
+  },
+  {
+   "fieldname": "payment_terms_section",
+   "fieldtype": "Section Break",
+   "label": "Payment Terms"
+  },
+  {
+   "default": "15",
+   "description": "Number of calendar days after a refinancing installment is generated until its due date.",
+   "fieldname": "installment_due_days",
+   "fieldtype": "Int",
+   "label": "Days Until Installment Due Date",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "down_payment_policies_section",
+   "fieldtype": "Section Break",
+   "label": "Down Payment Policies"
+  },
+  {
+   "default": "0",
+   "description": "Require a minimum down payment percentage before formalizing a Debt Refinancing agreement.",
+   "fieldname": "require_down_payment",
+   "fieldtype": "Check",
+   "label": "Require Down Payment"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.require_down_payment",
+   "description": "Minimum down payment percentage (0 to less than 100) required when Require Down Payment is enabled.",
+   "fieldname": "minimum_down_payment_percentage",
+   "fieldtype": "Percent",
+   "label": "Minimum Down Payment Percentage"
+  },
+  {
+   "fieldname": "column_break_down_payment",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "description": "Institutional calendar days that a Pending Down Payment reservation remains valid. 0 expires at 23:59:59 of the same calendar day.",
+   "fieldname": "down_payment_validity_days",
+   "fieldtype": "Int",
+   "label": "Down Payment Validity Days",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "interest_policies_section",
+   "fieldtype": "Section Break",
+   "label": "Interest Policies"
+  },
+  {
+   "default": "0",
+   "description": "Enable interest-bearing modalities on Debt Refinancing agreements.",
+   "fieldname": "allow_interest_refinancing",
+   "fieldtype": "Check",
+   "label": "Allow Interest-Bearing Refinancing"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.allow_interest_refinancing",
+   "fieldname": "allow_flat_interest",
+   "fieldtype": "Check",
+   "label": "Allow Interest on Initial Principal"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.allow_interest_refinancing",
+   "fieldname": "allow_reducing_balance_interest",
+   "fieldtype": "Check",
+   "label": "Allow Interest on Reducing Balance"
+  },
+  {
+   "fieldname": "column_break_interest",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.allow_interest_refinancing",
+   "fieldname": "default_annual_interest_rate",
+   "fieldtype": "Percent",
+   "label": "Default Annual Interest Rate"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.allow_interest_refinancing",
+   "fieldname": "allow_interest_capitalization_on_restructuring",
+   "fieldtype": "Check",
+   "label": "Allow Interest Capitalization in Restructurings"
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-11-26 22:30:00.000000",
+ "modified_by": "Administrator",
+ "module": "Collections",
+ "name": "Collections Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 0,
+   "print": 1,
+   "read": 1,
+   "report": 0,
+   "role": "System Manager",
+   "share": 1,
+   "submit": 0,
+   "cancel": 0,
+   "write": 1
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 1,
+   "export": 0,
+   "print": 1,
+   "read": 1,
+   "report": 0,
+   "role": "Collections Manager",
+   "share": 1,
+   "submit": 0,
+   "cancel": 0,
+   "write": 1
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 0,
+   "print": 1,
+   "read": 1,
+   "report": 0,
+   "role": "Collections User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 0,
+   "print": 1,
+   "read": 1,
+   "report": 0,
+   "role": "Billing Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 0,
+   "print": 1,
+   "read": 1,
+   "report": 0,
+   "role": "Billing User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 0,
+   "print": 1,
+   "read": 1,
+   "report": 0,
+   "role": "Governance Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 0,
+   "print": 1,
+   "read": 1,
+   "report": 0,
+   "role": "Governance User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 0,
+   "print": 1,
+   "read": 1,
+   "report": 0,
+   "role": "Treasury Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 0,
+   "print": 1,
+   "read": 1,
+   "report": 0,
+   "role": "Treasury User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 0,
+   "print": 1,
+   "read": 1,
+   "report": 0,
+   "role": "Auditor",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 0,
+   "print": 1,
+   "read": 1,
+   "report": 0,
+   "role": "Qota Business Reader",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

@@ -142,7 +142,7 @@
 {% set sub_doc = frappe.get_doc("Subscriber", doc.subscriber) if doc.subscriber else None %}
 
 {# LLAMADA DINÁMICA A LOS MESES PENDIENTES #}
-{% set advances = frappe.call("qota.billing.doctype.payment_receipt.payment_receipt.get_coupon_book_advances", contract_name=doc.name) %}
+{% set advances = frappe.call("qota.collections.doctype.payment_receipt.payment_receipt.get_coupon_book_advances", contract_name=doc.name) %}
 
 <div class="page-container">
     {% for adv in advances %}

@@ -7,7 +7,11 @@ frappe.query_reports["Delinquent Subscribers"] = {
 			fieldname: "contract_status",
 			label: __("Contract Status"),
 			fieldtype: "Select",
-			options: "\nActive\nSuspended",
+			options: [
+				"",
+				{ value: "Active", label: __("Active") },
+				{ value: "Suspended", label: __("Suspended") },
+			],
 			default: "Active",
 		},
 		{

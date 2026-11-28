@@ -1,0 +1,400 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "PRA-.YY.-.#####",
+ "creation": "2026-11-26 23:10:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "general_sb",
+  "payment_receipt",
+  "service_contract",
+  "subscriber",
+  "posting_date",
+  "column_break_general",
+  "status",
+  "discrepancy_cause",
+  "cash_session",
+  "amounts_sb",
+  "recorded_amount",
+  "actual_delivered_amount",
+  "column_break_amounts",
+  "difference_amount",
+  "adjustment_direction",
+  "adjustment_type",
+  "authorized_destination",
+  "effects_sb",
+  "generated_dle",
+  "column_break_effects",
+  "generated_ale",
+  "audit_sb",
+  "evidence_reference",
+  "reason",
+  "amended_from"
+ ],
+ "fields": [
+  {
+   "fieldname": "general_sb",
+   "fieldtype": "Section Break",
+   "label": "Receipt & Cause"
+  },
+  {
+   "fieldname": "payment_receipt",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Payment Receipt",
+   "options": "Payment Receipt",
+   "reqd": 1
+  },
+  {
+   "fetch_from": "payment_receipt.service_contract",
+   "fieldname": "service_contract",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Service Contract",
+   "options": "Service Contract",
+   "read_only": 1
+  },
+  {
+   "fetch_from": "payment_receipt.subscriber",
+   "fieldname": "subscriber",
+   "fieldtype": "Link",
+   "label": "Subscriber",
+   "options": "Subscriber",
+   "read_only": 1
+  },
+  {
+   "default": "Today",
+   "fieldname": "posting_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Posting Date",
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_general",
+   "fieldtype": "Column Break"
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "Draft",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Status",
+   "options": "Draft\nSubmitted\nCancelled",
+   "read_only": 1
+  },
+  {
+   "default": "Subscriber Cash Delivery Difference",
+   "description": "Only verified subscriber cash delivery differences may adjust subscriber obligations or advances. Employee cash shortages belong exclusively to Treasury.",
+   "fieldname": "discrepancy_cause",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Discrepancy Cause",
+   "options": "Subscriber Cash Delivery Difference\nEmployee Cash Shortage",
+   "reqd": 1
+  },
+  {
+   "description": "Cash session associated with the receipt when available.",
+   "fieldname": "cash_session",
+   "fieldtype": "Data",
+   "label": "Cash Session",
+   "read_only": 1
+  },
+  {
+   "fieldname": "amounts_sb",
+   "fieldtype": "Section Break",
+   "label": "Amount Verification"
+  },
+  {
+   "default": "0",
+   "fieldname": "recorded_amount",
+   "fieldtype": "Currency",
+   "label": "Recorded Cash Amount",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "description": "Verified net amount received after any change returned to the subscriber.",
+   "fieldname": "actual_delivered_amount",
+   "fieldtype": "Currency",
+   "label": "Actual Net Amount Received",
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_amounts",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "fieldname": "difference_amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Difference Amount",
+   "read_only": 1
+  },
+  {
+   "fieldname": "adjustment_direction",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Adjustment Direction",
+   "options": "\nUnderpayment\nOverpayment",
+   "read_only": 1
+  },
+  {
+   "fieldname": "adjustment_type",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Adjustment Type",
+   "read_only": 1
+  },
+  {
+   "default": "Monthly Fee Only",
+   "depends_on": "eval:doc.adjustment_direction=='Overpayment'",
+   "fieldname": "authorized_destination",
+   "fieldtype": "Select",
+   "label": "Overpayment Advance Destination",
+   "options": "Monthly Fee Only\nAny Authorized Concept"
+  },
+  {
+   "fieldname": "effects_sb",
+   "fieldtype": "Section Break",
+   "label": "Generated Financial Effect"
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "generated_dle",
+   "fieldtype": "Link",
+   "label": "Generated Payment Difference DLE",
+   "options": "Debt Ledger Entry",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_effects",
+   "fieldtype": "Column Break"
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "generated_ale",
+   "fieldtype": "Link",
+   "label": "Generated Advance Ledger Entry",
+   "options": "Advance Ledger Entry",
+   "read_only": 1
+  },
+  {
+   "fieldname": "audit_sb",
+   "fieldtype": "Section Break",
+   "label": "Evidence & Reason"
+  },
+  {
+   "fieldname": "evidence_reference",
+   "fieldtype": "Data",
+   "label": "Evidence / Authorization Reference"
+  },
+  {
+   "fieldname": "reason",
+   "fieldtype": "Small Text",
+   "label": "Reason",
+   "reqd": 1
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "label": "Amended From",
+   "no_copy": 1,
+   "options": "Payment Receipt Adjustment",
+   "print_hide": 1,
+   "read_only": 1,
+   "search_index": 1
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "is_submittable": 1,
+ "links": [],
+ "modified": "2026-11-26 23:10:00.000000",
+ "modified_by": "Administrator",
+ "module": "Collections",
+ "name": "Payment Receipt Adjustment",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "submit": 1,
+   "cancel": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections Manager",
+   "share": 1,
+   "submit": 1,
+   "cancel": 1,
+   "write": 1
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Auditor",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Qota Business Reader",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [
+  {
+   "color": "Gray",
+   "title": "Draft"
+  },
+  {
+   "color": "Green",
+   "title": "Submitted"
+  },
+  {
+   "color": "Red",
+   "title": "Cancelled"
+  }
+ ],
+ "track_changes": 1
+}

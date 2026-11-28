@@ -2,12 +2,12 @@
 # For license information, please see license.txt
 
 """
-Consolidated pure-Decimal Billing Engine for QOTA (Phase P03A).
+Consolidated pure-Decimal Billing Engine for Qota.
 
-Implements DP-01 (transitions, reading windows, historical Service Type policies,
-incomplete periods A1, active-day bounds) and DP-02 (7-step discount algorithm,
-multi-contract competition A2, Service/General scope, ROUND_HALF_UP + Largest
-Remainder reconciliation).
+Handles cycle transitions, reading windows, historical service policies, incomplete
+periods, active-day bounds, and the seven-step discount calculation. Shared
+discounts compete across contracts. Currency uses ROUND_HALF_UP and Largest
+Remainder reconciliation.
 """
 
 from datetime import date, timedelta
@@ -714,13 +714,13 @@ def _service_discount_amounts(lines: list[dict], rules: list[dict], quantum: Dec
 	return discounts
 
 
-def compute_dp02_totals(
+def compute_discount_totals(
 	service_lines: list[dict],
 	selected_rules: list[dict],
 	quantum: Decimal = Decimal("0.01"),
 ) -> dict:
 	"""
-	Execute the exact 7-step DP-02 discount & rounding pipeline in pure Decimal:
+	Execute the exact seven-step discount & rounding pipeline in pure Decimal:
 	  1. Gross service amounts + allow_discounts eligibility flag.
 	  2. Service-scoped discounts (Percentage additive, then Fixed Amount; floored at 0).
 	  3. Net service subtotal.
@@ -820,14 +820,14 @@ def _select_contract_benefits(
 	"""
 	max_conn = max(cint(settings.max_discounts_per_connection or 0), 0)
 	if max_conn == 0 or not candidates:
-		return [], compute_dp02_totals(service_lines, [], quantum)
+		return [], compute_discount_totals(service_lines, [], quantum)
 
-	baseline = compute_dp02_totals(service_lines, [], quantum)
+	baseline = compute_discount_totals(service_lines, [], quantum)
 	base_total = _dec(baseline["grand_total"])
 
 	scored: list[tuple[Decimal, dict]] = []
 	for cand in candidates:
-		res = compute_dp02_totals(service_lines, [cand], quantum)
+		res = compute_discount_totals(service_lines, [cand], quantum)
 		impact = base_total - _dec(res["grand_total"])
 		if impact > Decimal("0"):
 			scored.append((impact, cand))
@@ -842,7 +842,7 @@ def _select_contract_benefits(
 		scored.sort(key=lambda pair: (-pair[0], pair[1]["assigned_date"], pair[1]["assigned_creation"], pair[1]["name"]))
 
 	selected = [pair[1] for pair in scored[:max_conn]]
-	return selected, compute_dp02_totals(service_lines, selected, quantum)
+	return selected, compute_discount_totals(service_lines, selected, quantum)
 
 
 def _evaluate_contract_gross_lines(
@@ -936,7 +936,7 @@ def evaluate_subscriber_batch(
 	projection_mode: bool = False,
 ) -> tuple[dict[str, dict], list[dict]]:
 	"""
-	Lock and evaluate all competing contracts of `subscriber` simultaneously under DP-02 + A2.
+	Lock and evaluate all competing contracts of `subscriber` simultaneously when evaluating shared discounts.
 	Returns `(payload_by_contract_name, issue_rows)`.
 	"""
 	quantum, _prec = get_currency_quantum()
@@ -1095,7 +1095,7 @@ def evaluate_subscriber_batch(
 		if idx < remaining_slots:
 			payload = ev["discounted_payload"]
 		else:
-			payload = compute_dp02_totals(ev["lines"], [], quantum)
+			payload = compute_discount_totals(ev["lines"], [], quantum)
 		if target_contract_names is None or cname in target_contract_names:
 			payloads[cname] = payload
 
@@ -1166,8 +1166,10 @@ def build_contract_bill_payload(
 	if contract_name in payloads:
 		return payloads[contract_name]
 
+	contract_issues = [i for i in issues if i["service_contract"] == contract_name]
 	if projection_mode:
 		return {
+			"projection_issue": contract_issues[0]["issue_code"] if contract_issues else None,
 			"items": [],
 			"gross_services_total": 0.0,
 			"service_discounts_total": 0.0,
@@ -1180,7 +1182,6 @@ def build_contract_bill_payload(
 			"selected_rules": [],
 		}
 
-	contract_issues = [i for i in issues if i["service_contract"] == contract_name]
 	if contract_issues:
 		first = contract_issues[0]
 		frappe.throw(_("{0}: {1}").format(first["reason"], first["details"]))

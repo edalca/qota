@@ -170,12 +170,18 @@ def ensure_navigation():
 		settings = next(
 			(row for row in doc.items if row.type == 'Section Break' and row.label == 'Settings'), None
 		)
-		if settings and not any(
-			row.link_type == 'DocType' and row.link_to == 'Institutional Settings' for row in doc.items
-		):
+		settings_links = [
+			row for row in doc.items
+			if row.link_type == 'DocType' and row.link_to == 'Institutional Settings'
+		]
+		for row in settings_links:
+			if row.label == 'Governance Settings':
+				row.label = 'Institutional Settings'
+				changed = True
+		if settings and not settings_links:
 			doc.append(
 				'items',
-				dict(type='Link', label='Governance Settings', link_type='DocType',
+				dict(type='Link', label='Institutional Settings', link_type='DocType',
 					link_to='Institutional Settings', child=1, indent=0, icon='settings', open_in_new_tab=1),
 				position=doc.items.index(settings) + 1,
 			)

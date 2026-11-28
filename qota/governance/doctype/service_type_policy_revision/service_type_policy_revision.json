@@ -43,6 +43,13 @@
   "allowed_reconnection_weekdays",
   "column_break_reconnection_schedule",
   "requires_technical_reconnection",
+  "late_payment_charges_section",
+  "enable_late_payment_charges",
+  "late_payment_grace_days",
+  "late_payment_max_days",
+  "column_break_late_payment",
+  "late_payment_calculation_method",
+  "late_payment_charge_type",
   "policy_history_tab",
   "supersedes_revision",
   "superseded_by",
@@ -295,6 +302,50 @@
    "read_only": 1
   },
   {
+   "fieldname": "late_payment_charges_section",
+   "fieldtype": "Section Break",
+   "label": "Late Payment Charges"
+  },
+  {
+   "default": "0",
+   "fieldname": "enable_late_payment_charges",
+   "fieldtype": "Check",
+   "label": "Enable Late Payment Charges",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "late_payment_grace_days",
+   "fieldtype": "Int",
+   "label": "Late Payment Grace Days",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "late_payment_max_days",
+   "fieldtype": "Int",
+   "label": "Late Payment Max Days",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_late_payment",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "late_payment_calculation_method",
+   "fieldtype": "Select",
+   "label": "Late Payment Calculation Method",
+   "options": "\nDaily Fixed Amount\nDaily Percentage",
+   "read_only": 1
+  },
+  {
+   "fieldname": "late_payment_charge_type",
+   "fieldtype": "Link",
+   "label": "Late Payment Charge Type",
+   "options": "Service Charge Type",
+   "read_only": 1
+  },
+  {
    "fieldname": "policy_history_tab",
    "fieldtype": "Tab Break",
    "label": "Policy History"
@@ -343,7 +394,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-24 12:20:00",
+ "modified": "2026-11-26 22:50:00.000000",
  "modified_by": "Administrator",
  "module": "Governance",
  "name": "Service Type Policy Revision",

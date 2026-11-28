@@ -121,7 +121,7 @@
   },
   {
    "default": "0",
-   "description": "Deprecated transitional flag; ignored by P03A tariff categories and removed in P09.",
+   "description": "Deprecated flag kept for historical data. Tariff categories govern current billing.",
    "fieldname": "separate_cistern_fee",
    "fieldtype": "Check",
    "hidden": 1,
@@ -158,7 +158,7 @@
   },
   {
    "default": "2",
-   "description": "Deprecated global parameter; suspension eligibility is governed by Service Type policy revisions (DP-04).",
+   "description": "Deprecated global parameter; suspension eligibility is governed by Service Type policy revisions.",
    "fieldname": "suspension_months_limit",
    "fieldtype": "Int",
    "hidden": 1,
@@ -179,7 +179,7 @@
    "non_negative": 1
   },
   {
-   "description": "Deprecated global parameter; minimum arrears thresholds are governed by Service Type policy revisions (DP-04).",
+   "description": "Deprecated global parameter; minimum arrears thresholds are governed by Service Type policy revisions.",
    "fieldname": "min_debt_for_suspension",
    "fieldtype": "Currency",
    "hidden": 1,
@@ -353,7 +353,7 @@
   },
   {
    "default": "0",
-   "description": "Deprecated transitional flag; P03A uses ROUND_HALF_UP currency precision.",
+   "description": "Deprecated flag kept for historical data. Billing uses ROUND_HALF_UP at currency precision.",
    "fieldname": "truncate_discount_decimals",
    "fieldtype": "Check",
    "hidden": 1,

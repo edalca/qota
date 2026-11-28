@@ -144,20 +144,30 @@ after_migrate = "qota.install.after_migrate"
 # ---------------
 # Hook on document methods and events
 
-# doc_events = {
-# 	"*": {
-# 		"on_update": "method",
-# 		"on_cancel": "method",
-# 		"on_trash": "method"
-# 	}
-# }
+doc_events = {
+	"Debt Ledger Entry": {
+		"before_automatic_advance_settlement": [
+			"qota.billing.doctype.service_charge.service_charge.on_automatic_monthly_advance_settlement",
+		],
+		"after_insert": [
+			"qota.governance.doctype.service_status_cycle.service_status_cycle.on_debt_ledger_entry_changed",
+		],
+		"on_update": [
+			"qota.governance.doctype.service_status_cycle.service_status_cycle.on_debt_ledger_entry_changed",
+			"qota.collections.doctype.debt_refinancing.debt_refinancing.sync_refinancing_on_dle_update",
+		],
+	},
+}
 
 # Scheduled Tasks
 # ---------------
 
 scheduler_events = {
+	"daily": [
+		"qota.collections.doctype.debt_refinancing.debt_refinancing.run_scheduled_refinancing_maintenance",
+	],
 	"weekly": [
-		"qota.billing.tasks.run_monthly_billing_cycle"
+		"qota.billing.tasks.run_monthly_billing_cycle",
 	],
 }
 

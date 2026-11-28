@@ -1,7 +1,7 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
-"""Consolidated Billing API & UI Projection Helpers (Phase P03A)."""
+"""Consolidated Billing API & UI Projection Helpers."""
 
 import calendar
 import json
@@ -25,16 +25,17 @@ def _require_billing_actor():
 
 
 @frappe.whitelist(methods=["GET", "POST"])
-def get_monthly_billing_breakdown(contract_name, billing_month, billing_year, start_date, end_date):
+def get_monthly_billing_breakdown(contract_name, billing_month, billing_year, start_date, end_date, billing_cycle=None):
 	"""
 	Read-only consolidated billing breakdown adapter for advance projections and coupon books.
-	Delegates directly to the pure-Decimal DP-01/DP-02 engine in projection mode.
+	Delegates directly to the Decimal billing engine in projection mode.
 	"""
 	frappe.has_permission("Service Contract", "read", doc=contract_name, throw=True)
 	payload = build_contract_bill_payload(
 		contract_name=contract_name,
 		start_date=start_date,
 		end_date=end_date,
+		billing_cycle=billing_cycle,
 		projection_mode=True,
 	)
 	detailed_items = [
@@ -42,6 +43,7 @@ def get_monthly_billing_breakdown(contract_name, billing_month, billing_year, st
 		for item in (payload.get("items") or [])
 	]
 	return {
+		"projection_issue": payload.get("projection_issue"),
 		"total_to_bill": payload.get("grand_total", 0.0),
 		"discount_amount": payload.get("total_discount_applied", 0.0),
 		"gross_services_total": payload.get("gross_services_total", 0.0),

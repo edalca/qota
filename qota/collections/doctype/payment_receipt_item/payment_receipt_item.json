@@ -1,0 +1,162 @@
+{
+ "actions": [],
+ "allow_rename": 1,
+ "creation": "2026-01-31 07:18:17.188589",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "payment_concept",
+  "billing_period",
+  "description",
+  "original_outstanding",
+  "amount",
+  "cash_portion",
+  "advance_portion",
+  "is_partial_payment",
+  "due_date",
+  "debt_ledger_entry",
+  "balance",
+  "column_break_mfuj",
+  "view_details",
+  "billing_details",
+  "requested_advance_amount",
+  "advance_authorization_reference"
+ ],
+ "fields": [
+  {
+   "columns": 3,
+   "default": "Monthly Fee",
+   "fieldname": "payment_concept",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Payment Concept",
+   "options": "Connection Fee\nMonthly Fee\nLate Fee\nReconnection Fee\nOther Fee\nService Fine\nSurcharge\nRefinancing Down Payment\nRefinancing Installment\nRefinancing Capital Payment\nRefinancing Early Settlement\nPayment Difference\nRegularization Adjustment\nMonthly Advance\nDown Payment\nEarly Installment Payment\nCapital Payment\nEarly Full Settlement",
+   "read_only": 1
+  },
+  {
+   "columns": 2,
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Amount",
+   "reqd": 1
+  },
+  {
+   "columns": 3,
+   "fieldname": "description",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Description",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "original_outstanding",
+   "fieldtype": "Currency",
+   "label": "Original Outstanding",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "cash_portion",
+   "fieldtype": "Currency",
+   "label": "Cash Portion",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "advance_portion",
+   "fieldtype": "Currency",
+   "label": "Advance Portion",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "is_partial_payment",
+   "fieldtype": "Check",
+   "label": "Partial Payment",
+   "read_only": 1
+  },
+  {
+   "default": "Today",
+   "fieldname": "due_date",
+   "fieldtype": "Date",
+   "label": "Due Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "debt_ledger_entry",
+   "fieldtype": "Link",
+   "label": "Debt Ledger Entry",
+   "options": "Debt Ledger Entry",
+   "read_only": 1
+  },
+  {
+   "columns": 2,
+   "fieldname": "billing_period",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Period",
+   "read_only": 1
+  },
+  {
+   "fieldname": "billing_details",
+   "fieldtype": "Small Text",
+   "hidden": 1,
+   "label": "Billing Detail",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_mfuj",
+   "fieldtype": "Column Break"
+  },
+  {
+   "button_color": "Primary",
+   "columns": 1,
+   "fieldname": "view_details",
+   "fieldtype": "Button",
+   "hidden": 1,
+   "label": "Detail",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "balance",
+   "fieldtype": "Currency",
+   "label": "Balance",
+   "read_only": 1
+  },
+  {
+   "fieldname": "requested_advance_amount",
+   "fieldtype": "Currency",
+   "label": "Requested Advance Amount",
+   "read_only": 1,
+   "hidden": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "advance_authorization_reference",
+   "fieldtype": "Data",
+   "label": "Advance Authorization Reference",
+   "read_only": 1,
+   "hidden": 1,
+   "no_copy": 1
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-11-27 10:14:09.985729",
+ "modified_by": "Administrator",
+ "module": "Collections",
+ "name": "Payment Receipt Item",
+ "owner": "Administrator",
+ "permissions": [],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

@@ -1,16 +1,16 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
-"""Centralized contractual closure evaluation engine (REQ-GOV-08, P02 matrix)."""
+"""Centralized contractual closure evaluation engine (REQ-GOV-08)."""
 
 from datetime import date
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 
 import frappe
 from frappe import _
 from frappe.utils import add_days, add_months, cint, getdate
-from frappe.utils.data import get_currency_precision
-from frappe.utils.number_format import NumberFormat
+
+from qota.common.money import get_currency_quantum, to_decimal
 
 
 _MONTH_NAMES = (
@@ -27,28 +27,6 @@ _MONTH_NAMES = (
 	"November",
 	"December",
 )
-
-
-def get_currency_quantum() -> tuple[Decimal, int]:
-	"""Return the minimum positive currency unit (e.g., Decimal('0.01')) and precision."""
-	precision = get_currency_precision()
-	if precision is None:
-		currency = frappe.db.get_single_value("Billing Settings", "default_currency") or "HNL"
-		format_string, units = frappe.db.get_value(
-			"Currency", currency, ["number_format", "fraction_units"], cache=True
-		) or (None, None)
-		if format_string:
-			precision = NumberFormat.from_string(format_string).precision
-		else:
-			precision = max(0, -(Decimal(1) / Decimal(units or 100)).normalize().as_tuple().exponent)
-	return Decimal(1).scaleb(-precision), precision
-
-
-def to_decimal(value, quantum: Decimal) -> Decimal:
-	"""Quantize a numeric value to the institutional currency precision."""
-	if value is None or value == "":
-		return Decimal("0").quantize(quantum)
-	return Decimal(str(value)).quantize(quantum, rounding=ROUND_HALF_UP)
 
 
 from qota.governance.doctype.service_type.service_type import MissingPolicyRevision, get_effective_policy_revision
@@ -96,7 +74,7 @@ def evaluate_contract_closure(
 		"accrued_periods": _check_accrued_periods_condition(contract, services, bills, closing_dt),
 		"refinancings": _check_refinancings_condition(refinancings, dles, quantum),
 		"operational_orders": _check_operational_orders_condition(suspensions, reconnections, status_cycles),
-		"advances": _check_advances_condition(service_contract, receipts, quantum),
+		"advances": _check_advances_condition(service_contract, receipts, quantum, lock=lock),
 	}
 
 	can_close = all(cond["status"] == "passed" for cond in conditions.values())
@@ -269,11 +247,21 @@ def _load_dles(service_contract: str, lock: bool) -> list[dict]:
 
 def _load_refinancings(service_contract: str, lock: bool) -> list[dict]:
 	meta = frappe.get_meta("Debt Refinancing")
-	status_col = ", status" if meta.has_field("status") else ""
+	optional_cols = [
+		col
+		for col in (
+			"status",
+			"unissued_principal",
+			"unissued_non_capitalized_interest",
+			"issued_principal_pending",
+		)
+		if meta.has_field(col)
+	]
+	extra_sql = (", " + ", ".join(optional_cols)) if optional_cols else ""
 	for_update = " FOR UPDATE" if lock else ""
 	return frappe.db.sql(
 		f"""
-		SELECT name, docstatus, down_payment, new_financed_debt, installments{status_col}
+		SELECT name, docstatus, down_payment, new_financed_debt, installments{extra_sql}
 		FROM `tabDebt Refinancing`
 		WHERE service_contract = %s
 		ORDER BY name ASC
@@ -437,7 +425,15 @@ def _check_obligations_condition(contract: dict, dles: list[dict], quantum: Deci
 	reasons: list[str] = []
 	indeterminate = False
 
-	for doctype in ("Monthly Bill", "Connection Bill", "Service Charge", "Service Fine"):
+	for doctype in (
+		"Monthly Bill",
+		"Connection Bill",
+		"Service Charge",
+		"Service Fine",
+		"Payment Receipt Adjustment",
+	):
+		if not frappe.db.exists("DocType", doctype):
+			continue
 		drafts = frappe.get_all(
 			doctype,
 			filters={"service_contract": contract.name, "docstatus": 0},
@@ -703,7 +699,7 @@ def _check_accrued_periods_condition(
 
 
 def _get_excluded_periods(service_contract: str) -> set[tuple[str, str]]:
-	"""Query Billing Regularization exclusions once P03B introduces that DocType."""
+	"""Query Billing Regularization exclusions when the DocType is installed."""
 	if not frappe.db.exists("DocType", "Billing Regularization"):
 		return set()
 	rows = frappe.db.sql(
@@ -765,10 +761,49 @@ def _check_refinancings_condition(
 			continue
 
 		ref_status = ref.get("status")
-		if ref_status == "Restructured":
+		if ref_status in ("Active", "Pending Down Payment"):
+			reasons.append(
+				_("Debt Refinancing {0} is in '{1}' status and must be settled or resolved before closure.").format(
+					ref.name, _(ref_status)
+				)
+			)
+			continue
+
+		if ref_status in ("Expired", "Cancelled", "Restructured"):
+			# Still ensure no emitted DLE from this refinancing remains unpaid
+			for dle in dle_by_ref.get(ref.name, []):
+				outstanding = to_decimal(dle.outstanding_amount, quantum)
+				if outstanding >= quantum or dle.status != "Paid":
+					reasons.append(
+						_("Debt Refinancing {0} has unsettled {1} ({2}: {3}).").format(
+							ref.name, _(dle.entry_type), dle.name, outstanding
+						)
+					)
+			continue
+
+		unissued_p = to_decimal(ref.get("unissued_principal") or 0, quantum)
+		unissued_nc = to_decimal(ref.get("unissued_non_capitalized_interest") or 0, quantum)
+		if unissued_p >= quantum or unissued_nc >= quantum:
+			reasons.append(
+				_("Debt Refinancing {0} has unissued financed balance ({1} principal, {2} interest).").format(
+					ref.name, unissued_p, unissued_nc
+				)
+			)
 			continue
 
 		linked_dles = dle_by_ref.get(ref.name, [])
+		if ref_status == "Completed":
+			for dle in linked_dles:
+				outstanding = to_decimal(dle.outstanding_amount, quantum)
+				if outstanding >= quantum or dle.status != "Paid":
+					reasons.append(
+						_("Debt Refinancing {0} has unsettled {1} ({2}: {3}).").format(
+							ref.name, _(dle.entry_type), dle.name, outstanding
+						)
+					)
+			continue
+
+		# Legacy unmigrated Debt Refinancing without an explicit agreement status
 		down_amt = to_decimal(ref.down_payment, quantum)
 		financed_amt = to_decimal(ref.new_financed_debt, quantum)
 		expected_total = down_amt + financed_amt
@@ -870,6 +905,7 @@ def _check_advances_condition(
 	service_contract: str,
 	receipts: list[dict],
 	quantum: Decimal,
+	lock: bool = False,
 ) -> dict:
 	reasons: list[str] = []
 	indeterminate = False
@@ -882,14 +918,27 @@ def _check_advances_condition(
 			)
 		)
 
+	if frappe.db.exists("DocType", "Advance Operation"):
+		draft_adv_ops = frappe.get_all(
+			"Advance Operation",
+			filters={"service_contract": service_contract, "docstatus": 0},
+			pluck="name",
+		)
+		if draft_adv_ops:
+			reasons.append(
+				_("Draft Advance Operation(s) exist: {0}.").format(", ".join(draft_adv_ops[:5]))
+			)
+
 	submitted_names = tuple(r.name for r in receipts if cint(r.docstatus) == 1)
 	if submitted_names:
+		for_update = " FOR UPDATE" if lock else ""
 		items = frappe.db.sql(
-			"""
+			f"""
 			SELECT parent, name, amount, balance
 			FROM `tabPayment Receipt Item`
 			WHERE parent IN %s
 			ORDER BY parent ASC, idx ASC
+			{for_update}
 			""",
 			(submitted_names,),
 			as_dict=True,
@@ -912,12 +961,15 @@ def _check_advances_condition(
 				)
 
 	if frappe.db.exists("DocType", "Advance Ledger Entry"):
+		for_update = " FOR UPDATE" if lock else ""
 		ale_rows = frappe.db.sql(
-			"""
+			f"""
 			SELECT name, remaining_amount
 			FROM `tabAdvance Ledger Entry`
 			WHERE service_contract = %s
 			  AND entry_kind = 'Credit'
+			ORDER BY name ASC
+			{for_update}
 			""",
 			(service_contract,),
 			as_dict=True,

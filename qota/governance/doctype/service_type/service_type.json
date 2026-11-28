@@ -51,6 +51,13 @@
   "reconnection_charge_on_request",
   "fine_policies_section",
   "allows_fines",
+  "late_payment_charges_section",
+  "enable_late_payment_charges",
+  "late_payment_grace_days",
+  "late_payment_max_days",
+  "column_break_late_payment",
+  "late_payment_calculation_method",
+  "late_payment_charge_type",
   "policy_history_tab",
   "policy_revisions_html"
  ],
@@ -348,6 +355,56 @@
    "label": "Allows Fines"
   },
   {
+   "fieldname": "late_payment_charges_section",
+   "fieldtype": "Section Break",
+   "label": "Late Payment Charges"
+  },
+  {
+   "default": "0",
+   "fieldname": "enable_late_payment_charges",
+   "fieldtype": "Check",
+   "label": "Enable Late Payment Charges"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.enable_late_payment_charges",
+   "description": "Independent from suspension grace period. Days after due date before automatic late payment charges accrue.",
+   "fieldname": "late_payment_grace_days",
+   "fieldtype": "Int",
+   "label": "Late Payment Grace Days",
+   "non_negative": 1
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.enable_late_payment_charges",
+   "description": "Maximum total overdue days subject to automatic late payment charges.",
+   "fieldname": "late_payment_max_days",
+   "fieldtype": "Int",
+   "label": "Late Payment Max Days",
+   "mandatory_depends_on": "eval:doc.enable_late_payment_charges",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "column_break_late_payment",
+   "fieldtype": "Column Break"
+  },
+  {
+   "depends_on": "eval:doc.enable_late_payment_charges",
+   "fieldname": "late_payment_calculation_method",
+   "fieldtype": "Select",
+   "label": "Late Payment Calculation Method",
+   "mandatory_depends_on": "eval:doc.enable_late_payment_charges",
+   "options": "\nDaily Fixed Amount\nDaily Percentage"
+  },
+  {
+   "depends_on": "eval:doc.enable_late_payment_charges",
+   "fieldname": "late_payment_charge_type",
+   "fieldtype": "Link",
+   "label": "Late Payment Charge Type",
+   "mandatory_depends_on": "eval:doc.enable_late_payment_charges",
+   "options": "Service Charge Type"
+  },
+  {
    "fieldname": "policy_history_tab",
    "fieldtype": "Tab Break",
    "label": "Policy History"
@@ -377,7 +434,7 @@
    "link_fieldname": "service_type"
   }
  ],
- "modified": "2026-11-26 19:43:16.913812",
+ "modified": "2026-11-26 22:50:00.000000",
  "modified_by": "Administrator",
  "module": "Governance",
  "name": "Service Type",

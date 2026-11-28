@@ -248,10 +248,10 @@ class PhoneDatabaseTests(unittest.TestCase):
 			self.assertEqual(meta.length,length);self.assertFalse(meta.unique)
 			self.assertTrue(frappe.db.has_column('Subscriber',f))
 		menu=frappe.get_doc('Sidebar','Subscribers')
-		self.assertEqual(menu.items[-1].label,'Governance Settings');self.assertEqual(menu.items[-1].link_to,'Institutional Settings');self.assertFalse(menu.items[-1].child)
+		self.assertEqual(menu.items[-1].label,'Institutional Settings');self.assertEqual(menu.items[-1].link_to,'Institutional Settings');self.assertFalse(menu.items[-1].child)
 		dock=frappe.get_doc('Dock','qota');item=next(i for i in dock.items if i.link_to=='Subscribers')
 		self.assertEqual(item.title,'Governance')
-		for lang,expected in [('en','Governance Settings'),('es','Configuración de Gobernanza')]:
+		for lang,expected in [('en','Institutional Settings'),('es','Configuración institucional')]:
 			frappe.local.lang=lang;self.assertEqual(frappe._('Institutional Settings'),expected)
 
 

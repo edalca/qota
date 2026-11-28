@@ -12,12 +12,14 @@ from frappe.utils import cint
 
 
 CHARGE_CATEGORIES = ("Connection", "Reconnection", "Fine", "Surcharge")
+SURCHARGE_MODES = ("Manual", "Automatic Late Payment")
 NATIVE_CHARGE_CATEGORIES = ("Connection", "Reconnection")
 NATIVE_CONCEPT_DEFAULTS = {
 	"Connection": {
 		"charge_code": "CONNECTION",
 		"charge_name": "Connection Charge",
 		"charge_category": "Connection",
+		"surcharge_mode": "",
 		"is_native_concept": 1,
 		"allows_infraction_suspension": 0,
 		"is_active": 1,
@@ -27,11 +29,23 @@ NATIVE_CONCEPT_DEFAULTS = {
 		"charge_code": "RECONNECTION",
 		"charge_name": "Reconnection Charge",
 		"charge_category": "Reconnection",
+		"surcharge_mode": "",
 		"is_native_concept": 1,
 		"allows_infraction_suspension": 0,
 		"is_active": 1,
 		"description": "Native concept for service reconnection charges.",
 	},
+}
+
+NATIVE_LATE_PAYMENT_SURCHARGE_DEFAULTS = {
+	"charge_code": "LATE_PAYMENT_SURCHARGE",
+	"charge_name": "Late Payment Surcharge",
+	"charge_category": "Surcharge",
+	"surcharge_mode": "Automatic Late Payment",
+	"is_native_concept": 1,
+	"allows_infraction_suspension": 0,
+	"is_active": 1,
+	"description": "Native automatic late payment surcharge concept for overdue monthly bills.",
 }
 
 
@@ -119,7 +133,7 @@ class ServiceChargeType(Document):
 			previous = frappe.db.get_value(
 				"Service Charge Type",
 				self.name,
-				["charge_category", "is_native_concept", "is_active"],
+				["charge_category", "surcharge_mode", "is_native_concept", "is_active"],
 				as_dict=True,
 			)
 			if previous and previous.charge_category != self.charge_category:
@@ -128,6 +142,13 @@ class ServiceChargeType(Document):
 				if self._has_dependents():
 					frappe.throw(
 						_("Cannot change Charge Category after rates or charges already reference this concept.")
+					)
+			if previous and previous.charge_category == "Surcharge" and previous.surcharge_mode != self.surcharge_mode:
+				if cint(previous.is_native_concept):
+					frappe.throw(_("Cannot change Surcharge Mode of a native Service Charge Type."))
+				if self._has_dependents():
+					frappe.throw(
+						_("Cannot change Surcharge Mode after rates or charges already reference this concept.")
 					)
 
 		if self.charge_category in NATIVE_CHARGE_CATEGORIES:
@@ -147,6 +168,19 @@ class ServiceChargeType(Document):
 				frappe.throw(
 					_("Native Service Charge Type '{0}' cannot be deactivated.").format(self.charge_name)
 				)
+		elif (
+			self.charge_category == "Surcharge"
+			and self.surcharge_mode == "Automatic Late Payment"
+			and (
+				self.flags.get("_ensuring_native_charge_type")
+				or (previous and cint(previous.is_native_concept))
+			)
+		):
+			self.is_native_concept = 1
+			if not cint(self.is_active):
+				frappe.throw(
+					_("Native Service Charge Type '{0}' cannot be deactivated.").format(self.charge_name)
+				)
 		else:
 			if previous and cint(previous.is_native_concept):
 				frappe.throw(_("Native concepts cannot be reclassified as non-native."))
@@ -159,6 +193,16 @@ class ServiceChargeType(Document):
 					_("Allows Infraction Suspension is only permitted for Service Charge Types in category 'Fine'.")
 				)
 			self.allows_infraction_suspension = 0
+
+		if self.charge_category == "Surcharge":
+			if not self.surcharge_mode:
+				self.surcharge_mode = "Manual"
+			if self.surcharge_mode not in SURCHARGE_MODES:
+				frappe.throw(
+					_("Surcharge Mode must be one of: {0}.").format(", ".join(SURCHARGE_MODES))
+				)
+		else:
+			self.surcharge_mode = ""
 
 	def _has_dependents(self) -> bool:
 		return bool(
@@ -210,6 +254,32 @@ def ensure_native_charge_types() -> dict[str, str]:
 		doc = frappe.get_doc({"doctype": "Service Charge Type", **defaults})
 		doc.insert(ignore_permissions=True)
 		names[category] = doc.name
+
+	existing_late = frappe.db.get_value(
+		"Service Charge Type",
+		{
+			"charge_category": "Surcharge",
+			"surcharge_mode": "Automatic Late Payment",
+			"charge_code": NATIVE_LATE_PAYMENT_SURCHARGE_DEFAULTS["charge_code"],
+		},
+		["name", "is_active", "is_native_concept"],
+		as_dict=True,
+	)
+	if existing_late:
+		updates = {}
+		if not cint(existing_late.is_active):
+			updates["is_active"] = 1
+		if not cint(existing_late.is_native_concept):
+			updates["is_native_concept"] = 1
+		if updates:
+			frappe.db.set_value("Service Charge Type", existing_late.name, updates, update_modified=False)
+		names["Late Payment Surcharge"] = existing_late.name
+	else:
+		doc = frappe.get_doc({"doctype": "Service Charge Type", **NATIVE_LATE_PAYMENT_SURCHARGE_DEFAULTS})
+		doc.flags._ensuring_native_charge_type = True
+		doc.insert(ignore_permissions=True)
+		names["Late Payment Surcharge"] = doc.name
+
 	return names
 
 

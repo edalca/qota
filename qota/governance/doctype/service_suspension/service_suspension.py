@@ -62,7 +62,7 @@ class ServiceSuspension(Document):
 			return
 
 		if self.suspension_type == "Arrears":
-			from qota.billing.doctype.debt_refinancing.debt_refinancing import get_contract_balance
+			from qota.collections.doctype.debt_refinancing.debt_refinancing import get_contract_balance
 
 			outstanding = get_contract_balance(self.service_contract)
 			self.remarks = (

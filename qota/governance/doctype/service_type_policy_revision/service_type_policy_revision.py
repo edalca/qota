@@ -32,6 +32,11 @@ _IMMUTABLE_CORE_FIELDS = (
 	"grace_period_days",
 	"min_suspension_notice_days",
 	*WEEKDAY_POLICY_FIELDS,
+	"enable_late_payment_charges",
+	"late_payment_grace_days",
+	"late_payment_max_days",
+	"late_payment_calculation_method",
+	"late_payment_charge_type",
 	"supersedes_revision",
 	"recorded_by",
 	"recorded_at",
@@ -123,9 +128,15 @@ class ServiceTypePolicyRevision(Document):
 				"min_overdue_refinancing_count",
 				"grace_period_days",
 				"min_suspension_notice_days",
+				"enable_late_payment_charges",
+				"late_payment_grace_days",
+				"late_payment_max_days",
 			):
 				prev_val = cint(prev_val)
 				curr_val = cint(curr_val)
+			elif field in ("late_payment_calculation_method", "late_payment_charge_type"):
+				prev_val = prev_val or ""
+				curr_val = curr_val or ""
 			elif field in ("min_overdue_monthly_amount", "min_overdue_refinancing_amount"):
 				prev_val = float(prev_val or 0)
 				curr_val = float(curr_val or 0)

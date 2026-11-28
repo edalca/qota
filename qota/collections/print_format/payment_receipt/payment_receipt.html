@@ -1,0 +1,184 @@
+<style>
+* { -webkit-print-color-adjust: exact !important; color-adjust: exact !important; print-color-adjust: exact !important; }
+</style>
+{% set settings = frappe.get_doc("Billing Settings") %}
+{% set company = settings.company_name or _("WATER BOARD") %}
+{% set water_label = settings.water_service_label or _("Water Service") %}
+{% set premises = frappe.get_doc("Premises", doc.premises) if doc.premises else None %}
+{% set subscriber_doc = frappe.get_doc("Subscriber", doc.subscriber) if doc.subscriber else None %}
+
+<div style="font-family: 'Segoe UI', Arial, sans-serif; color: #2d3436; max-width: 680px; margin: 0 auto; padding: 10px;">
+
+    {# HEADER #}
+    <div style="text-align: center; border-bottom: 3px solid #00b894; padding-bottom: 14px; margin-bottom: 20px;">
+        <div style="font-size: 20px; font-weight: 800; letter-spacing: 0.5px; text-transform: uppercase;">
+            {{ company | e }}
+        </div>
+        <div style="font-size: 11px; color: #636e72; text-transform: uppercase; margin-top: 3px;">
+            {{ water_label | e }}
+        </div>
+        <div style="margin-top: 12px; display: inline-block; background: #00b894; border-radius: 4px; padding: 6px 22px;">
+            <span style="font-size: 15px; font-weight: 700; color: #ffffff; text-transform: uppercase; letter-spacing: 1px;">
+                {{ _("PAYMENT RECEIPT") | e }}
+            </span>
+        </div>
+        <div style="margin-top: 8px; font-size: 11px; color: #636e72;">
+            {{ _("Ref") | e }}: <strong>{{ doc.name | e }}</strong>
+            &nbsp;&nbsp;|&nbsp;&nbsp;
+            {{ _("Date") | e }}: <strong>{{ frappe.utils.format_date(doc.payment_date, "dd/MM/yyyy") if doc.payment_date else "—" }}</strong>
+        </div>
+    </div>
+
+    {# SUBSCRIBER & PAYMENT INFO #}
+    <table style="width: 100%; border-collapse: collapse; margin-bottom: 18px; font-size: 12px;">
+        <tr>
+            <td style="width: 30%; background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Subscriber") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 600; font-size: 14px;" colspan="3">{{ (doc.full_name or doc.subscriber or "—") | e }}</td>
+        </tr>
+        <tr>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Contract") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (doc.service_contract or "—") | e }}</td>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Mode of Payment") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (_(doc.mode_of_payment) if doc.mode_of_payment else "—") | e }}</td>
+        </tr>
+        {% if subscriber_doc and subscriber_doc.id_number %}
+        <tr>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ (_(subscriber_doc.id_type) if subscriber_doc.id_type else _("ID")) | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">{{ subscriber_doc.id_number | e }}</td>
+        </tr>
+        {% endif %}
+        {% if premises %}
+        <tr>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Sector") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (premises.sector or "—") | e }}</td>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Block") | e }} / {{ _("House No.") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">
+                {{ _("Block") | e }} <strong>{{ (premises.block or "—") | e }}</strong> &nbsp; {{ _("House") | e }} <strong>{{ (premises.house_number or "—") | e }}</strong>
+            </td>
+        </tr>
+        {% endif %}
+        {% if doc.reference_no %}
+        <tr>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Reference No.") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">{{ doc.reference_no | e }}</td>
+        </tr>
+        {% endif %}
+    </table>
+
+    {# PAYMENT ITEMS TABLE #}
+    {% if doc.payment_items or doc.advance_estimated_periods %}
+    <table style="width: 100%; border-collapse: collapse; margin-bottom: 18px; font-size: 12px;">
+        <thead>
+            <tr>
+                <td style="padding: 7px 10px; text-align: left; font-size: 10px; font-weight: 700; text-transform: uppercase; background: #f5f6fa !important; color: #2d3436 !important; border: 1px solid #dfe6e9; width: 30%;">{{ _("Payment Concept") | e }}</td>
+                <td style="padding: 7px 10px; text-align: left; font-size: 10px; font-weight: 700; text-transform: uppercase; background: #f5f6fa !important; color: #2d3436 !important; border: 1px solid #dfe6e9; width: 30%;">{{ _("Description") | e }}</td>
+                <td style="padding: 7px 10px; text-align: center; font-size: 10px; font-weight: 700; text-transform: uppercase; background: #f5f6fa !important; color: #2d3436 !important; border: 1px solid #dfe6e9; width: 20%;">{{ _("Period") | e }}</td>
+                <td style="padding: 7px 10px; text-align: right; font-size: 10px; font-weight: 700; text-transform: uppercase; background: #f5f6fa !important; color: #2d3436 !important; border: 1px solid #dfe6e9; width: 20%;">{{ _("Amount") | e }}</td>
+            </tr>
+        </thead>
+        <tbody>
+            {% for item in doc.payment_items %}
+            <tr>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; font-weight: 600; background: {{ '#f9fffe' if loop.index is odd else '#ffffff' }};">{{ _(item.payment_concept) | e }}</td>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; color: #636e72; background: {{ '#f9fffe' if loop.index is odd else '#ffffff' }};">{{ (item.description or "—") | e }}</td>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; text-align: center; background: {{ '#f9fffe' if loop.index is odd else '#ffffff' }};">{{ (item.billing_period or "—") | e }}</td>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; text-align: right; font-weight: 600; background: {{ '#f9fffe' if loop.index is odd else '#ffffff' }};">{{ frappe.utils.fmt_money(item.amount) | e }}</td>
+            </tr>
+            {% endfor %}
+            {% for period in doc.advance_estimated_periods %}
+            <tr>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9;">{{ _("Monthly Advance") | e }}</td>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9;">{{ _("Estimated Future Periods") | e }}</td>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; text-align: center;">{{ period.period | e }}</td>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; text-align: right;">{{ frappe.utils.fmt_money(period.estimated_amount) | e if period.estimated_amount else "—" }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+
+    {# TOTALS #}
+    <table style="width: 100%; border-collapse: collapse; margin-bottom: 18px; font-size: 12px;">
+        {% if doc.refinancing_operation_type and doc.refinancing_operation_type != "None" %}
+        <tr>
+            <td style="width: 70%; padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; color: #636e72;">{{ _(doc.refinancing_operation_type) | e }} ({{ (doc.debt_refinancing or "") | e }})</td>
+            <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.refinancing_operation_amount) | e }}</td>
+        </tr>
+        {% endif %}
+        {% if doc.projected_late_surcharges_total and doc.projected_late_surcharges_total > 0 %}
+        <tr>
+            <td style="width: 70%; padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; color: #636e72;">{{ _("Late Payment Surcharges") | e }}</td>
+            <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.projected_late_surcharges_total) | e }}</td>
+        </tr>
+        {% endif %}
+        {% if doc.advance_applied_total and doc.advance_applied_total > 0 %}
+        <tr>
+            <td style="width: 70%; padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; color: #636e72;">{{ _("Advance Applied") | e }}</td>
+            <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.advance_applied_total) | e }}</td>
+        </tr>
+        {% endif %}
+        {% if doc.advance_deposit_amount and doc.advance_deposit_amount > 0 %}
+        <tr>
+            <td style="width: 70%; padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; color: #636e72;">{{ _("New Advance Deposit") | e }}</td>
+            <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.advance_deposit_amount) | e }}</td>
+        </tr>
+        {% endif %}
+        {% if doc.surplus_retained_amount and doc.surplus_retained_amount > 0 %}
+        <tr>
+            <td style="width: 70%; padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; color: #636e72;">{{ _("Surplus Retained as Advance") | e }}</td>
+            <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.surplus_retained_amount) | e }}</td>
+        </tr>
+        {% endif %}
+        {% if doc.docstatus and doc.change_returned_amount > 0 %}
+        <tr>
+            <td style="width: 70%; padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; color: #636e72;">{{ _("Amount Received") | e }}</td>
+            <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.cash_received_amount) | e }}</td>
+        </tr>
+        <tr>
+            <td style="width: 70%; padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; color: #636e72;">{{ _("Change Returned") | e }}</td>
+            <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.change_returned_amount) | e }}</td>
+        </tr>
+        {% endif %}
+        {% if doc.advance_applied_total or doc.surplus_retained_amount %}
+        <tr>
+            <td style="width: 70%; padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; color: #636e72;">{{ (_("Net Amount Received") if doc.docstatus else _("Amount Due")) | e }}</td>
+            <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.net_cash_retained) | e }}</td>
+        </tr>
+        {% endif %}
+        <tr>
+            <td style="width: 70%; padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; color: #636e72;">{{ _("Remaining Debt") | e }}</td>
+            <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.total_pending) | e }}</td>
+        </tr>
+        <tr>
+            <td style="padding: 8px 10px; font-weight: 700; text-transform: uppercase; font-size: 13px; background-color: #00b894; color: #ffffff;">{{ _("TOTAL PAID") | e }}</td>
+            <td style="padding: 8px 10px; text-align: right; font-weight: 800; font-size: 16px; background-color: #00b894; color: #ffffff;">{{ frappe.utils.fmt_money(doc.total_to_pay) | e }}</td>
+        </tr>
+    </table>
+
+    {# REMARKS #}
+    {% if doc.remarks %}
+    <div style="border-left: 4px solid #00b894; border-radius: 0 4px 4px 0; padding: 10px 14px; margin-bottom: 18px; background: #f0fdf9; font-size: 11px;">
+        <div style="font-size: 10px; font-weight: 700; text-transform: uppercase; color: #636e72; margin-bottom: 4px;">{{ _("Remarks") | e }}</div>
+        <div>{{ doc.remarks | e }}</div>
+    </div>
+    {% endif %}
+
+    {# SIGNATURE #}
+    <div style="margin-top: 60px; text-align: center; font-size: 11px;">
+        <div style="display: inline-block; width: 200px;">
+            <div style="border-top: 1.5px solid #2d3436; padding-top: 8px;">
+                <div style="font-weight: 700;">{{ _("Received By") | e }}</div>
+                <div style="color: #636e72;">{{ (doc.owner or "") | e }}</div>
+            </div>
+        </div>
+    </div>
+
+    {# FOOTER #}
+    <div style="margin-top: 30px; text-align: center; font-size: 9px; color: #b2bec3; border-top: 1px dashed #dfe6e9; padding-top: 10px;">
+        {% if settings.bill_footer_message %}
+            <div style="margin-bottom: 5px;">{{ settings.bill_footer_message | e }}</div>
+        {% endif %}
+        {{ _("Document generated by Qota System on") | e }} {{ frappe.utils.format_datetime(frappe.utils.now_datetime(), "dd/MM/yyyy HH:mm") | e }}
+    </div>
+
+</div>

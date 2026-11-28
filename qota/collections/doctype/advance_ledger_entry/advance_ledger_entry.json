@@ -1,0 +1,456 @@
+{
+ "actions": [],
+ "allow_import": 0,
+ "autoname": "ALE-.YY.-.######",
+ "creation": "2026-11-26 22:30:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "general_sb",
+  "service_contract",
+  "subscriber",
+  "entry_kind",
+  "movement_type",
+  "column_break_general",
+  "posting_datetime",
+  "posting_date",
+  "period",
+  "is_reversed",
+  "amounts_sb",
+  "amount",
+  "remaining_amount",
+  "column_break_amounts",
+  "pool_balance_after",
+  "authorization_sb",
+  "authorized_destination",
+  "eligible_concepts_summary",
+  "eligible_concepts_json",
+  "column_break_auth",
+  "estimated_periods_summary",
+  "traceability_sb",
+  "source_credit_entry",
+  "origin_payment_receipt",
+  "debt_ledger_entry",
+  "column_break_trace",
+  "counterparty_contract",
+  "reference_doctype",
+  "reference_name",
+  "audit_sb",
+  "actor_user",
+  "reason"
+ ],
+ "fields": [
+  {
+   "fieldname": "general_sb",
+   "fieldtype": "Section Break",
+   "label": "General Information"
+  },
+  {
+   "fieldname": "service_contract",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Service Contract",
+   "options": "Service Contract",
+   "read_only": 1,
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fetch_from": "service_contract.subscriber",
+   "fieldname": "subscriber",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Subscriber",
+   "options": "Subscriber",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "entry_kind",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Entry Kind",
+   "options": "Credit\nDebit",
+   "read_only": 1,
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "movement_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Movement Type",
+   "options": "Receipt Deposit\nSurplus Retained\nReceipt Overpayment Adjustment\nAutomatic Application\nManual Application\nTransfer Out\nTransfer In\nRefund\nRenunciation\nReversal",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_general",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "posting_datetime",
+   "fieldtype": "Datetime",
+   "in_list_view": 1,
+   "label": "Posting Datetime",
+   "read_only": 1,
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "posting_date",
+   "fieldtype": "Date",
+   "in_standard_filter": 1,
+   "label": "Posting Date",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "period",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Period",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "is_reversed",
+   "fieldtype": "Check",
+   "in_standard_filter": 1,
+   "label": "Is Reversed",
+   "read_only": 1
+  },
+  {
+   "fieldname": "amounts_sb",
+   "fieldtype": "Section Break",
+   "label": "Balances"
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Amount",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "remaining_amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Remaining Amount",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_amounts",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "fieldname": "pool_balance_after",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Pool Balance After",
+   "read_only": 1
+  },
+  {
+   "fieldname": "authorization_sb",
+   "fieldtype": "Section Break",
+   "label": "Authorized Destination"
+  },
+  {
+   "default": "Monthly Fee Only",
+   "fieldname": "authorized_destination",
+   "fieldtype": "Select",
+   "label": "Authorized Destination",
+   "options": "Monthly Fee Only\nSelected Concepts\nAny Authorized Concept",
+   "read_only": 1
+  },
+  {
+   "fieldname": "eligible_concepts_summary",
+   "fieldtype": "Data",
+   "label": "Eligible Concepts",
+   "read_only": 1
+  },
+  {
+   "fieldname": "eligible_concepts_json",
+   "fieldtype": "Small Text",
+   "hidden": 1,
+   "label": "Eligible Concepts JSON",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_auth",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "Informational estimated future periods (MM-YYYY). Never freezes tariffs or reserves invoices.",
+   "fieldname": "estimated_periods_summary",
+   "fieldtype": "Data",
+   "label": "Estimated Future Periods",
+   "read_only": 1
+  },
+  {
+   "fieldname": "traceability_sb",
+   "fieldtype": "Section Break",
+   "label": "Traceability"
+  },
+  {
+   "fieldname": "source_credit_entry",
+   "fieldtype": "Link",
+   "label": "Source Credit Entry",
+   "options": "Advance Ledger Entry",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "origin_payment_receipt",
+   "fieldtype": "Link",
+   "label": "Origin Payment Receipt",
+   "options": "Payment Receipt",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "debt_ledger_entry",
+   "fieldtype": "Link",
+   "label": "Debt Ledger Entry",
+   "options": "Debt Ledger Entry",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "column_break_trace",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "counterparty_contract",
+   "fieldtype": "Link",
+   "label": "Counterparty Contract",
+   "options": "Service Contract",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "reference_doctype",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Reference Doctype",
+   "options": "DocType",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "reference_name",
+   "fieldtype": "Dynamic Link",
+   "label": "Reference Name",
+   "options": "reference_doctype",
+   "read_only": 1,
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "audit_sb",
+   "fieldtype": "Section Break",
+   "label": "Audit"
+  },
+  {
+   "fieldname": "actor_user",
+   "fieldtype": "Link",
+   "label": "Actor User",
+   "options": "User",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "reason",
+   "fieldtype": "Small Text",
+   "label": "Reason",
+   "read_only": 1
+  }
+ ],
+ "grid_page_length": 50,
+ "in_create": 1,
+ "index_web_pages_for_search": 1,
+ "links": [],
+ "modified": "2026-11-27 11:14:10.441107",
+ "modified_by": "Administrator",
+ "module": "Collections",
+ "name": "Advance Ledger Entry",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Auditor",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Qota Business Reader",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  }
+ ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "posting_datetime",
+ "sort_order": "DESC",
+ "states": [
+  {
+   "color": "Green",
+   "title": "Credit"
+  },
+  {
+   "color": "Blue",
+   "title": "Debit"
+  }
+ ],
+ "track_changes": 1
+}

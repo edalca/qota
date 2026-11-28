@@ -16,6 +16,7 @@
   "effective_from",
   "effective_to",
   "pricing_sb",
+  "calculation_mode",
   "amount",
   "column_break_pricing",
   "status",
@@ -105,6 +106,16 @@
    "label": "Amount & Status"
   },
   {
+   "default": "Fixed Amount",
+   "fieldname": "calculation_mode",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Calculation Mode",
+   "options": "Fixed Amount\nDaily Fixed Amount\nDaily Percentage",
+   "reqd": 1
+  },
+  {
    "fieldname": "amount",
    "fieldtype": "Currency",
    "in_list_view": 1,
@@ -151,7 +162,7 @@
  "index_web_pages_for_search": 1,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-11-25 22:00:00",
+ "modified": "2026-11-26 22:55:00.000000",
  "modified_by": "Administrator",
  "module": "Billing",
  "name": "Service Charge Rate",

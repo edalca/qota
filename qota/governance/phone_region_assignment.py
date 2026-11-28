@@ -11,7 +11,13 @@ from frappe import _
 from qota.phones import PhoneError, stored_phone, validate_region
 
 SETTINGS = "Institutional Settings"
-NOTICE = "Assigning a region does not prove ownership, actual location or activity of a telephone line. Original telephone values, including invalid numbers, will be preserved."
+
+
+def N_(message):
+	return message
+
+
+NOTICE = N_("Assigning a region does not prove ownership, actual location or activity of a telephone line. Original telephone values, including invalid numbers, will be preserved.")
 
 
 def _authorize():

@@ -80,7 +80,7 @@ class ServiceCategory(Document):
 		elif not cint(st.is_active):
 			frappe.throw(_("Service Type '{0}' must be active to create a category.").format(self.service_type))
 
-		# Transitional mirror until P03A reads Service Type Policy Revision directly.
+		# Keep the legacy mirror aligned with the current Service Type policy.
 		self.allow_discounts = cint(get_effective_policy_revision(self.service_type, today())["allow_discounts"])
 
 	def on_trash(self):

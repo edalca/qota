@@ -23,6 +23,19 @@
   "waived_amount",
   "adjustment_credit_amount",
   "outstanding_amount",
+  "refinancing_metadata_sb",
+  "scheduled_date",
+  "scheduled_period",
+  "refinancing_installment_id",
+  "column_break_ref_meta",
+  "installment_number",
+  "principal_component",
+  "interest_component",
+  "reservation_sb",
+  "is_reserved",
+  "reserved_by_refinancing",
+  "column_break_reservation",
+  "reserved_until",
   "reference_sb",
   "reference_doctype",
   "column_break_14",
@@ -45,7 +58,8 @@
    "label": "Service Contract",
    "options": "Service Contract",
    "read_only": 1,
-   "reqd": 1
+   "reqd": 1,
+   "search_index": 1
   },
   {
    "fieldname": "entry_type",
@@ -53,7 +67,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Entry Type",
-   "options": "Monthly Fee\nConnection Fee\nLate Fee\nReconnection Fee\nOther Fee\nService Fine\nSurcharge\nRefinancing Down Payment\nRefinancing Installment\nPayment Difference\nRegularization Adjustment",
+   "options": "Monthly Fee\nConnection Fee\nLate Fee\nReconnection Fee\nOther Fee\nService Fine\nSurcharge\nRefinancing Down Payment\nRefinancing Installment\nRefinancing Capital Payment\nRefinancing Early Settlement\nPayment Difference\nRegularization Adjustment",
    "read_only": 1,
    "reqd": 1
   },
@@ -133,6 +147,89 @@
    "read_only": 1
   },
   {
+   "collapsible": 1,
+   "depends_on": "eval:['Refinancing Installment','Refinancing Capital Payment','Refinancing Early Settlement'].includes(doc.entry_type)",
+   "fieldname": "refinancing_metadata_sb",
+   "fieldtype": "Section Break",
+   "label": "Refinancing Installment Details"
+  },
+  {
+   "fieldname": "scheduled_date",
+   "fieldtype": "Date",
+   "label": "Scheduled Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "scheduled_period",
+   "fieldtype": "Data",
+   "label": "Scheduled Period",
+   "read_only": 1
+  },
+  {
+   "fieldname": "refinancing_installment_id",
+   "fieldtype": "Data",
+   "label": "Refinancing Installment ID",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "column_break_ref_meta",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "installment_number",
+   "fieldtype": "Int",
+   "label": "Installment Number",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "principal_component",
+   "fieldtype": "Currency",
+   "label": "Principal Component",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "interest_component",
+   "fieldtype": "Currency",
+   "label": "Interest Component",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.is_reserved",
+   "fieldname": "reservation_sb",
+   "fieldtype": "Section Break",
+   "label": "Refinancing Reservation"
+  },
+  {
+   "default": "0",
+   "fieldname": "is_reserved",
+   "fieldtype": "Check",
+   "in_standard_filter": 1,
+   "label": "Reserved for Refinancing",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "reserved_by_refinancing",
+   "fieldtype": "Link",
+   "label": "Reserved By Refinancing",
+   "options": "Debt Refinancing",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "column_break_reservation",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "reserved_until",
+   "fieldtype": "Datetime",
+   "label": "Reserved Until",
+   "read_only": 1
+  },
+  {
    "fieldname": "reference_sb",
    "fieldtype": "Section Break",
    "label": "Source"
@@ -189,7 +286,7 @@
    "fieldname": "billing_period",
    "fieldtype": "Data",
    "in_list_view": 1,
-   "label": "Billing Period",
+   "label": "Period",
    "read_only": 1
   },
   {
@@ -205,7 +302,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-25 02:10:00",
+ "modified": "2026-11-26 22:40:00.000000",
  "modified_by": "Administrator",
  "module": "Collections",
  "name": "Debt Ledger Entry",
@@ -213,68 +310,158 @@
  "owner": "Administrator",
  "permissions": [
   {
+   "create": 0,
+   "delete": 0,
    "email": 1,
    "export": 1,
    "print": 1,
    "read": 1,
    "report": 1,
-   "role": "System Manager"
+   "role": "System Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
   },
   {
+   "create": 0,
+   "delete": 0,
    "email": 1,
    "export": 1,
    "print": 1,
    "read": 1,
    "report": 1,
-   "role": "Collections Manager"
+   "role": "Collections Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
   },
   {
-   "email": 1,
+   "create": 0,
+   "delete": 0,
+   "email": 0,
    "export": 1,
    "print": 1,
    "read": 1,
    "report": 1,
-   "role": "Collections User"
+   "role": "Collections User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
   },
   {
-   "email": 1,
+   "create": 0,
+   "delete": 0,
+   "email": 0,
    "export": 1,
    "print": 1,
    "read": 1,
    "report": 1,
-   "role": "Billing Manager"
+   "role": "Billing Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
   },
   {
-   "email": 1,
+   "create": 0,
+   "delete": 0,
+   "email": 0,
    "export": 1,
    "print": 1,
    "read": 1,
    "report": 1,
-   "role": "Billing User"
+   "role": "Billing User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
   },
   {
-   "email": 1,
+   "create": 0,
+   "delete": 0,
+   "email": 0,
    "export": 1,
    "print": 1,
    "read": 1,
    "report": 1,
-   "role": "Governance Manager"
+   "role": "Governance Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
   },
   {
-   "email": 1,
+   "create": 0,
+   "delete": 0,
+   "email": 0,
    "export": 1,
    "print": 1,
    "read": 1,
    "report": 1,
-   "role": "Governance User"
+   "role": "Governance User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
   },
   {
-   "email": 1,
+   "create": 0,
+   "delete": 0,
+   "email": 0,
    "export": 1,
    "print": 1,
    "read": 1,
    "report": 1,
-   "role": "Auditor"
+   "role": "Treasury Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Auditor",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Qota Business Reader",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
   }
  ],
  "row_format": "Dynamic",

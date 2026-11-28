@@ -27,6 +27,17 @@
   "is_amount_modified",
   "amount_modified_by",
   "modification_reason",
+  "automatic_surcharge_sb",
+  "is_automatic_late_surcharge",
+  "source_monthly_bill",
+  "source_dle",
+  "billed_from_day",
+  "billed_to_day",
+  "surcharge_days",
+  "column_break_auto_surcharge",
+  "trigger_doctype",
+  "trigger_name",
+  "calculation_breakdown_json",
   "details_sb",
   "description",
   "amended_from"
@@ -189,6 +200,77 @@
    "mandatory_depends_on": "eval:doc.is_amount_modified==1"
   },
   {
+   "collapsible": 1,
+   "depends_on": "eval:doc.is_automatic_late_surcharge==1",
+   "fieldname": "automatic_surcharge_sb",
+   "fieldtype": "Section Break",
+   "label": "Automatic Late Payment Traceability"
+  },
+  {
+   "default": "0",
+   "fieldname": "is_automatic_late_surcharge",
+   "fieldtype": "Check",
+   "in_standard_filter": 1,
+   "label": "Is Automatic Late Surcharge",
+   "read_only": 1
+  },
+  {
+   "fieldname": "source_monthly_bill",
+   "fieldtype": "Link",
+   "label": "Source Monthly Bill",
+   "options": "Monthly Bill",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "source_dle",
+   "fieldtype": "Link",
+   "label": "Source Debt Ledger Entry",
+   "options": "Debt Ledger Entry",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "billed_from_day",
+   "fieldtype": "Int",
+   "label": "Billed From Day",
+   "read_only": 1
+  },
+  {
+   "fieldname": "billed_to_day",
+   "fieldtype": "Int",
+   "label": "Billed To Day",
+   "read_only": 1
+  },
+  {
+   "fieldname": "surcharge_days",
+   "fieldtype": "Int",
+   "label": "Surcharge Days",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_auto_surcharge",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "trigger_doctype",
+   "fieldtype": "Data",
+   "label": "Trigger Doctype",
+   "read_only": 1
+  },
+  {
+   "fieldname": "trigger_name",
+   "fieldtype": "Data",
+   "label": "Trigger Name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "calculation_breakdown_json",
+   "fieldtype": "Long Text",
+   "label": "Calculation Breakdown JSON",
+   "read_only": 1
+  },
+  {
    "fieldname": "details_sb",
    "fieldtype": "Section Break",
    "label": "Notes"
@@ -214,7 +296,7 @@
  "index_web_pages_for_search": 1,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-11-25 22:00:00",
+ "modified": "2026-11-26 22:55:00.000000",
  "modified_by": "Administrator",
  "module": "Billing",
  "name": "Service Charge",

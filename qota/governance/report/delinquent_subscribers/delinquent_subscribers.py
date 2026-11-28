@@ -1,13 +1,19 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
-import frappe
+"""Delinquent Subscribers report differentiating economic debt, reserved debt, and suspension-eligible debt."""
+
+from __future__ import annotations
+
 from decimal import Decimal
 
+import frappe
 from frappe import _
 from frappe.utils import add_days, cint, flt, getdate, today
 
-from qota.governance.contract_closure import get_currency_quantum, to_decimal
+from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import has_live_reservation
+from qota.common.dates import local_now
+from qota.common.money import get_currency_quantum, to_decimal
 from qota.governance.doctype.service_status_cycle.service_status_cycle import (
 	IndeterminateServiceAttribution,
 	SUBMITTED_OPEN_CYCLE_STATUSES,
@@ -29,25 +35,25 @@ def get_columns():
 			"fieldname": "contract",
 			"fieldtype": "Link",
 			"options": "Service Contract",
-			"width": 130,
+			"width": 125,
 		},
 		{
 			"label": _("Subscriber Name"),
 			"fieldname": "subscriber_name",
 			"fieldtype": "Data",
-			"width": 200,
+			"width": 190,
 		},
 		{
 			"label": _("Block"),
 			"fieldname": "block",
 			"fieldtype": "Int",
-			"width": 90,
+			"width": 80,
 		},
 		{
 			"label": _("House No."),
 			"fieldname": "house_number",
 			"fieldtype": "Int",
-			"width": 90,
+			"width": 85,
 		},
 		{
 			"label": _("Contract Status"),
@@ -68,10 +74,22 @@ def get_columns():
 			"width": 120,
 		},
 		{
-			"label": _("Total Outstanding"),
+			"label": _("Economic Debt"),
+			"fieldname": "economic_debt",
+			"fieldtype": "Currency",
+			"width": 135,
+		},
+		{
+			"label": _("Reserved Debt"),
+			"fieldname": "reserved_debt",
+			"fieldtype": "Currency",
+			"width": 125,
+		},
+		{
+			"label": _("Suspension-Eligible Debt"),
 			"fieldname": "total_outstanding",
 			"fieldtype": "Currency",
-			"width": 140,
+			"width": 150,
 		},
 		{
 			"label": _("Advance Balance"),
@@ -80,22 +98,16 @@ def get_columns():
 			"width": 130,
 		},
 		{
-			"label": _("Projected Outstanding After Advances"),
-			"fieldname": "net_outstanding",
-			"fieldtype": "Currency",
-			"width": 130,
-		},
-		{
 			"label": _("Oldest Unpaid Period"),
 			"fieldname": "oldest_period",
 			"fieldtype": "Data",
-			"width": 140,
+			"width": 130,
 		},
 		{
 			"label": _("Suspension"),
 			"fieldname": "suspension_status",
 			"fieldtype": "Data",
-			"width": 150,
+			"width": 145,
 		},
 	]
 
@@ -110,21 +122,35 @@ def _to_int(value):
 def get_data(filters):
 	filters = filters or {}
 	as_of = getdate(today())
+	now = local_now()
 	quantum, _prec = get_currency_quantum()
+	zero = Decimal("0").quantize(quantum)
+
 
 	contract_status_filter = filters.get("contract_status")
 	min_periods = cint(filters.get("min_periods") or 0)
 	premises_filter = filters.get("premises")
 
-	entries = frappe.get_all(
+	all_open_entries = frappe.get_all(
 		"Debt Ledger Entry",
 		filters={
-			"entry_type": ["in", ["Monthly Fee", "Refinancing Installment"]],
 			"outstanding_amount": [">", 0],
 			"docstatus": ["!=", 2],
 		},
-		fields=["name", "service_contract", "entry_type", "outstanding_amount", "due_date", "billing_period"],
+		fields=[
+			"name",
+			"service_contract",
+			"entry_type",
+			"outstanding_amount",
+			"due_date",
+			"billing_period",
+			"is_reserved",
+			"reserved_until",
+		],
 	)
+	entries = [
+		e for e in all_open_entries if e.entry_type in ("Monthly Fee", "Refinancing Installment")
+	]
 	if not entries:
 		return []
 
@@ -156,9 +182,8 @@ def get_data(filters):
 		):
 			premises_map[p.name] = p
 
-	advance_map = _get_advance_balance_map(active_contract_names)
+	advance_totals = _get_total_advance_balance_map(active_contract_names, quantum)
 
-	# Active Contract Services per contract (migrated/P02+ sites) vs empty (legacy pre-migration site)
 	cs_rows = frappe.get_all(
 		"Contract Service",
 		filters={"service_contract": ["in", active_contract_names]},
@@ -192,37 +217,54 @@ def get_data(filters):
 	):
 		cycle_status_map.setdefault(s.service_contract, _(s.status))
 
-	# Fallback global settings only for unmigrated contracts with 0 Contract Service records
 	settings = frappe.get_single("Billing Settings")
 	legacy_threshold = int(settings.suspension_months_limit or 1)
 	legacy_min_debt = flt(settings.min_debt_for_suspension or 0)
 	legacy_grace = int(settings.grace_period or 0)
 
 	entries_by_contract: dict[str, list[dict]] = {}
-	for e in entries:
-		if e.service_contract in contract_map:
+	economic_by_contract: dict[str, Decimal] = {}
+	reserved_by_contract: dict[str, Decimal] = {}
+	for e in all_open_entries:
+		if e.service_contract not in contract_map:
+			continue
+		amt = to_decimal(e.outstanding_amount, quantum)
+		economic_by_contract[e.service_contract] = (
+			economic_by_contract.get(e.service_contract, zero) + amt
+		).quantize(quantum)
+		e.is_reserved = has_live_reservation(e, now)
+		if e.is_reserved:
+			reserved_by_contract[e.service_contract] = (
+				reserved_by_contract.get(e.service_contract, zero) + amt
+			).quantize(quantum)
+		if e.entry_type in ("Monthly Fee", "Refinancing Installment"):
 			entries_by_contract.setdefault(e.service_contract, []).append(e)
 
 	rows = []
 	for cid, contract in contract_map.items():
 		p = premises_map.get(contract.premises, frappe._dict())
-		period_advances = advance_map.get(cid, {})
+		avail_adv = advance_totals.get(cid, zero)
+		econ_debt = economic_by_contract.get(cid, zero)
+		res_debt = reserved_by_contract.get(cid, zero)
 		c_services = cs_by_contract.get(cid, [])
 
 		if c_services:
 			row = _evaluate_migrated_contract_delinquency(
-				contract, p, c_services, entries_by_contract.get(cid, []), period_advances, as_of, quantum
+				contract, p, c_services, entries_by_contract.get(cid, []), econ_debt, res_debt, avail_adv, as_of, quantum
 			)
 		else:
 			row = _evaluate_legacy_contract_delinquency(
 				contract,
 				p,
 				entries_by_contract.get(cid, []),
-				period_advances,
+				econ_debt,
+				res_debt,
+				avail_adv,
 				as_of,
 				legacy_grace,
 				min_periods or legacy_threshold,
 				legacy_min_debt,
+				quantum,
 			)
 
 		if not row:
@@ -236,7 +278,10 @@ def get_data(filters):
 	return rows
 
 
-def _evaluate_migrated_contract_delinquency(contract, premises, services, entries, period_advances, as_of, quantum):
+def _evaluate_migrated_contract_delinquency(
+	contract, premises, services, entries, econ_debt, res_debt, avail_adv, as_of, quantum
+):
+	zero = Decimal("0").quantize(quantum)
 	captured_names = set()
 	max_monthly_cnt = 0
 	max_ref_cnt = 0
@@ -262,9 +307,9 @@ def _evaluate_migrated_contract_delinquency(contract, premises, services, entrie
 	if not captured_names:
 		return None
 
-	entries = [e for e in entries if e.name in captured_names]
-	monthly_entries = [e for e in entries if e.entry_type == "Monthly Fee" and e.due_date]
-	total_out, net_out = _outstanding_projection(entries, period_advances, quantum)
+	eligible_entries = [e for e in entries if e.name in captured_names and not cint(e.is_reserved)]
+	monthly_entries = [e for e in eligible_entries if e.entry_type == "Monthly Fee" and e.due_date]
+	eligible_total = sum((to_decimal(e.outstanding_amount, quantum) for e in eligible_entries), zero).quantize(quantum)
 	oldest = ""
 	if monthly_entries:
 		oldest_entry = min(monthly_entries, key=lambda e: (getdate(e.due_date), e.billing_period or ""))
@@ -278,23 +323,30 @@ def _evaluate_migrated_contract_delinquency(contract, premises, services, entrie
 		"contract_status": contract.status,
 		"overdue_periods": max_monthly_cnt,
 		"overdue_refinancing": max_ref_cnt,
-		"total_outstanding": total_out,
-		"advance_balance": sum(period_advances.values()),
-		"net_outstanding": net_out,
+		"economic_debt": float(econ_debt),
+		"reserved_debt": float(res_debt),
+		"total_outstanding": float(eligible_total),
+		"advance_balance": float(avail_adv),
 		"oldest_period": oldest,
 	}
 
 
 def _evaluate_legacy_contract_delinquency(
-	contract, premises, entries, period_advances, as_of, grace_days, min_periods, min_debt
+	contract, premises, entries, econ_debt, res_debt, avail_adv, as_of, grace_days, min_periods, min_debt, quantum
 ):
-	quantum, _precision = get_currency_quantum()
-	overdue = sorted(
-		(e for e in entries if e.entry_type == "Monthly Fee" and _is_past_due(e.due_date, as_of, grace_days)),
+	zero = Decimal("0").quantize(quantum)
+	overdue_unreserved = sorted(
+		(
+			e
+			for e in entries
+			if e.entry_type == "Monthly Fee"
+			and not cint(e.is_reserved)
+			and _is_past_due(e.due_date, as_of, grace_days)
+		),
 		key=lambda e: (e.due_date, e.name),
 	)
-	total_out, net_out = _outstanding_projection(overdue, period_advances, quantum)
-	if not overdue or len(overdue) < min_periods or total_out < to_decimal(min_debt, quantum):
+	eligible_total = sum((to_decimal(e.outstanding_amount, quantum) for e in overdue_unreserved), zero).quantize(quantum)
+	if not overdue_unreserved or len(overdue_unreserved) < min_periods or eligible_total < to_decimal(min_debt, quantum):
 		return None
 	return {
 		"contract": contract.name,
@@ -302,96 +354,96 @@ def _evaluate_legacy_contract_delinquency(
 		"block": _to_int(premises.get("block")),
 		"house_number": _to_int(premises.get("house_number")),
 		"contract_status": contract.status,
-		"overdue_periods": len(overdue),
+		"overdue_periods": len(overdue_unreserved),
 		"overdue_refinancing": 0,
-		"total_outstanding": total_out,
-		"advance_balance": sum(period_advances.values()),
-		"net_outstanding": net_out,
-		"oldest_period": overdue[0].billing_period,
+		"economic_debt": float(econ_debt),
+		"reserved_debt": float(res_debt),
+		"total_outstanding": float(eligible_total),
+		"advance_balance": float(avail_adv),
+		"oldest_period": overdue_unreserved[0].billing_period,
 	}
 
 
-def _outstanding_projection(entries, period_advances, quantum):
-	total = sum((to_decimal(e.outstanding_amount, quantum) for e in entries), Decimal(0))
-	remaining = dict(period_advances)
-	projected = total
-	for entry in sorted(entries, key=lambda e: (e.due_date, e.name)):
-		if entry.entry_type == "Monthly Fee" and entry.billing_period in remaining:
-			credit = min(remaining[entry.billing_period], to_decimal(entry.outstanding_amount, quantum))
-			remaining[entry.billing_period] -= credit
-			projected -= credit
-	return total, projected
-
-
 def _is_past_due(due_date, as_of, grace_days):
-	"""A monthly fee is overdue only after its due date plus the grace period."""
 	if not due_date:
 		return False
 	return as_of > getdate(add_days(due_date, grace_days))
 
 
-def _get_advance_balance_map(contract_names):
-	"""Group unused monthly receipt balances by contract and matching billing period."""
+def _get_total_advance_balance_map(contract_names: list[str], quantum: Decimal) -> dict[str, Decimal]:
+	"""Return available contract advance balance from Advance Ledger Entry plus unmigrated receipt item balances."""
 	if not contract_names:
 		return {}
+	zero = Decimal("0").quantize(quantum)
+	totals: dict[str, Decimal] = {}
 
-	receipts = frappe.get_all(
-		"Payment Receipt",
-		filters={"service_contract": ["in", contract_names], "docstatus": 1},
-		fields=["name", "service_contract"],
+	if frappe.db.exists("DocType", "Advance Ledger Entry"):
+		ale_rows = frappe.db.sql(
+			"""
+			SELECT service_contract, COALESCE(SUM(remaining_amount), 0) AS bal
+			FROM `tabAdvance Ledger Entry`
+			WHERE service_contract IN %s
+			  AND entry_kind = 'Credit'
+			  AND remaining_amount > 0
+			GROUP BY service_contract
+			""",
+			(tuple(contract_names),),
+			as_dict=True,
+		)
+		for row in ale_rows:
+			totals[row.service_contract] = (
+				totals.get(row.service_contract, zero) + to_decimal(row.bal, quantum)
+			).quantize(quantum)
+
+	# Legacy fallback: Payment Receipt Items with balance > 0 on unmigrated contracts
+	legacy_rows = frappe.db.sql(
+		"""
+		SELECT pr.service_contract, COALESCE(SUM(pri.balance), 0) AS bal
+		FROM `tabPayment Receipt Item` pri
+		INNER JOIN `tabPayment Receipt` pr ON pr.name = pri.parent
+		WHERE pr.service_contract IN %s
+		  AND pr.docstatus = 1
+		  AND pri.balance > 0
+		GROUP BY pr.service_contract
+		""",
+		(tuple(contract_names),),
+		as_dict=True,
 	)
-	if not receipts:
-		return {}
+	for row in legacy_rows:
+		totals[row.service_contract] = (
+			totals.get(row.service_contract, zero) + to_decimal(row.bal, quantum)
+		).quantize(quantum)
 
-	receipt_map = {r.name: r.service_contract for r in receipts}
-	items = frappe.get_all(
-		"Payment Receipt Item",
-		filters={"parent": ["in", list(receipt_map)], "payment_concept": "Monthly Fee", "balance": [">", 0]},
-		fields=["parent", "billing_period", "balance"],
-	)
-
-	advance_map = {}
-	for item in items:
-		cid = receipt_map.get(item.parent)
-		if cid:
-			periods = advance_map.setdefault(cid, {})
-			periods[item.billing_period] = periods.get(item.billing_period, 0) + Decimal(str(item.balance))
-
-	return advance_map
+	return totals
 
 
 def get_report_summary(data):
 	if not data:
 		return []
 
-	total_subscribers = len(data)
-	total_outstanding = sum(r["total_outstanding"] for r in data)
-	total_net = sum(r["net_outstanding"] for r in data)
-	total_advance = sum(r["advance_balance"] for r in data)
-
 	return [
 		{
-			"value": total_subscribers,
+			"value": len(data),
 			"label": _("Delinquent Subscribers"),
 			"datatype": "Int",
 			"indicator": "Red",
 		},
 		{
-			"value": total_outstanding,
-			"label": _("Gross Outstanding"),
+			"value": sum(flt(r["economic_debt"]) for r in data),
+			"label": _("Total Economic Debt"),
 			"datatype": "Currency",
 			"indicator": "Orange",
 		},
 		{
-			"value": total_advance,
+			"value": sum(flt(r["total_outstanding"]) for r in data),
+			"label": _("Suspension-Eligible Debt"),
+			"datatype": "Currency",
+			"indicator": "Red",
+		},
+		{
+			"value": sum(flt(r["advance_balance"]) for r in data),
 			"label": _("Total Advance Balance"),
 			"datatype": "Currency",
 			"indicator": "Blue",
-		},
-		{
-			"value": total_net,
-			"label": _("Projected Outstanding After Advances"),
-			"datatype": "Currency",
-			"indicator": "Red",
 		},
 	]

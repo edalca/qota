@@ -333,7 +333,7 @@ class MonthlyBill(Document):
 		)
 
 	def prepare_audit_json(self) -> None:
-		"""Store structured itemized & DP-02 discount audit payload."""
+		"""Store itemized billing and discount audit data."""
 		audit_payload = {
 			"items": [
 				{
@@ -369,3 +369,24 @@ class MonthlyBill(Document):
 			"meter_readings_by_service": self.flags.billing_readings or {},
 		}
 		self.db_set("billing_details_json", json.dumps(audit_payload))
+
+
+def project_monthly_billing_breakdown(
+	contract_name: str,
+	billing_month: str,
+	billing_year: str,
+	start_date,
+	end_date,
+	billing_cycle: str | None = None,
+) -> dict:
+	"""Public DocType operation exposing consolidated billing projection across module boundaries."""
+	from qota.billing.utils import get_monthly_billing_breakdown
+
+	return get_monthly_billing_breakdown(
+		contract_name=contract_name,
+		billing_month=billing_month,
+		billing_year=billing_year,
+		start_date=start_date,
+		end_date=end_date,
+		billing_cycle=billing_cycle,
+	)

@@ -1,0 +1,73 @@
+{
+ "actions": [],
+ "autoname": "hash",
+ "creation": "2026-11-26 23:15:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "installment_number",
+  "scheduled_generation_date",
+  "principal_amount",
+  "non_capitalized_interest_amount",
+  "early_payable_amount"
+ ],
+ "fields": [
+  {
+   "columns": 2,
+   "fieldname": "installment_number",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Installment No.",
+   "reqd": 1
+  },
+  {
+   "columns": 2,
+   "fieldname": "scheduled_generation_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Scheduled Date",
+   "read_only": 1
+  },
+  {
+   "columns": 2,
+   "default": "0",
+   "fieldname": "principal_amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Principal",
+   "read_only": 1
+  },
+  {
+   "columns": 2,
+   "default": "0",
+   "fieldname": "non_capitalized_interest_amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Non-Capitalized Interest",
+   "read_only": 1
+  },
+  {
+   "columns": 2,
+   "default": "0",
+   "fieldname": "early_payable_amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Early Payable Amount",
+   "read_only": 1
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-11-26 23:15:00.000000",
+ "modified_by": "Administrator",
+ "module": "Collections",
+ "name": "Payment Receipt Early Installment",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

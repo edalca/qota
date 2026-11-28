@@ -1,0 +1,161 @@
+{
+ "actions": [],
+ "allow_rename": 1,
+ "autoname": "hash",
+ "creation": "2026-01-31 05:38:59.824676",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "installment_number",
+  "period_start_date",
+  "scheduled_generation_date",
+  "effective_generation_date",
+  "due_date",
+  "opening_principal",
+  "principal_amount",
+  "interest_amount",
+  "non_capitalized_interest_amount",
+  "installment_amount",
+  "amount",
+  "closing_principal",
+  "is_early_generated",
+  "status",
+  "debt_ledger_entry"
+ ],
+ "fields": [
+  {
+   "columns": 1,
+   "fieldname": "installment_number",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "No.",
+   "read_only": 1
+  },
+  {
+   "fieldname": "period_start_date",
+   "fieldtype": "Date",
+   "label": "Period Start Date",
+   "read_only": 1
+  },
+  {
+   "columns": 2,
+   "fieldname": "scheduled_generation_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Scheduled Generation Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "effective_generation_date",
+   "fieldtype": "Date",
+   "label": "Effective Generation Date",
+   "read_only": 1
+  },
+  {
+   "columns": 2,
+   "fieldname": "due_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Due Date",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "opening_principal",
+   "fieldtype": "Currency",
+   "label": "Opening Principal",
+   "read_only": 1
+  },
+  {
+   "columns": 1,
+   "default": "0",
+   "fieldname": "principal_amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Principal",
+   "read_only": 1
+  },
+  {
+   "columns": 1,
+   "default": "0",
+   "fieldname": "interest_amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Interest",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "non_capitalized_interest_amount",
+   "fieldtype": "Currency",
+   "label": "Non-Capitalized Interest",
+   "read_only": 1
+  },
+  {
+   "columns": 2,
+   "default": "0",
+   "fieldname": "installment_amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Installment Amount",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "hidden": 1,
+   "label": "Amount",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "closing_principal",
+   "fieldtype": "Currency",
+   "label": "Closing Principal",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "is_early_generated",
+   "fieldtype": "Check",
+   "label": "Early Generated",
+   "read_only": 1
+  },
+  {
+   "columns": 1,
+   "default": "Pending Generation",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Status",
+   "options": "Pending Generation\nPending Payment\nPartially Paid\nPaid\nRefinanced\nReplaced\nPending\nBilled",
+   "read_only": 1
+  },
+  {
+   "fieldname": "debt_ledger_entry",
+   "fieldtype": "Link",
+   "label": "Debt Ledger Entry",
+   "options": "Debt Ledger Entry",
+   "read_only": 1
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-11-26 23:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Collections",
+ "name": "Amortization Schedule Item",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

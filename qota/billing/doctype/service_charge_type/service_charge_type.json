@@ -9,6 +9,7 @@
   "charge_name",
   "charge_code",
   "charge_category",
+  "surcharge_mode",
   "column_break_main",
   "is_active",
   "is_native_concept",
@@ -41,6 +42,17 @@
    "label": "Charge Category",
    "options": "Connection\nReconnection\nFine\nSurcharge",
    "reqd": 1
+  },
+  {
+   "default": "Manual",
+   "depends_on": "eval:doc.charge_category=='Surcharge'",
+   "fieldname": "surcharge_mode",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Surcharge Mode",
+   "mandatory_depends_on": "eval:doc.charge_category=='Surcharge'",
+   "options": "\nManual\nAutomatic Late Payment"
   },
   {
    "fieldname": "column_break_main",
@@ -82,7 +94,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-25 22:00:00",
+ "modified": "2026-11-26 22:55:00.000000",
  "modified_by": "Administrator",
  "module": "Billing",
  "name": "Service Charge Type",

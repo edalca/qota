@@ -20,8 +20,9 @@ suspends and reconnects service.
 
 The app name is `qota`. The version constant is `__version__` in
 `qota/__init__.py`. Frappe owns the framework. This repository contains the
-Qota app. Select field values and DocType names stay English. Spanish translations are in
-`qota/translations/es.csv` and `qota/locale/es.po`.
+Qota app. Select field values and DocType names stay English. Spanish translations
+are managed exclusively via GNU gettext in `qota/locale/main.pot` and
+`qota/locale/es.po` (`qota/translations/es.csv` is retired).
 
 Qota owns only the business, administrative, and operational domain of the
 water board. Messaging, conversations, channels, notifications, and chatbot
@@ -83,13 +84,16 @@ identidad técnica, sus capacidades, plantillas, proveedores o transporte.
 - `Billing` holds `Billing Settings`,
   `Billing Year`, `Billing Cycle`, `Service Rate`, `Service Charge Type`,
   `Service Charge Rate`, `Meter Reading`, `Discount Rule`, `Benefit Discount`,
-  `Monthly Bill`, `Connection Bill`, `Service Charge` (operationally replacing
-  `Service Fine`), receipts, and refinancing.
+  `Monthly Bill`, `Connection Bill`, and `Service Charge` (operationally replacing
+  `Service Fine`).
 - `Collections` is registered in `qota/modules.txt` (`qota/collections/`) as
-  the fourth domain module and owns `Debt Ledger Entry` (transferred from `Billing`
-  in P03A with explicit settlement decomposition, mandatory origin references, and
-  bidirectional source-status sync) and the `Aging Report`. Payment receipts, advances, and debt
-  refinancing remain in `Billing` until their scheduled transfer in P05.
+  the fourth domain module and owns `Collections Settings`, `Debt Ledger Entry`,
+  `Advance Ledger Entry`, `Advance Operation` (and `Advance Operation Allocation`),
+  `Payment Receipt` (and its child tables), `Payment Receipt Adjustment`,
+  `Debt Refinancing` (and `Refinancing Settled Debt`, `Refinancing Projected Surcharge`,
+  `Amortization Schedule Item`, `Debt Refinancing Revision`), and the Collections
+  reports (`Aging Report`, `Daily Collection`, `Customer Statement`,
+  `Advance Payments`, `Advances and Surpluses`).
 - `Expenditures` holds expense vouchers and categories (scheduled to evolve
   into `Treasury` in a later phase).
 
@@ -122,18 +126,20 @@ Frappe's `soft-icon` classes, so a tile's ink carries hover, active and dark
 mode. Hover motion and `prefers-reduced-motion` stay. Symbol ids stay. The
 app mark remains the teal drop in `logo.svg` and `favicon.svg`.
 
-- `Collection` (Cobro), module Billing, icon `collection-cash-duotone`.
+- `Collection` (Cobro), module Collections, icon `collection-cash-duotone`.
   The glyph is an old cash register: a square body and a small display.
-  The drawer slides open on hover. Opens on Payment Receipt. Items: Payment Receipt,
-  Debt Refinancing, Debt Ledger Entry, then Reports (Daily Collection, Customer Statement,
-  Aging Report, Advance Payments, Advances and Surplus). File:
-  `qota/billing/sidebar/collection/collection.json`.
+  The drawer slides open on hover. Opens on Payment Receipt. Root links:
+  Payment Receipt, Debt Refinancing, Debt Ledger Entry, Payment Receipt Adjustment.
+  Advances has Advance Operation and Advance Ledger Entry. Reports has
+  Daily Collection, Customer Statement, Aging Report, Advance Payments, and
+  Advances and Surpluses. Settings has Collections Settings. File:
+  `qota/collections/sidebar/collection/collection.json`.
 - `Governance` (Gobernanza), destination sidebar `Subscribers`, module Governance, icon
   `subscribers-card-duotone`. Opens on Subscriber. The root links are Subscriber,
   Premises and Service Contract. Operations has Service Status Cycle and Water
   Issue Report. Services has Service Type and Service Category. Reports has
-  Delinquent Subscribers and Service Suspensions. Settings has Governance Settings
-  linking to Institutional Settings. File:
+  Delinquent Subscribers and Service Suspensions. Settings links to
+  Institutional Settings. File:
   `qota/governance/sidebar/subscribers/subscribers.json`.
 - `Billing` (Facturación), icon `billing-drop-duotone`. Opens on Monthly
   Bill. The root links are Monthly Bill, Connection Bill, Meter Reading and
@@ -170,19 +176,6 @@ pointer touches the left edge.
 
 ## Billing
 
-Charges are `Debt Ledger Entry` documents in `Collections`, carrying explicit
-settlement decomposition (`paid_amount`, `advance_applied_amount`,
-`refinanced_amount`, `waived_amount`, `adjustment_credit_amount`), mandatory
-origin references (`reference_doctype`, `reference_name`), and payment status
-derived from the ledger. Each new obligation matches the contract and amount
-of a submitted source. A refinancing installment is identified by its due date.
-Settlement components are nonnegative and their sum cannot exceed the charge.
-Operational orders retain their `Executed` status. The customer
-statement debits every ledger amount and credits every submitted Payment Receipt
-Item amount, plus one credit per submitted Debt Refinancing equal to its current
-total debt. The running balance is debits minus credits. A prepaid position can be
-negative while some ledger rows still show an outstanding amount.
-
 Consolidated monthly billing (`qota/billing/engine.py`) evaluates all active/suspended
 `Contract Service`s of a `Service Contract` in `Decimal` (`ROUND_HALF_UP`, Largest
 Remainder reconciliation across sub-segments), using the same currency precision as Collections:
@@ -203,7 +196,7 @@ Remainder reconciliation across sub-segments), using the same currency precision
   | `Block Reached`), strictly ascending ordinary `effective_from` without altering billed periods,
   and controlled `end_individual_rate`. `cistern_fee` and `additional_fees` are retired from
   engine calculation.
-- `Discount Rule` (`General` | `Service` × `Percentage` | `Fixed Amount`) follows the 7-step DP-02
+- `Discount Rule` (`General` | `Service` × `Percentage` | `Fixed Amount`) follows the seven-step
   pipeline: service percentages are additive and each fixed rule applies once per
   eligible contracted service across its sub-segments (with `allow_discounts == 1`), `General Percentage`
   applies to eligible net subtotal, and `General Fixed Amount` applies to remaining invoice net
@@ -215,43 +208,125 @@ Remainder reconciliation across sub-segments), using the same currency precision
   in submitted `Pending` cycles are resolved incrementally via `process_pending_bills`.
   Earlier required readings and accrued cycles take precedence during late capture and billing.
 
-Payment Receipt derives `current_debt` in backend validation from
-`get_pending_balances`: outstanding ledger debt before the receipt is applied.
-`total_pending` snapshots the remaining debt after the receipt's projected,
-bounded applications, using the same amount rule as ledger processing. Draft
-save and Submit refresh both values; frontend values are only a preview.
-Advances and unused surplus do not reduce this pending-debt summary. These
-informational snapshots are not the reconciled net balance of the customer statement
-and are not recomputed on historical submitted receipts.
-
-A Monthly Fee advance covers a monthly charge only when the receipt item
-concept is Monthly Fee and the billing period matches. Apply unused advance
-to the oldest matching period first. The item `balance` is the unused
-advance. The receipt header `unallocated_amount` can be stale.
-
-Service Charge (`SCH-.YY.-.#####`) unifies non-recurring `Fine` and `Surcharge` charges
+`Service Charge` (`SCH-.YY.-.#####`) unifies non-recurring `Fine` and `Surcharge` charges
 against a non-terminated `Contract Service`, resolving historical rates from
 `Service Charge Type` and `Service Charge Rate` (`Service Category > Service Type > General`,
 where `0` is valid and missing rates raise `MissingServiceChargeRate`), respecting the
 four independent modification flags in `Billing Settings` (`allow_connection_charge_modification`,
 `allow_reconnection_charge_modification`, `allow_fine_modification`,
 `allow_surcharge_modification`), and creating a `Debt Ledger Entry` (`Service Fine` or
-`Surcharge`) on submit without creating a suspension implicitly. `Connection Bill` is
-similarly bound to `Contract Service` and resolved from the native `Connection` rate.
+`Surcharge`) on submit without creating a suspension implicitly. Automatic late payment
+surcharges on overdue `Monthly Bill` obligations are configured per `Service Type` /
+`Service Type Policy Revision` and `Service Charge Rate` (`Daily Fixed Amount` or
+`Daily Percentage`), attributed internally per contracted service on the consolidated bill
+using Largest Remainder reconciliation without fragmenting the bill into multiple ledger entries.
+`Connection Bill` is bound to `Contract Service` and resolved from the native `Connection` rate.
+`Billing Settings` retains billing due-date parameters (`days_until_due`, `connection_debt_deadline_days`)
+and keeps `apply_late_fee` retired.
 
-Payment Receipt enforces chronological order per concept, with the P04/P05 exception
+## Collections
+
+`Collections Settings` (Single with `Payments` and `Refinancing` tabs) governs partial payment authorization (`allow_partial_payments`, default `0`),
+optional cash change calculation on submit (`enable_change_calculation`, default `0`),
+and refinancing policies (`installment_due_days`,
+down payment requirement/minimum percentage/validity days, and interest/capitalization policies).
+
+Charges are `Debt Ledger Entry` documents in `Collections`, carrying explicit
+settlement decomposition (`paid_amount`, `advance_applied_amount`,
+`refinanced_amount`, `waived_amount`, `adjustment_credit_amount`), mandatory
+origin references (`reference_doctype`, `reference_name`), uniform `Period` (`MM-YYYY`
+stored in `billing_period`), scheduled refinancing installment metadata
+(`scheduled_date`, `scheduled_period`, `refinancing_installment_id`, `installment_number`,
+`principal_component`, `interest_component`), temporary refinancing reservation state
+(`is_reserved`, `reserved_by_refinancing`, `reserved_until`), and payment status
+derived from the ledger. Each new obligation matches the contract and amount
+of a submitted source. Settlement components are nonnegative and their sum cannot exceed the charge.
+Operational orders retain their `Executed` status.
+
+`Advance Ledger Entry` (`ALE-.YY.-.######`, append-only) is the single FIFO source of truth
+for available contract monthly advance balances (`Credit` and `Debit` movements, `remaining_amount >= 0`,
+`pool_balance_after >= 0`, `authorized_destination`, eligible concepts, and origin receipt
+traceability). New ordinary deposits require a consecutive selection of eligible future
+monthly periods, with an amount equal to the server estimates. The estimates never freeze
+tariffs, reserve funds for specific months, or create future invoices or obligations.
+Upon issuance, an eligible Monthly Bill consumes available FIFO advances against its actual
+ledger balance, including partial coverage independently of ordinary payment settings.
+Chronological settlement, the active-service exception, and reservations apply.
+Automatic application is exclusive to Monthly Bill. Overdue settlement materializes any
+applicable independent surcharge. A surcharge requires cash settlement or an authorized
+Advance Operation. `Advance Operation` (`ADV-.YY.-.#####`) executes controlled
+`Application` upon recorded subscriber authorization for other eligible obligations, `Transfer` (atomic between valid contracts, including different subscribers,
+without settling destination debts), `Refund`, and `Renunciation` operations.
+
+`Payment Receipt` enforces chronological order per concept, with the exception
 that newer `Monthly Fee` bills covering `Active` services may be paid even when older
 `Monthly Fee` bills are captured in an open executed `Service Status Cycle` of another
-service on the same contract. `Debt Refinancing` excludes `Reconnection Fee` obligations.
+service on the same contract. It supports configurable partial payments, cash change on eligible submissions when enabled,
+and refinancing operations (down payment formalization, early installments, extraordinary
+principal payments, and early settlement). It derives `current_debt` and `total_pending`
+server-side as informational snapshots and blocks cancellation when downstream financial
+or operational dependencies exist. `Payment Receipt Adjustment` (`PRA-.YY.-.#####`) records
+verified subscriber cash-delivery differences (`Underpayment` creating a `Payment Difference`
+obligation; `Overpayment` crediting `Advance Ledger Entry`) without mutating the original
+receipt or shifting cashier shortages onto the subscriber.
+
+The receipt uses one native Desk form. Choosing the contract loads subscriber and
+premises information, available advances and the full outstanding amount of each
+eligible obligation, including any valid down payment from Debt Refinancing.
+The Payment Items child grid stays visible when empty. Removing or editing a
+row changes the draft selection and is validated against the same settlement
+rules as confirmation. Refreshing a draft preserves its selections.
+Actions prepare monthly advances, early installment payments, principal payments and
+refinancing settlement. Refinancing payments are separate from advances.
+Monthly advances, the down payment and prepared refinancing operations appear
+in the same grid. On native Submit, enabled cash receipts with a positive
+amount due prompt for money tendered and calculate the change to return at
+institutional currency precision. Submission recalculates the required amount
+against the locked financial state and rejects stale or insufficient confirmation.
+Only the required net amount is recorded as income. New advance credits require
+an explicit operation. Historical free deposits, surplus credits, receipt-based advance applications and
+receipt fields remain available for reporting, printing, authorized reversals and
+historical reconciliation. Treasury owns future
+funds, cash sessions, denominations, and cash movements.
+The monthly advance dialog selects a consecutive prefix of
+eligible future periods in open billing years and displays each estimate and
+the total. The receipt records that amount and uses existing balances for information. Missing services or
+billing information can prevent a reliable estimate.
+The principal payment dialog previews the remaining principal, number and
+amount of future installments, and final due date using the agreement's
+recalculation rules.
+The summary separates selected obligations, applicable charges, advances, total
+payment, the net amount due, and remaining debt. Receipt previews and draft edits leave
+financial records untouched. Confirmation validates and records the complete
+operation in one transaction. Cancellation requires a reason and preserves
+the reason, actor and timestamp in the cancelled receipt.
+
+`Debt Refinancing` (`REF-.YY.-.#####`) scopes strictly to one `Service Contract` (at most one
+`Active` agreement) with explicit obligation selection. Agreements requiring a down payment
+enter `Pending Down Payment` and reserve selected obligations (`is_reserved = 1`) for the
+configured institutional calendar-day validity window without duplicating debt in the ledger;
+expiration is enforced both synchronously under locks and by scheduled task. Three interest
+modalities are supported (`No Interest`, `Flat Interest`, `Reducing Balance`) with independent
+progressive installment generation, early installment anticipation, extraordinary principal
+payments (term or installment reduction), early settlement with proportional daily interest
+accrual over actual month lengths, and atomic restructuring (`Restructured` on the prior
+agreement, preserving paid installments, with configurable capitalization, separate
+non-capitalized interest, and a stale-proposal guard). `Debt Refinancing` excludes
+`Reconnection Fee` obligations.
 
 Do not reintroduce Refinancing Credit ledger entries. Debt Refinancing is
 recorded by `qota.patches.v16_10_0_record_refinanced_debts`.
 
-Delinquent Subscribers evaluates DP-04 monthly arrears and refinancing arrears
+Delinquent Subscribers evaluates monthly arrears and refinancing arrears
 policies per `Contract Service` from `Service Type Policy Revision` (with legacy fallback
 only for unmigrated contracts without `Contract Service` rows), using outstanding
-ledger balances for thresholds and capture. Available monthly advances are shown separately.
-Only the report projection deducts available credit against matching periods.
+ledger balances for thresholds and capture. Available contract advances are shown separately from outstanding debt.
+Collections and Governance reports read reservation validity without expiring proposals.
+Customer Statement shows the valid pending down payment as an informational amount
+and separates accrued interest from the rest of scheduled interest.
+
+In Spanish UI translations (`qota/locale/es.po`), `Premises` renders as `Inmueble`
+and `Period` renders as `Período`.
 
 ## Governance
 
@@ -263,13 +338,14 @@ whether linked services are active or suspended). Direct mutations after submit
 are rejected; insecure `update_contract_property` has been removed and contract
 closure is executed only through `close_contract` (`qota/governance/contract_closure.py`)
 after verifying all six `REQ-GOV-08` conditions at `0.01` currency precision under
-row locks (with `indeterminate` blocking closure until later-phase sources are
-integrated).
+row locks (integrating Collections obligations, active/pending refinancing agreements,
+and `Advance Ledger Entry` balances, while `indeterminate` blocks closure until
+future sources for billing regularization are integrated).
 
-`Service Type` (`ST-.####`) defines configurable operational and billing policies
-without hardcoded potable-water assumptions, backed by immutable effective-dated
-`Service Type Policy Revision` snapshots (`STPR-.YY.-.#####`) rather than Frappe's
-`Version` DocType (retained only for UI change auditability via `track_changes = 1`).
+`Service Type` (`ST-.####`) defines configurable operational, billing, and automatic
+late-payment surcharge policies without hardcoded potable-water assumptions, backed by
+immutable effective-dated `Service Type Policy Revision` snapshots (`STPR-.YY.-.#####`)
+rather than Frappe's `Version` DocType (retained only for UI change auditability via `track_changes = 1`).
 Its native Desk tabs are General, Billing, Suspension & Reconnection, Service
 Charges and Policy History. Suspension and reconnection weekdays use separate
 Table MultiSelect fields backed by `Service Policy Weekday` and the fixed Monday–Sunday
@@ -301,18 +377,22 @@ service suspension and reconnection, bound 1:1 to a `Service Contract` + a singl
 `Contract Service` (with the `Create by Contract` list action creating independent
 cycles per selected service). Suspension reasons are `Arrears`, `Subscriber Request`,
 and `Infraction` (from an unpaid `Fine` `Service Charge` whose type allows infraction
-suspension). DP-04 policies (`is_suspendable`, independent monthly vs refinancing
+suspension). Service operation policies (`is_suspendable`, independent monthly vs refinancing
 arrears thresholds, grace/notice days, suspension & reconnection weekdays, technical cut/
 reconnection flags) are stored historically on `Service Type` and `Service Type Policy
 Revision`. Any valid settlement reduction (`>= 1` currency quantum) on a captured
 `Debt Ledger Entry` automatically cancels `Suspension Scheduled` cycles referencing it
-and is never reactivated by a later receipt cancellation; `execute_suspension` revalidates
-under pessimistic locks. The cycle snapshots currency, precision, obligation class, original
+(evaluated via `doc_events` within the same transaction) and is never reactivated by a
+later receipt cancellation; `execute_suspension` revalidates under pessimistic locks.
+Active `Pending Down Payment` refinancing reservations exclude or block reserved obligations
+without cancelling scheduled suspensions or resetting grace periods; formalization settles
+captured obligations and cancels scheduled suspensions. The cycle snapshots currency, precision, obligation class, original
 and outstanding amounts and the effective policy revision. Execution must be on or after
 the scheduled date and cannot be future-dated. Reconnection requires all captured obligations of the cycle to
 have zero outstanding balance and generates a `Reconnection Fee` charge only after
 execution (`reconnection_charge_on_*`, `Service Charge Rate`), which must be paid in full
-through ledger payments or applied advances before scheduling or executing reconnection (same-day allowed).
+(not refinanced) through ledger payments or authorized advance applications before
+scheduling or executing reconnection (same-day allowed).
 
 `Service Suspension`, `Service Reconnection`, and `Service Fine` are operationally
 retired (kept read-only solely for historical records and migration); `Service Suspensions`
@@ -320,8 +400,8 @@ report queries `Service Status Cycle`.
 
 ## Institutional Settings and telephone capture
 
-`Institutional Settings`, presented in desk as Governance Settings /
-Configuración de Gobernanza, is the administrative Single of Governance,
+`Institutional Settings` (`Configuración institucional` in Spanish) is the
+administrative Single of Governance,
 restricted to System Manager with native `Version` change tracking. Its four
 child tables manage weekly hours (`weekly_hours`), date exceptions
 (`calendar_exceptions`), exceptional intervals (`exception_hours`), and
@@ -371,7 +451,7 @@ the nine native Qota domain roles without the `QOTA` prefix (`Governance Manager
 `Treasury Manager`, `Treasury User`, `Auditor`), the unique native `Connection` and
 `Reconnection` `Service Charge Type` records, the `Service Status Cycle` and
 `Water Issue Report` links inside Operations on the `Subscribers` sidebar,
-the Governance Settings link in Settings, and the `Governance` dock title.
+the Institutional Settings link in Settings, and the `Governance` dock title.
 A later run leaves already correct roles and sidebars unchanged. Install and
 migrate do not export site layouts to source.
 
@@ -428,6 +508,36 @@ sites skip provisioning. Database upgrades for existing sites remain controlled
 and manual (`bench --site <site> migrate`), never automatic on container
 startup. The Docker section in README.md documents the Compose commands,
 upgrade behavior, and derived image pattern.
+
+## Internationalization and Translations
+
+Qota uses GNU gettext exclusively (`qota/locale/main.pot` as source template and
+`qota/locale/es.po` as the Spanish translation catalog). The former English and
+Spanish translation CSVs are retired.
+
+- Code, DocTypes, Select field values, fields, comments, and identifiers remain
+  in English.
+- `qota/locale/main.pot` is generated strictly via `bench generate-pot-file --app qota`
+  and must never be edited manually; fix unextracted active UI strings in Qota
+  source files (`_()`, `__()` or `N_()`).
+- Mandatory Spanish terminology in `qota/locale/es.po`: `Premises` → `Inmueble`
+  (`0` occurrences of `Predio`/`Predios`), `Period` → `Período`, `Billing Period`
+  → `Período de facturación`, `Subscriber` → `Abonado`, `Service Contract` →
+  `Contrato de servicio`, `Contract Service` → `Servicio contratado`, `Monthly Bill`
+  → `Factura mensual`, `Monthly Fee` → `Mensualidad de servicios`,
+  `Debt Ledger Entry` → `Registro de deuda`, `Advance Ledger Entry` →
+  `Registro de anticipo`, `Advance Operation` → `Operación de anticipos`,
+  `Advances and Surpluses` → `Anticipos y excedentes`, `Payment Items` →
+  `Conceptos de pago`, `Debt Refinancing` → `Refinanciamiento de deuda`,
+  `Down Payment` → `Prima`, `Capital Payment` → `Abono a capital`, `Aging Report`
+  → `Antigüedad de saldos`, `Service Status Cycle` →
+  `Ciclo de suspensión y reconexión`, `Collections Settings` →
+  `Configuración de cobro`, `Late Payment Charges` → `Recargos por pago tardío`.
+- Preserve `msgctxt` contexts and exact format placeholders (`{0}`, `{1}`,
+  `%(...)s`, `%s`), resolve and clear every `fuzzy` flag, never rerun
+  `bench migrate-csv-to-po`, and compile `.mo` catalogs with
+  `bench compile-po-to-mo --app qota --locale es` (written to Bench assets,
+  never committed inside the Qota repository).
 
 ## Local development environment
 

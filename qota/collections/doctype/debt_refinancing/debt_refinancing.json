@@ -1,0 +1,740 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "REF-.YY.-.#####",
+ "creation": "2026-01-31 05:35:21.757999",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "agreement_tab",
+  "contract_section",
+  "service_contract",
+  "subscriber",
+  "premises",
+  "status",
+  "column_break_mmty",
+  "posting_date",
+  "is_restructuring",
+  "previous_refinancing",
+  "restructured_by_refinancing",
+  "reserved_by_restructuring",
+  "terms_section",
+  "include_late_payment_surcharges",
+  "current_total_debt",
+  "projected_surcharges_total",
+  "prior_unissued_principal",
+  "prior_accrued_interest",
+  "capitalize_interest",
+  "non_capitalized_interest_total",
+  "minimum_down_payment_amount",
+  "down_payment",
+  "down_payment_paid_amount",
+  "down_payment_receipt",
+  "down_payment_expires_at",
+  "formalized_at",
+  "column_break_5",
+  "new_financed_debt",
+  "interest_modality",
+  "annual_interest_rate",
+  "installments",
+  "monthly_installment_amount",
+  "total_scheduled_interest",
+  "total_payable_amount",
+  "start_payment_date",
+  "anchor_day",
+  "reason",
+  "policy_snapshot_sb",
+  "installment_due_days_applied",
+  "require_down_payment_applied",
+  "min_down_payment_pct_applied",
+  "down_payment_validity_days_applied",
+  "column_break_snapshot",
+  "captured_at",
+  "captured_by",
+  "capture_fingerprint",
+  "obligations_tab",
+  "settled_section",
+  "settled_debts",
+  "projected_surcharges_section",
+  "projected_surcharges",
+  "schedule_tab",
+  "pool_section",
+  "unissued_principal",
+  "issued_principal_pending",
+  "unissued_non_capitalized_interest",
+  "column_break_pool",
+  "total_principal_paid",
+  "total_interest_paid",
+  "last_interest_accrual_date",
+  "last_capital_change_date",
+  "schedule_section",
+  "amortization_schedule",
+  "revisions_tab",
+  "revisions_section",
+  "revisions",
+  "amended_from"
+ ],
+ "fields": [
+  {
+   "fieldname": "agreement_tab",
+   "fieldtype": "Tab Break",
+   "label": "Agreement & Terms"
+  },
+  {
+   "fieldname": "contract_section",
+   "fieldtype": "Section Break",
+   "label": "Contract & Lifecycle"
+  },
+  {
+   "fieldname": "service_contract",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Service Contract",
+   "options": "Service Contract",
+   "reqd": 1
+  },
+  {
+   "fetch_from": "service_contract.full_name",
+   "fieldname": "subscriber",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Subscriber",
+   "read_only": 1
+  },
+  {
+   "fetch_from": "service_contract.premises",
+   "fieldname": "premises",
+   "fieldtype": "Link",
+   "label": "Premises",
+   "options": "Premises",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "Draft",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Status",
+   "options": "Draft\nPending Down Payment\nActive\nCompleted\nRestructured\nExpired\nCancelled",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_mmty",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "Today",
+   "fieldname": "posting_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Transaction Date",
+   "reqd": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "is_restructuring",
+   "fieldtype": "Check",
+   "label": "Is Restructuring"
+  },
+  {
+   "depends_on": "eval:doc.is_restructuring",
+   "fieldname": "previous_refinancing",
+   "fieldtype": "Link",
+   "label": "Previous Refinancing",
+   "mandatory_depends_on": "eval:doc.is_restructuring",
+   "options": "Debt Refinancing"
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "restructured_by_refinancing",
+   "fieldtype": "Link",
+   "label": "Restructured By Refinancing",
+   "options": "Debt Refinancing",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "reserved_by_restructuring",
+   "fieldtype": "Link",
+   "label": "Reserved By Restructuring Proposal",
+   "options": "Debt Refinancing",
+   "read_only": 1
+  },
+  {
+   "fieldname": "terms_section",
+   "fieldtype": "Section Break",
+   "label": "Refinancing Terms"
+  },
+  {
+   "default": "1",
+   "fieldname": "include_late_payment_surcharges",
+   "fieldtype": "Check",
+   "label": "Include Late Payment Surcharges"
+  },
+  {
+   "default": "0",
+   "fieldname": "current_total_debt",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Selected Gross Capital",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "projected_surcharges_total",
+   "fieldtype": "Currency",
+   "label": "Projected Late Surcharges",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.is_restructuring",
+   "fieldname": "prior_unissued_principal",
+   "fieldtype": "Currency",
+   "label": "Prior Unissued Principal",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.is_restructuring",
+   "fieldname": "prior_accrued_interest",
+   "fieldtype": "Currency",
+   "label": "Prior Accrued Interest",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.is_restructuring && doc.prior_accrued_interest > 0",
+   "fieldname": "capitalize_interest",
+   "fieldtype": "Check",
+   "label": "Capitalize Accrued Interest"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.non_capitalized_interest_total > 0",
+   "fieldname": "non_capitalized_interest_total",
+   "fieldtype": "Currency",
+   "label": "Non-Capitalized Accrued Interest",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "minimum_down_payment_amount",
+   "fieldtype": "Currency",
+   "label": "Minimum Down Payment",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "down_payment",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Down Payment",
+   "reqd": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "0",
+   "fieldname": "down_payment_paid_amount",
+   "fieldtype": "Currency",
+   "label": "Down Payment Paid",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "down_payment_receipt",
+   "fieldtype": "Link",
+   "label": "Down Payment Receipt",
+   "options": "Payment Receipt",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "down_payment_expires_at",
+   "fieldtype": "Datetime",
+   "label": "Down Payment Expires At",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "formalized_at",
+   "fieldtype": "Datetime",
+   "label": "Formalized At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_5",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "fieldname": "new_financed_debt",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Financed Principal",
+   "read_only": 1
+  },
+  {
+   "default": "No Interest",
+   "fieldname": "interest_modality",
+   "fieldtype": "Select",
+   "label": "Interest Modality",
+   "options": "No Interest\nFlat Interest\nReducing Balance",
+   "reqd": 1
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.interest_modality != 'No Interest'",
+   "fieldname": "annual_interest_rate",
+   "fieldtype": "Percent",
+   "label": "Annual Interest Rate (%)"
+  },
+  {
+   "default": "1",
+   "fieldname": "installments",
+   "fieldtype": "Int",
+   "label": "Number of Installments",
+   "non_negative": 1,
+   "reqd": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "monthly_installment_amount",
+   "fieldtype": "Currency",
+   "label": "Reference Installment Amount",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "total_scheduled_interest",
+   "fieldtype": "Currency",
+   "label": "Total Scheduled Interest",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "total_payable_amount",
+   "fieldtype": "Currency",
+   "label": "Total Scheduled Payable",
+   "read_only": 1
+  },
+  {
+   "default": "Today",
+   "fieldname": "start_payment_date",
+   "fieldtype": "Date",
+   "label": "First Installment Date",
+   "reqd": 1
+  },
+  {
+   "fieldname": "anchor_day",
+   "fieldtype": "Int",
+   "label": "Schedule Anchor Day",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reason",
+   "fieldtype": "Small Text",
+   "label": "Agreement Notes / Reason"
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "policy_snapshot_sb",
+   "fieldtype": "Section Break",
+   "label": "Captured Policies & Snapshot"
+  },
+  {
+   "default": "15",
+   "fieldname": "installment_due_days_applied",
+   "fieldtype": "Int",
+   "label": "Installment Due Days Applied",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "require_down_payment_applied",
+   "fieldtype": "Check",
+   "label": "Require Down Payment Applied",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "min_down_payment_pct_applied",
+   "fieldtype": "Percent",
+   "label": "Min Down Payment % Applied",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "down_payment_validity_days_applied",
+   "fieldtype": "Int",
+   "label": "Down Payment Validity Days Applied",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_snapshot",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "captured_at",
+   "fieldtype": "Datetime",
+   "label": "Captured At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "captured_by",
+   "fieldtype": "Link",
+   "label": "Captured By",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "capture_fingerprint",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Capture Fingerprint",
+   "read_only": 1
+  },
+  {
+   "fieldname": "obligations_tab",
+   "fieldtype": "Tab Break",
+   "label": "Selected Obligations & Surcharges"
+  },
+  {
+   "fieldname": "settled_section",
+   "fieldtype": "Section Break",
+   "label": "Selected Obligations"
+  },
+  {
+   "fieldname": "settled_debts",
+   "fieldtype": "Table",
+   "label": "Selected Obligations",
+   "options": "Refinancing Settled Debt"
+  },
+  {
+   "fieldname": "projected_surcharges_section",
+   "fieldtype": "Section Break",
+   "label": "Projected Late Payment Surcharges"
+  },
+  {
+   "fieldname": "projected_surcharges",
+   "fieldtype": "Table",
+   "label": "Projected Surcharges",
+   "options": "Refinancing Projected Surcharge",
+   "read_only": 1
+  },
+  {
+   "fieldname": "schedule_tab",
+   "fieldtype": "Tab Break",
+   "label": "Amortization & Pool"
+  },
+  {
+   "fieldname": "pool_section",
+   "fieldtype": "Section Break",
+   "label": "Capital Pool Balances"
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "0",
+   "fieldname": "unissued_principal",
+   "fieldtype": "Currency",
+   "label": "Unissued Principal",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "0",
+   "fieldname": "issued_principal_pending",
+   "fieldtype": "Currency",
+   "label": "Issued Principal Pending",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "0",
+   "fieldname": "unissued_non_capitalized_interest",
+   "fieldtype": "Currency",
+   "label": "Unissued Non-Capitalized Interest",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_pool",
+   "fieldtype": "Column Break"
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "0",
+   "fieldname": "total_principal_paid",
+   "fieldtype": "Currency",
+   "label": "Total Principal Paid",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "0",
+   "fieldname": "total_interest_paid",
+   "fieldtype": "Currency",
+   "label": "Total Interest Paid",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "last_interest_accrual_date",
+   "fieldtype": "Date",
+   "label": "Last Interest Accrual Date",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "last_capital_change_date",
+   "fieldtype": "Date",
+   "label": "Last Capital Change Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "schedule_section",
+   "fieldtype": "Section Break",
+   "label": "Amortization Schedule"
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "amortization_schedule",
+   "fieldtype": "Table",
+   "label": "Amortization Schedule",
+   "options": "Amortization Schedule Item",
+   "read_only": 1
+  },
+  {
+   "fieldname": "revisions_tab",
+   "fieldtype": "Tab Break",
+   "label": "Revisions & Audit"
+  },
+  {
+   "fieldname": "revisions_section",
+   "fieldtype": "Section Break",
+   "label": "Schedule Revisions"
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "revisions",
+   "fieldtype": "Table",
+   "label": "Revisions",
+   "options": "Debt Refinancing Revision",
+   "read_only": 1
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "label": "Amended From",
+   "no_copy": 1,
+   "options": "Debt Refinancing",
+   "print_hide": 1,
+   "read_only": 1,
+   "search_index": 1
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "is_submittable": 1,
+ "links": [],
+ "modified": "2026-11-26 23:05:00.000000",
+ "modified_by": "Administrator",
+ "module": "Collections",
+ "name": "Debt Refinancing",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "submit": 1,
+   "cancel": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections Manager",
+   "share": 1,
+   "submit": 1,
+   "cancel": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections User",
+   "share": 0,
+   "submit": 1,
+   "cancel": 0,
+   "write": 1
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury Manager",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury User",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Auditor",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  },
+  {
+   "create": 0,
+   "delete": 0,
+   "email": 0,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Qota Business Reader",
+   "share": 0,
+   "submit": 0,
+   "cancel": 0,
+   "write": 0
+  }
+ ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [
+  {
+   "color": "Gray",
+   "title": "Draft"
+  },
+  {
+   "color": "Orange",
+   "title": "Pending Down Payment"
+  },
+  {
+   "color": "Blue",
+   "title": "Active"
+  },
+  {
+   "color": "Green",
+   "title": "Completed"
+  },
+  {
+   "color": "Purple",
+   "title": "Restructured"
+  },
+  {
+   "color": "Red",
+   "title": "Expired"
+  },
+  {
+   "color": "Red",
+   "title": "Cancelled"
+  }
+ ],
+ "title_field": "subscriber",
+ "track_changes": 1
+}

@@ -1,40 +1,45 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
-"""Post-commit domain event dispatcher independent of external messaging apps."""
+"""Governance facade re-exporting Qota's shared transactional domain event dispatcher."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
-import frappe
-
-
-_IN_PROCESS_SUBSCRIBERS: list[Callable[[str, dict], None]] = []
-
-
-def register_domain_event_subscriber(handler: Callable[[str, dict], None]) -> None:
-	"""Register an internal in-process domain event callback (testing or decoupled listeners)."""
-	if handler not in _IN_PROCESS_SUBSCRIBERS:
-		_IN_PROCESS_SUBSCRIBERS.append(handler)
+from qota.common.events import (
+	_IN_PROCESS_SUBSCRIBERS,
+	queue_domain_event as _queue_domain_event,
+	register_domain_event_subscriber,
+	unregister_domain_event_subscriber,
+)
 
 
-def unregister_domain_event_subscriber(handler: Callable[[str, dict], None]) -> None:
-	if handler in _IN_PROCESS_SUBSCRIBERS:
-		_IN_PROCESS_SUBSCRIBERS.remove(handler)
+def queue_domain_event(
+	event_name: str,
+	payload: dict,
+	*,
+	transition_field: str | None = None,
+	transition_time=None,
+	source_doctype: str | None = None,
+	source_name: str | None = None,
+	verify_db=None,
+) -> None:
+	"""Backward-compatible Governance wrapper defaulting Service Status Cycle source metadata."""
+	resolved_doctype = source_doctype or ("Service Status Cycle" if "cycle" in payload else None)
+	resolved_name = source_name or payload.get("cycle")
+	_queue_domain_event(
+		event_name,
+		payload,
+		source_doctype=resolved_doctype,
+		source_name=resolved_name,
+		transition_field=transition_field,
+		transition_time=transition_time,
+		verify_db=verify_db,
+	)
 
 
-def queue_domain_event(event_name: str, payload: dict, *, transition_field: str, transition_time) -> None:
-	"""Publish only the committed transition, including when a caller retries after a savepoint."""
-	payload = {**payload, "source_doctype": "Service Status Cycle", "source_name": payload["cycle"]}
-
-	def dispatch():
-		stored_time = frappe.db.get_value("Service Status Cycle", payload["cycle"], transition_field)
-		if stored_time != transition_time:
-			return
-		for subscriber in list(_IN_PROCESS_SUBSCRIBERS):
-			subscriber(event_name, dict(payload))
-		for dotted_path in frappe.get_hooks("qota_domain_event_handlers") or []:
-			frappe.call(dotted_path, event_name=event_name, payload=dict(payload))
-
-	frappe.db.after_commit.add(dispatch)
+__all__ = [
+	"_IN_PROCESS_SUBSCRIBERS",
+	"queue_domain_event",
+	"register_domain_event_subscriber",
+	"unregister_domain_event_subscriber",
+]

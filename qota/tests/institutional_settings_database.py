@@ -59,7 +59,7 @@ class InstitutionalDatabaseTests(unittest.TestCase):
 		return doc.save()
 
 	def user(self, manager=False):
-		name = "qota-p02-test-" + uuid.uuid4().hex + "@example.invalid"
+		name = "qota-institutional-settings-test-" + uuid.uuid4().hex + "@example.invalid"
 		frappe.get_doc(dict(doctype="User", name=name, email=name, first_name="Institutional Test",
 			enabled=1, user_type="System User")).db_insert()
 		if manager:

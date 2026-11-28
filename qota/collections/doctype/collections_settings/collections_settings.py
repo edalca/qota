@@ -1,0 +1,72 @@
+# Copyright (c) 2026, Edwin Carrillo and contributors
+# For license information, please see license.txt
+
+"""Institutional Collections policies for payments and debt refinancing."""
+
+from __future__ import annotations
+
+import frappe
+from frappe import _
+from frappe.model.document import Document
+from frappe.utils import cint, flt
+
+
+class CollectionsSettings(Document):
+	# begin: auto-generated types
+	# This code is auto-generated. Do not modify anything in this block.
+
+	from typing import TYPE_CHECKING
+
+	if TYPE_CHECKING:
+		from frappe.types import DF
+		allow_flat_interest: DF.Check
+		allow_interest_capitalization_on_restructuring: DF.Check
+		allow_interest_refinancing: DF.Check
+		allow_partial_payments: DF.Check
+		allow_reducing_balance_interest: DF.Check
+		default_annual_interest_rate: DF.Percent
+		down_payment_validity_days: DF.Int
+		enable_change_calculation: DF.Check
+		installment_due_days: DF.Int
+		minimum_down_payment_percentage: DF.Percent
+		require_down_payment: DF.Check
+	# end: auto-generated types
+
+	def validate(self) -> None:
+		self._validate_refinancing_policies()
+
+	def _validate_refinancing_policies(self) -> None:
+		if cint(self.installment_due_days) < 0:
+			frappe.throw(_("Days Until Installment Due Date cannot be negative."))
+		if cint(self.down_payment_validity_days) < 0:
+			frappe.throw(_("Down Payment Validity Days cannot be negative."))
+
+		min_dp_pct = flt(self.minimum_down_payment_percentage)
+		if min_dp_pct < 0 or min_dp_pct >= 100:
+			frappe.throw(_("Minimum Down Payment Percentage must be at least 0 and less than 100."))
+
+		default_rate = flt(self.default_annual_interest_rate)
+		if default_rate < 0:
+			frappe.throw(_("Default Annual Interest Rate cannot be negative."))
+
+
+def get_collections_settings() -> CollectionsSettings:
+	"""Return the Collections Settings Single with deterministic defaults when uninitialized."""
+	doc = frappe.get_single("Collections Settings")
+	has_saved_rows = frappe.db.sql(
+		"SELECT 1 FROM `tabSingles` WHERE doctype = %s LIMIT 1",
+		("Collections Settings",),
+	)
+	if not has_saved_rows:
+		doc.allow_partial_payments = 0
+		doc.enable_change_calculation = 0
+		doc.installment_due_days = 15
+		doc.require_down_payment = 0
+		doc.minimum_down_payment_percentage = 0
+		doc.down_payment_validity_days = 0
+		doc.allow_interest_refinancing = 0
+		doc.allow_flat_interest = 0
+		doc.allow_reducing_balance_interest = 0
+		doc.default_annual_interest_rate = 0
+		doc.allow_interest_capitalization_on_restructuring = 0
+	return doc

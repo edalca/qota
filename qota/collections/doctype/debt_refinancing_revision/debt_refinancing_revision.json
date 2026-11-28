@@ -1,0 +1,121 @@
+{
+ "actions": [],
+ "autoname": "hash",
+ "creation": "2026-11-26 23:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "revision_number",
+  "effective_date",
+  "revision_type",
+  "actor_user",
+  "trigger_payment_receipt",
+  "principal_settled_delta",
+  "accrued_interest_delta",
+  "future_interest_reduced",
+  "reason",
+  "previous_schedule_json",
+  "resulting_schedule_json"
+ ],
+ "fields": [
+  {
+   "columns": 1,
+   "fieldname": "revision_number",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Rev #",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "columns": 2,
+   "fieldname": "effective_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Effective Date",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "columns": 3,
+   "fieldname": "revision_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Revision Type",
+   "options": "Initial\nEarly Installment\nCapital Payment - Reduce Term\nCapital Payment - Reduce Installment\nEarly Full Settlement\nRestructuring\nProposal Revalidation\nOperation Reversal",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "actor_user",
+   "fieldtype": "Link",
+   "label": "Actor User",
+   "options": "User",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "trigger_payment_receipt",
+   "fieldtype": "Data",
+   "label": "Trigger Payment Receipt",
+   "read_only": 1
+  },
+  {
+   "columns": 2,
+   "default": "0",
+   "fieldname": "principal_settled_delta",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Principal Settled Delta",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "accrued_interest_delta",
+   "fieldtype": "Currency",
+   "label": "Accrued Interest Delta",
+   "read_only": 1
+  },
+  {
+   "columns": 2,
+   "default": "0",
+   "fieldname": "future_interest_reduced",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Future Interest Reduced",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reason",
+   "fieldtype": "Small Text",
+   "label": "Reason",
+   "read_only": 1
+  },
+  {
+   "fieldname": "previous_schedule_json",
+   "fieldtype": "Long Text",
+   "label": "Previous Schedule JSON",
+   "read_only": 1
+  },
+  {
+   "fieldname": "resulting_schedule_json",
+   "fieldtype": "Long Text",
+   "label": "Resulting Schedule JSON",
+   "read_only": 1
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-11-26 23:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Collections",
+ "name": "Debt Refinancing Revision",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

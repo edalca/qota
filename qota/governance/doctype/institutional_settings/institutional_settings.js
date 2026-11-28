@@ -1,10 +1,13 @@
 frappe.ui.form.on("Institutional Settings", {
+	setup(frm) {
+		frm.get_title = () => __("Institutional Settings");
+	},
 	async onload(frm) {
 		const { message } = await frappe.call({ method: "qota.governance.phone_capture.capture_options", type: "POST", args: { doctype: frm.doctype } });
 		frm.set_df_property("default_phone_region", "options", [{ value: "", label: "" }, ...message.regions]);
 	},
 	refresh(frm) {
-		frm.page.set_title(__("Governance Settings"));
+		frm.page.set_title(frm.get_title());
 		if (!frm.office_calendar_editor) {
 			frm.office_calendar_editor = new qota.governance.OfficeCalendarEditor(frm);
 		}
@@ -33,9 +36,9 @@ frappe.provide("qota.governance");
 qota.governance.OfficeCalendarEditor = class OfficeCalendarEditor {
 	static get types() {
 		return [
-			{ value: "Holiday", label: "Holiday", action: "Register holiday" },
-			{ value: "Exceptional Hours", label: "Exceptional Hours", action: "Exceptional Hours" },
-			{ value: "Extraordinary Closure", label: "Extraordinary Closure", action: "Extraordinary Closure" },
+			{ value: "Holiday", label: __("Holiday"), action: __("Register holiday") },
+			{ value: "Exceptional Hours", label: __("Exceptional Hours"), action: __("Exceptional Hours") },
+			{ value: "Extraordinary Closure", label: __("Extraordinary Closure"), action: __("Extraordinary Closure") },
 		];
 	}
 
@@ -140,11 +143,13 @@ qota.governance.OfficeCalendarEditor = class OfficeCalendarEditor {
 	render(error) {
 		const escape = (value) => frappe.utils.escape_html(String(value ?? ""));
 		const writable = this.can_write();
+		const closed_all_day = __("Closed all day");
+		const headers = [__("Date"), __("Type"), __("Hours"), __("Actions")];
 		const menu = writable ? `<div class="dropdown">
 			<button type="button" class="btn btn-default btn-sm dropdown-toggle" data-toggle="dropdown"
 				aria-haspopup="true" aria-expanded="false">${escape(__("Register exception"))}</button>
 			<div class="dropdown-menu dropdown-menu-right">${OfficeCalendarEditor.types.map((type) =>
-				`<button type="button" class="dropdown-item" data-register="${escape(type.value)}">${escape(__(type.action))}</button>`).join("")}</div>
+				`<button type="button" class="dropdown-item" data-register="${escape(type.value)}">${escape(type.action)}</button>`).join("")}</div>
 		</div>` : "";
 		let content;
 		if (!this.today) {
@@ -152,14 +157,14 @@ qota.governance.OfficeCalendarEditor = class OfficeCalendarEditor {
 		} else {
 			const rows = OfficeCalendarEditor.upcoming(this.frm.doc, this.today);
 			content = rows.length ? `<div class="table-responsive"><table class="table table-bordered table-sm mb-0">
-				<thead><tr>${["Date", "Type", "Hours", "Actions"].map((label) => `<th scope="col">${escape(__(label))}</th>`).join("")}</tr></thead>
+				<thead><tr>${headers.map((label) => `<th scope="col">${escape(label)}</th>`).join("")}</tr></thead>
 				<tbody>${rows.map((row) => {
 					const type = OfficeCalendarEditor.types.find((type) => type.value === row.exception_type);
 					const intervals = (this.frm.doc.exception_hours || []).filter((slot) => slot.exception_date === row.exception_date);
-					const hours = row.day_status === "Closed" ? __("Closed all day") : intervals.map((slot) =>
+					const hours = row.day_status === "Closed" ? closed_all_day : intervals.map((slot) =>
 						`${String(slot.start_time).split(":").map((part) => part.padStart(2, "0")).slice(0, 2).join(":")}–${String(slot.end_time).split(":").map((part) => part.padStart(2, "0")).slice(0, 2).join(":")}`).join("; ");
 					return `<tr><td class="text-nowrap">${escape(OfficeCalendarEditor.format_date(row.exception_date))}</td>
-						<td>${escape(__(type ? type.label : row.exception_type))}</td><td class="text-nowrap">${escape(hours)}</td>
+						<td>${escape(type ? type.label : __(row.exception_type))}</td><td class="text-nowrap">${escape(hours)}</td>
 						<td class="text-nowrap">${writable ? `<button type="button" class="btn btn-default btn-xs" data-edit="${escape(row.name)}"
 							aria-label="${escape(__("Edit exception on {0}", [OfficeCalendarEditor.format_date(row.exception_date)]))}">${escape(__("Edit"))}</button>
 							<button type="button" class="btn btn-default btn-xs" data-remove="${escape(row.name)}"
@@ -181,7 +186,7 @@ qota.governance.OfficeCalendarEditor = class OfficeCalendarEditor {
 		const document = this.frm.doc;
 		const interval = row && (document.exception_hours || []).find((slot) => slot.exception_date === row.exception_date);
 		const fields = [{ fieldname: "exception_date", fieldtype: "Date", reqd: 1,
-			label: __(kind === "Holiday" ? "Holiday Date" : "Date"), default: row?.exception_date }];
+			label: kind === "Holiday" ? __("Holiday Date") : __("Date"), default: row?.exception_date }];
 		if (kind === "Exceptional Hours") {
 			fields.push(
 				{ fieldname: "start_time", fieldtype: "Time", label: __("Opening Time"), reqd: 1, default: interval?.start_time },
@@ -194,8 +199,8 @@ qota.governance.OfficeCalendarEditor = class OfficeCalendarEditor {
 		}
 		let applying = false;
 		const dialog = new frappe.ui.Dialog({
-			title: row ? __("Edit {0}", [__(type.label)]) : __(type.action), fields,
-			primary_action_label: __(row ? "Apply changes" : "Add exception"),
+			title: row ? __("Edit {0}", [type.label]) : type.action, fields,
+			primary_action_label: row ? __("Apply changes") : __("Add exception"),
 			primary_action: async (values) => {
 				if (applying) return;
 				if (this.frm.doc !== document || row && this.find(row.name) !== row) {

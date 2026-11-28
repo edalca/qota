@@ -18,8 +18,10 @@ from qota.billing.doctype.service_charge_rate.service_charge_rate import (
 	resolve_and_validate_charge_amount,
 )
 from qota.billing.doctype.service_charge_type.service_charge_type import get_native_charge_type
-from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import make_debt_ledger_entry
-from qota.governance.contract_closure import get_currency_quantum, to_decimal
+from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import has_live_reservation, make_debt_ledger_entry
+from qota.collections.doctype.debt_refinancing.debt_refinancing import expire_overdue_proposals
+from qota.common.dates import local_now
+from qota.common.money import get_currency_quantum, to_decimal
 from qota.governance.doctype.contract_service.contract_service import (
 	reconnect_service,
 	suspend_service,
@@ -494,16 +496,21 @@ def _trace_dle_covered_services(
 			fields=["debt_ledger_entry", "settled_amount"],
 		)
 		quantum, _precision = get_currency_quantum()
-		original = frappe.db.get_value(
-			dt, {"name": dn, "docstatus": 1, "service_contract": contract_name}, "current_total_debt"
+		ref_info = frappe.db.get_value(
+			dt,
+			{"name": dn, "docstatus": 1, "service_contract": contract_name},
+			["current_total_debt", "previous_refinancing"],
+			as_dict=True,
 		)
+		original = ref_info.current_total_debt if ref_info else None
+		prev_ref = ref_info.previous_refinancing if ref_info else None
 		amounts = [to_decimal(row.settled_amount, quantum) for row in rows]
 		if (
-			not amounts
-			or original is None
+			original is None
+			or (not amounts and not prev_ref)
 			or len({row.debt_ledger_entry for row in rows}) != len(rows)
-			or min(amounts) <= 0
-			or sum(amounts) != to_decimal(original, quantum)
+			or (amounts and min(amounts) <= 0)
+			or (not prev_ref and sum(amounts, Decimal("0").quantize(quantum)) != to_decimal(original, quantum))
 		):
 			frappe.throw(
 				_("Cannot trace all original obligations of refinancing {0}.").format(dn),
@@ -512,6 +519,22 @@ def _trace_dle_covered_services(
 		covered: set[str] = set()
 		for row in rows:
 			covered.update(_trace_dle_covered_services(row.debt_ledger_entry, contract_name, visited))
+		if prev_ref and prev_ref not in visited:
+			prev_dle = frappe.db.get_value(
+				"Debt Ledger Entry",
+				{"reference_doctype": "Debt Refinancing", "reference_name": prev_ref, "docstatus": ["!=", 2]},
+				"name",
+			)
+			if prev_dle:
+				covered.update(_trace_dle_covered_services(prev_dle, contract_name, visited))
+			else:
+				prev_rows = frappe.get_all(
+					"Refinancing Settled Debt",
+					filters={"parent": prev_ref, "parenttype": "Debt Refinancing", "parentfield": "settled_debts"},
+					fields=["debt_ledger_entry"],
+				)
+				for prow in prev_rows:
+					covered.update(_trace_dle_covered_services(prow.debt_ledger_entry, contract_name, visited))
 		return covered
 
 	# Legacy sources (Service Fine / Service Reconnection)
@@ -547,7 +570,11 @@ def evaluate_service_suspension_eligibility(
 	if not cs:
 		frappe.throw(_("Contract Service {0} does not exist.").format(contract_service))
 
+	if not economic_only:
+		expire_overdue_proposals(cs.service_contract)
+
 	as_of = getdate(eval_date or today())
+	now = local_now()
 	sched = getdate(scheduled_date or as_of)
 	policy = get_effective_policy_revision(cs.service_type, as_of)
 
@@ -683,7 +710,7 @@ def evaluate_service_suspension_eligibility(
 		dle_rows = frappe.db.sql(
 			f"""
 			SELECT name, entry_type, billing_period, due_date, reference_doctype, reference_name,
-			       amount, outstanding_amount
+			       amount, outstanding_amount, is_reserved, reserved_by_refinancing, reserved_until
 			FROM `tabDebt Ledger Entry`
 			WHERE reference_doctype = 'Service Charge'
 			  AND reference_name = %s
@@ -703,6 +730,15 @@ def evaluate_service_suspension_eligibility(
 				"captured_obligations": [],
 			}
 		dle = dle_rows[0]
+		if has_live_reservation(dle, now):
+			return {
+				"eligible": False,
+				"reason": _(
+					"Source Service Charge {0} is currently reserved under pending Debt Refinancing {1}."
+				).format(source_service_charge, dle.reserved_by_refinancing or ""),
+				"policy": policy,
+				"captured_obligations": [],
+			}
 		return {
 			"eligible": True,
 			"reason": None,
@@ -748,7 +784,7 @@ def evaluate_service_suspension_eligibility(
 	pending_dles = frappe.db.sql(
 		f"""
 		SELECT name, entry_type, billing_period, due_date, reference_doctype, reference_name,
-		       amount, outstanding_amount
+		       amount, outstanding_amount, is_reserved, reserved_by_refinancing, reserved_until
 		FROM `tabDebt Ledger Entry`
 		WHERE service_contract = %s
 		  AND docstatus != 2
@@ -763,6 +799,9 @@ def evaluate_service_suspension_eligibility(
 
 	if captured_names is not None:
 		pending_dles = [row for row in pending_dles if row.name in captured_names]
+
+	# Exclude obligations covered by an active (non-expired) refinancing reservation
+	pending_dles = [row for row in pending_dles if not has_live_reservation(row, now)]
 
 	overdue_cutoff = lambda d: add_days(getdate(d.due_date), grace_days) < as_of
 
@@ -907,6 +946,18 @@ def evaluate_service_suspension_eligibility(
 			"refinancing_amount": float(ref_amount),
 		},
 	}
+
+
+def on_debt_ledger_entry_changed(doc, method=None) -> None:
+	"""Doc event hook reacting to Debt Ledger Entry settlements without circular imports."""
+	delta = doc.flags.get("_last_settled_delta")
+	if delta is None:
+		return
+	handle_dle_settlement_for_status_cycles(
+		doc.name,
+		settled_delta=delta,
+		trigger_info=doc.flags.get("_settlement_trigger"),
+	)
 
 
 def handle_dle_settlement_for_status_cycles(
@@ -1304,14 +1355,17 @@ def execute_suspension(
 
 	quantum, _prec = get_currency_quantum()
 
-	# Lock and verify captured obligations remain completely unsettled since capture
+	# Synchronously expire any overdue refinancing reservations before validating execution
+	expire_overdue_proposals(doc.service_contract)
+
+	# Lock and verify captured obligations remain completely unsettled and unreserved since capture
 	if doc.captured_obligations:
 		dle_names = sorted(ob.debt_ledger_entry for ob in doc.captured_obligations)
 		locked_dles = {
 			r.name: r
 			for r in frappe.db.sql(
 				"""
-				SELECT name, outstanding_amount
+				SELECT name, outstanding_amount, is_reserved, reserved_by_refinancing
 				FROM `tabDebt Ledger Entry`
 				WHERE name IN %s AND docstatus != 2
 				ORDER BY name ASC
@@ -1328,6 +1382,14 @@ def execute_suspension(
 					_("Cannot execute suspension: captured obligation {0} no longer exists.").format(
 						ob.debt_ledger_entry
 					)
+				)
+			if cint(live.is_reserved):
+				frappe.throw(
+					_(
+						"Cannot execute suspension: captured obligation {0} is protected by an active "
+						"refinancing reservation ({1}). The scheduled suspension remains pending until "
+						"the refinancing proposal is formalized or expires."
+					).format(ob.debt_ledger_entry, live.reserved_by_refinancing or "")
 				)
 			live_out = to_decimal(live.outstanding_amount, quantum)
 			cap_out = to_decimal(ob.captured_outstanding_amount, quantum)
@@ -1529,7 +1591,7 @@ def _assert_captured_obligations_cleared(doc: ServiceStatusCycle, quantum: Decim
 		dle_names = sorted(ob.debt_ledger_entry for ob in doc.captured_obligations)
 		pending_captured = frappe.db.sql(
 			"""
-			SELECT name, outstanding_amount
+			SELECT name, outstanding_amount, is_reserved, reserved_by_refinancing
 			FROM `tabDebt Ledger Entry`
 			WHERE name IN %s AND docstatus != 2
 			ORDER BY name ASC
@@ -1541,6 +1603,13 @@ def _assert_captured_obligations_cleared(doc: ServiceStatusCycle, quantum: Decim
 		if len(pending_captured) != len(dle_names):
 			frappe.throw(_("A captured obligation is missing or cancelled."))
 		for row in pending_captured:
+			if cint(row.is_reserved):
+				frappe.throw(
+					_(
+						"Captured obligation {0} is only reserved under pending refinancing {1} "
+						"and has not been effectively settled."
+					).format(row.name, row.reserved_by_refinancing or "")
+				)
 			if to_decimal(row.outstanding_amount, quantum) >= quantum:
 				frappe.throw(
 					_("Captured obligation {0} still has an outstanding balance ({1}).").format(
@@ -1566,15 +1635,33 @@ def _assert_reconnection_economically_cleared(doc: ServiceStatusCycle) -> None:
 				"docstatus": ["!=", 2],
 				"service_contract": doc.service_contract,
 			},
-			["name", "amount", "outstanding_amount", "refinanced_amount", "paid_amount", "advance_applied_amount"],
+			[
+				"name",
+				"amount",
+				"outstanding_amount",
+				"refinanced_amount",
+				"adjustment_credit_amount",
+				"waived_amount",
+				"paid_amount",
+				"advance_applied_amount",
+				"is_reserved",
+			],
 			as_dict=True,
 			for_update=True,
 		)
 		if not dle:
 			frappe.throw(_("Linked Reconnection Debt Ledger Entry {0} is missing.").format(doc.reconnection_dle))
+		if cint(dle.is_reserved):
+			frappe.throw(_("Reconnection Fee {0} cannot be reserved or refinanced.").format(dle.name))
 		if to_decimal(dle.refinanced_amount, quantum) > 0:
 			frappe.throw(
 				_("Reconnection Fee {0} cannot be settled via refinancing; monetary payment is required.").format(
+					dle.name
+				)
+			)
+		if to_decimal(dle.adjustment_credit_amount, quantum) > 0:
+			frappe.throw(
+				_("Reconnection Fee {0} cannot be settled via adjustment credits; monetary payment is required.").format(
 					dle.name
 				)
 			)

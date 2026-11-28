@@ -47,7 +47,7 @@
   },
   {
    "default": "0",
-   "description": "Deprecated transitional mirror of Service Type.allow_discounts; removed in P09.",
+   "description": "Deprecated mirror of the Service Type discount policy, kept during historical data migration.",
    "fieldname": "allow_discounts",
    "fieldtype": "Check",
    "hidden": 1,

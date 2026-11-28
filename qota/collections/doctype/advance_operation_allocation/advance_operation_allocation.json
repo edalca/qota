@@ -1,0 +1,81 @@
+{
+ "actions": [],
+ "autoname": "hash",
+ "creation": "2026-11-26 23:10:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "debt_ledger_entry",
+  "entry_type",
+  "billing_period",
+  "outstanding_before",
+  "applied_amount",
+  "outstanding_after"
+ ],
+ "fields": [
+  {
+   "columns": 3,
+   "fieldname": "debt_ledger_entry",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Debt Ledger Entry",
+   "options": "Debt Ledger Entry",
+   "reqd": 1
+  },
+  {
+   "columns": 2,
+   "fieldname": "entry_type",
+   "fieldtype": "Data",
+   "label": "Entry Type",
+   "read_only": 1
+  },
+  {
+   "columns": 1,
+   "fieldname": "billing_period",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Period",
+   "read_only": 1
+  },
+  {
+   "columns": 2,
+   "default": "0",
+   "fieldname": "outstanding_before",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Outstanding Before",
+   "read_only": 1
+  },
+  {
+   "columns": 2,
+   "default": "0",
+   "fieldname": "applied_amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Applied Amount",
+   "reqd": 1
+  },
+  {
+   "columns": 2,
+   "fieldname": "outstanding_after",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Remaining Obligation Balance",
+   "read_only": 1
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-11-26 23:10:00.000000",
+ "modified_by": "Administrator",
+ "module": "Collections",
+ "name": "Advance Operation Allocation",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

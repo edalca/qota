@@ -253,6 +253,19 @@ frappe.ui.form.on("Service Contract", {
 				if (!data || !data.conditions) return;
 
 				wrapper.replaceChildren();
+				const conditionLabels = {
+					services: __("services"),
+					obligations: __("obligations"),
+					accrued_periods: __("accrued_periods"),
+					refinancings: __("refinancings"),
+					operational_orders: __("operational_orders"),
+					advances: __("advances"),
+				};
+				const statusLabels = {
+					passed: __("passed"),
+					indeterminate: __("indeterminate"),
+					impediment: __("impediment"),
+				};
 				const list = document.createElement("ul");
 				list.className = "list-unstyled";
 				Object.entries(data.conditions).forEach(([key, cond]) => {
@@ -265,7 +278,7 @@ frappe.ui.form.on("Service Contract", {
 							: cond.status === "indeterminate"
 								? "indicator-pill orange"
 								: "indicator-pill red";
-					badge.textContent = `${__(key)}: ${__(cond.status)}`;
+					badge.textContent = `${conditionLabels[key] || __(key)}: ${statusLabels[cond.status] || __(cond.status)}`;
 					li.appendChild(badge);
 
 					if (cond.reasons && cond.reasons.length) {
