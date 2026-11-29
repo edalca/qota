@@ -7,6 +7,12 @@
   "payments_tab",
   "allow_partial_payments",
   "enable_change_calculation",
+  "available_credit_application",
+  "balance_transfers_section",
+  "allow_balance_transfer",
+  "allow_own_contract_transfer",
+  "allow_third_party_transfer",
+  "allow_partial_balance_transfer",
   "refinancing_tab",
   "payment_terms_section",
   "installment_due_days",
@@ -31,7 +37,7 @@
   },
   {
    "default": "0",
-   "description": "When enabled, Payment Receipt allows ordinary partial payments on eligible obligations. When disabled, obligations must be settled in full.",
+   "description": "When enabled, Payment Receipt allows ordinary partial cash payments on eligible obligations. When disabled, obligations settled using cash must be settled in full; Available Credit can always be applied partially without cash.",
    "fieldname": "allow_partial_payments",
    "fieldtype": "Check",
    "label": "Allow Partial Payments"
@@ -42,6 +48,46 @@
    "fieldname": "enable_change_calculation",
    "fieldtype": "Check",
    "label": "Enable Change Calculation"
+  },
+  {
+   "fieldname": "available_credit_application",
+   "fieldtype": "Select",
+   "label": "Available Credit Application",
+   "options": "Automatic\nManual",
+   "default": "Automatic",
+   "reqd": 1
+  },
+  {
+   "fieldname": "balance_transfers_section",
+   "fieldtype": "Section Break",
+   "label": "Balance Transfers"
+  },
+  {
+   "fieldname": "allow_balance_transfer",
+   "fieldtype": "Check",
+   "label": "Allow Balance Transfers",
+   "default": "0"
+  },
+  {
+   "fieldname": "allow_own_contract_transfer",
+   "fieldtype": "Check",
+   "label": "Allow Transfers to Subscriber's Own Contracts",
+   "default": "0",
+   "depends_on": "eval:doc.allow_balance_transfer"
+  },
+  {
+   "fieldname": "allow_third_party_transfer",
+   "fieldtype": "Check",
+   "label": "Allow Transfers to Third-Party Contracts",
+   "default": "0",
+   "depends_on": "eval:doc.allow_balance_transfer"
+  },
+  {
+   "fieldname": "allow_partial_balance_transfer",
+   "fieldtype": "Check",
+   "label": "Allow Partial Balance Transfers",
+   "default": "0",
+   "depends_on": "eval:doc.allow_balance_transfer && (doc.allow_own_contract_transfer || doc.allow_third_party_transfer)"
   },
   {
    "fieldname": "refinancing_tab",

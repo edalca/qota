@@ -19,14 +19,15 @@ from frappe.utils import add_days, flt, getdate
 from qota.billing.doctype.service_charge.service_charge import materialize_monthly_bill_late_surcharges
 from qota.billing.doctype.service_charge_type.service_charge_type import ensure_native_charge_types
 from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import (
-	consume_advance_fifo,
 	get_contract_advance_balance,
+	get_contract_available_credit_balance,
+	get_contract_balance,
 )
 from qota.collections.doctype.debt_refinancing.debt_refinancing import (
 	expire_overdue_proposals,
 	generate_due_installments,
 )
-from qota.governance.doctype.contract_service.contract_service import activate_service
+from qota.governance.doctype.contract_service.contract_service import activate_service, terminate_service
 from qota.governance.doctype.service_contract.service_contract import close_contract
 from qota.governance.doctype.service_status_cycle.service_status_cycle import execute_suspension
 from qota.governance.service_policy_weekdays import WEEKDAY_NAMES
@@ -77,6 +78,8 @@ class CollectionsConcurrencyDatabaseTests(unittest.TestCase):
 		cs = frappe.get_single("Collections Settings")
 		cs.allow_partial_payments = 0
 		cs.enable_change_calculation = 0
+		cs.available_credit_application = "Automatic"
+		cs.allow_balance_transfer = 0
 		cs.installment_due_days = 15
 		cs.require_down_payment = 0
 		cs.minimum_down_payment_percentage = 0
@@ -302,159 +305,110 @@ class CollectionsConcurrencyDatabaseTests(unittest.TestCase):
 		dle_row = frappe.db.get_value("Debt Ledger Entry", dle, ["paid_amount", "outstanding_amount", "status"], as_dict=True)
 		self.assertEqual((flt(dle_row.paid_amount), flt(dle_row.outstanding_amount), dle_row.status), (100.0, 0.0, "Paid"))
 
-	# 2. Double simultaneous application of the same FIFO advance lot
-	def test_02_concurrent_double_fifo_advance_application(self):
-		c, cs, _st = self._make_contract_with_service(100)
-		dle1 = self._fine(c.name, cs.name, posting_date="2026-02-10")
-		dle2 = self._fine(c.name, cs.name, posting_date="2026-03-10")
-		receipt_name = self._deposit_advance(c.name, 100)
+	def _draft_balance_operation(self, contract, operation, amount=100, **values):
+		return frappe.get_doc({
+			"doctype": "Advance Operation", "operation_type": operation,
+			"service_contract": contract, "amount": amount,
+			"authorization_reference": "Subscriber requested in person",
+			"reason": "Concurrent balance operation", **values,
+		}).insert()
 
-		def apply_to(target_dle):
-			op = frappe.get_doc(
-				{
-					"doctype": "Advance Operation",
-					"operation_type": "Application",
-					"authorization_reference": "Subscriber requested in person",
-					"service_contract": c.name,
-					"posting_date": "2026-03-12",
-					"allocations": [{"debt_ledger_entry": target_dle, "applied_amount": 100}],
-					"reason": "Concurrent apply",
-				}
-			).insert(ignore_permissions=True)
-			op.submit()
-			return op.name
+	def _draft_credit_receipt(self, contract, debt, amount=100):
+		return frappe.get_doc({
+			"doctype": "Payment Receipt", "service_contract": contract, "payment_date": "2026-03-12",
+			"mode_of_payment": "Cash", "payment_items": [{"debt_ledger_entry": debt, "amount": amount}],
+		}).insert()
 
-		ra, rb = _run_two_threads_isolated(self.site, lambda: apply_to(dle1), lambda: apply_to(dle2))
-		ok_count = sum(1 for r in (ra, rb) if r[0] == "ok")
-		self.assertEqual(ok_count, 1, f"Expected exactly 1 success, got {ra}, {rb}")
-		self.assertEqual(ra[0], "ok", (ra, rb))
-		self.assertTrue(rb[1].startswith("ValidationError:"), (ra, rb))
-		self.assertTrue(any(reason in rb[1] for reason in ("Settle older", "Insufficient eligible")), rb)
+	def _enable_transfers(self):
+		settings = frappe.get_single("Collections Settings")
+		settings.allow_balance_transfer = 1
+		settings.allow_third_party_transfer = 1
+		settings.save()
 		frappe.db.commit()
-		self.assertEqual(get_contract_advance_balance(c.name), Decimal("0.00"))
-		self.assertEqual(frappe.db.get_value("Debt Ledger Entry", dle1, "outstanding_amount"), 0)
-		self.assertEqual(frappe.db.get_value("Debt Ledger Entry", dle2, "outstanding_amount"), 100)
-		entries = frappe.get_all(
-			"Advance Ledger Entry",
-			filters={"service_contract": c.name},
-			fields=["name", "entry_kind", "amount", "remaining_amount", "pool_balance_after",
-				"origin_payment_receipt", "source_credit_entry", "debt_ledger_entry", "reference_name"],
-			order_by="posting_datetime asc, name asc",
-		)
-		self.assertEqual(len(entries), 2)
-		credit, debit = entries
-		self.assertEqual((credit.entry_kind, credit.reference_name, credit.amount, credit.remaining_amount),
-			("Credit", receipt_name, 100, 0))
-		self.assertEqual((debit.entry_kind, debit.reference_name, debit.amount, debit.pool_balance_after),
-			("Debit", ra[1], 100, 0))
-		self.assertEqual((debit.origin_payment_receipt, debit.source_credit_entry, debit.debt_ledger_entry),
-			(receipt_name, credit.name, dle1))
-		self.assertEqual(frappe.db.count("Advance Operation", {"service_contract": c.name}), 1)
 
-	def test_02_application_on_different_contracts_locks_only_its_own_balance(self):
-		from qota.collections.doctype.advance_operation import advance_operation
+	def test_concurrent_receipts_cannot_spend_the_same_available_credit_lot(self):
+		contract, service, _ = self._make_contract_with_service(100)
+		_, monthly = self._make_monthly_dle(contract.name)
+		fine = self._fine(contract.name, service.name)
+		deposit = self._deposit_advance(contract.name, 100)
+		self._draft_balance_operation(contract.name, "Conversion").submit()
+		drafts = [self._draft_credit_receipt(contract.name, debt) for debt in (monthly, fine)]
+		frappe.db.commit()
+
+		results = _run_two_threads_isolated(self.site, *[
+			lambda name=draft.name: frappe.get_doc("Payment Receipt", name).submit().name
+			for draft in drafts
+		])
+		frappe.db.commit()
+		self.assertEqual(sorted(result[0] for result in results), ["err", "ok"], results)
+		self.assertIn("receipt changed", next(result[1] for result in results if result[0] == "err"))
+		self.assertEqual(get_contract_available_credit_balance(contract.name), 0)
+		self.assertEqual(
+			sorted(frappe.db.get_value("Debt Ledger Entry", debt, "outstanding_amount") for debt in (monthly, fine)),
+			[0, 100],
+		)
+		cost = frappe.db.get_value("Advance Ledger Entry", {
+			"service_contract": contract.name, "movement_type": "Credit Application",
+		}, ["amount", "origin_payment_receipt", "source_credit_entry"], as_dict=True)
+		self.assertEqual((cost.amount, cost.origin_payment_receipt), (100, deposit))
+		self.assertTrue(cost.source_credit_entry)
+
+	def test_available_credit_receipts_lock_only_their_own_contract(self):
+		from qota.collections.doctype.payment_receipt import payment_receipt
 
 		work = []
 		for _ in range(2):
-			contract, _service, _service_type = self._make_contract_with_service(100)
-			debt = self._fine(contract.name, _service.name)
-			receipt = self._deposit_advance(contract.name, 100)
-			draft = frappe.get_doc({
-				"doctype": "Advance Operation",
-				"service_contract": contract.name,
-				"operation_type": "Application",
-					"authorization_reference": "Subscriber requested in person",
-				"posting_date": "2026-03-12",
-				"allocations": [{"debt_ledger_entry": debt, "applied_amount": 100}],
-				"reason": "Apply distinct advances concurrently",
-			}).insert()
-			work.append((contract.name, debt, receipt, draft.name))
+			contract, service, _ = self._make_contract_with_service(100)
+			debt = self._fine(contract.name, service.name)
+			self._deposit_advance(contract.name, 100)
+			self._draft_balance_operation(contract.name, "Conversion").submit()
+			draft = self._draft_credit_receipt(contract.name, debt)
+			work.append((contract.name, debt, draft.name))
 		frappe.db.commit()
 
 		barrier = threading.Barrier(2, timeout=10)
-		validate_chronology = advance_operation.validate_chronological_settlement
+		validate_chronology = payment_receipt.validate_chronological_settlement
 
 		def validate_after_both_obligations_are_locked(*args, **kwargs):
 			if kwargs.get("for_update"):
 				barrier.wait()
 			return validate_chronology(*args, **kwargs)
 
-		with patch.object(advance_operation, "validate_chronological_settlement",
-		                  validate_after_both_obligations_are_locked):
-			results = _run_two_threads_isolated(
-				self.site,
-				lambda: frappe.get_doc("Advance Operation", work[0][3]).submit().name,
-				lambda: frappe.get_doc("Advance Operation", work[1][3]).submit().name,
-			)
+		with patch.object(payment_receipt, "validate_chronological_settlement", validate_after_both_obligations_are_locked):
+			results = _run_two_threads_isolated(self.site, *[
+				lambda name=name: frappe.get_doc("Payment Receipt", name).submit().name for _, _, name in work
+			])
 		frappe.db.commit()
-		for (contract, debt, receipt, operation), result in zip(work, results, strict=True):
-			self.assertEqual(result, ("ok", operation), results)
+		for (contract, debt, receipt), result in zip(work, results, strict=True):
+			self.assertEqual(result, ("ok", receipt), results)
 			self.assertEqual(frappe.db.get_value("Debt Ledger Entry", debt, "outstanding_amount"), 0)
-			self.assertEqual(get_contract_advance_balance(contract), 0)
-			entries = frappe.get_all(
-				"Advance Ledger Entry", filters={"service_contract": contract},
-				fields=["name", "entry_kind", "source_credit_entry", "origin_payment_receipt",
-				        "debt_ledger_entry", "reference_name", "amount", "remaining_amount", "pool_balance_after"],
-				order_by="posting_datetime asc, name asc",
-			)
-			self.assertEqual(len(entries), 2)
-			credit, debit = entries
-			self.assertEqual((credit.entry_kind, credit.reference_name, credit.remaining_amount), ("Credit", receipt, 0))
-			self.assertEqual((debit.entry_kind, debit.source_credit_entry, debit.origin_payment_receipt,
-			                  debit.debt_ledger_entry, debit.reference_name, debit.amount, debit.pool_balance_after),
-			                 ("Debit", credit.name, receipt, debt, operation, 100, 0))
+			self.assertEqual(get_contract_available_credit_balance(contract), 0)
 
-	# 3. Concurrent Transfer vs Application of the same advance balance
-	def test_03_concurrent_transfer_vs_application(self):
-		c1, _cs1, _st1 = self._make_contract_with_service(100)
-		c2, _cs2, _st2 = self._make_contract_with_service(100)
-		dle1 = self._fine(c1.name, _cs1.name)
-		self._deposit_advance(c1.name, 100)
-
-		def do_transfer():
-			op = frappe.get_doc(
-				{
-					"doctype": "Advance Operation",
-					"operation_type": "Transfer",
-					"service_contract": c1.name,
-					"destination_contract": c2.name,
-					"posting_date": "2026-02-15",
-					"amount": 100,
-					"authorization_reference": "CONC-TR",
-					"reason": "Concurrent transfer",
-				}
-			).insert(ignore_permissions=True)
-			op.submit()
-			return op.name
-
-		def do_apply():
-			op = frappe.get_doc(
-				{
-					"doctype": "Advance Operation",
-					"operation_type": "Application",
-					"authorization_reference": "Subscriber requested in person",
-					"service_contract": c1.name,
-					"posting_date": "2026-02-15",
-					"allocations": [{"debt_ledger_entry": dle1, "applied_amount": 100}],
-					"reason": "Concurrent apply",
-				}
-			).insert(ignore_permissions=True)
-			op.submit()
-			return op.name
-
-		ra, rb = _run_two_threads_isolated(self.site, do_transfer, do_apply)
-		ok_count = sum(1 for r in (ra, rb) if r[0] == "ok")
-		self.assertEqual(ok_count, 1, f"Expected exactly 1 winner, got {ra}, {rb}")
+	def test_concurrent_transfer_and_receipt_cannot_spend_the_same_credit(self):
+		self._enable_transfers()
+		source, service, _ = self._make_contract_with_service(100)
+		destination, _, _ = self._make_contract_with_service(100)
+		debt = self._fine(source.name, service.name)
+		self._deposit_advance(source.name, 100)
+		self._draft_balance_operation(source.name, "Conversion").submit()
+		transfer = self._draft_balance_operation(source.name, "Transfer", destination_contract=destination.name)
+		receipt = self._draft_credit_receipt(source.name, debt)
 		frappe.db.commit()
-		self.assertEqual(get_contract_advance_balance(c1.name), Decimal("0.00"))
-		# Conservation of value: either c2 got 100 (transfer won) OR dle1 got paid 100 (apply won), never both!
-		c2_bal = get_contract_advance_balance(c2.name)
-		dle1_out = Decimal(str(frappe.db.get_value("Debt Ledger Entry", dle1, "outstanding_amount"))).quantize(Decimal("0.01"))
-		self.assertTrue(
-			(c2_bal == Decimal("100.00") and dle1_out == Decimal("100.00"))
-			or (c2_bal == Decimal("0.00") and dle1_out == Decimal("0.00")),
-			f"Conservation violated: c2_bal={c2_bal}, dle1_out={dle1_out}",
+
+		transfer_result, receipt_result = _run_two_threads_isolated(
+			self.site,
+			lambda: frappe.get_doc("Advance Operation", transfer.name).submit().name,
+			lambda: frappe.get_doc("Payment Receipt", receipt.name).submit().name,
 		)
+		frappe.db.commit()
+		self.assertEqual(sorted([transfer_result[0], receipt_result[0]]), ["err", "ok"])
+		self.assertEqual(get_contract_balance(source.name), 0)
+		if transfer_result[0] == "ok":
+			self.assertEqual(get_contract_available_credit_balance(destination.name), 100)
+			self.assertEqual(frappe.db.get_value("Debt Ledger Entry", debt, "outstanding_amount"), 100)
+		else:
+			self.assertEqual(get_contract_balance(destination.name), 0)
+			self.assertEqual(frappe.db.get_value("Debt Ledger Entry", debt, "outstanding_amount"), 0)
 
 	# 4. Two simultaneous Debt Refinancing proposals on the same contract
 	def test_04_concurrent_two_refinancing_proposals_same_contract(self):
@@ -780,23 +734,7 @@ class CollectionsConcurrencyDatabaseTests(unittest.TestCase):
 	def test_11_concurrent_contract_closure_vs_advance_deposit(self):
 		c, cs, _st = self._make_contract_with_service(50)
 		receipt = self._draft_advance(c.name, 50)
-		# Terminate service so contract is otherwise eligible to close on 2026-01-01 (no bills needed before start)
-		frappe.db.set_value("Contract Service", cs.name, {"status": "Terminated", "end_date": "2026-01-01"})
-		frappe.db.sql("DELETE FROM `tabContract Service History` WHERE parent = %s", (cs.name,))
-		frappe.get_doc(
-			{
-				"doctype": "Contract Service History",
-				"parent": cs.name,
-				"parenttype": "Contract Service",
-				"parentfield": "history",
-				"sequence_no": 1,
-				"event_type": "Termination",
-				"operational_status": "Terminated",
-				"is_accredited": 1,
-				"effective_from": "2026-01-01",
-				"effective_to": "2026-01-01",
-			}
-		).db_insert()
+		terminate_service(cs.name, "2026-01-01", "Close before service accrues")
 		frappe.db.commit()
 
 		def do_close():
@@ -814,96 +752,109 @@ class CollectionsConcurrencyDatabaseTests(unittest.TestCase):
 			sc_status == "Closed" and adv_bal > Decimal("0.00"),
 			f"Closure & advance both succeeded! status={sc_status}, adv_bal={adv_bal} ({ra}, {rb})",
 		)
-		self.assertEqual((ra[0], rb[0]), ("err", "err"))
-		self.assertIn("Draft Payment Receipt", ra[1])
-		self.assertIn("estimates changed", rb[1])
+		self.assertEqual((ra[0], rb[0]), ("ok", "err"))
+		self.assertTrue(rb[1].startswith("ValidationError:"), rb)
 		self.assertEqual(adv_bal, 0)
+		self.assertEqual(sc_status, "Closed")
 		self.assertEqual(frappe.db.get_value("Payment Receipt", receipt.name, "docstatus"), 0)
-		frappe.delete_doc("Payment Receipt", receipt.name)
+		self._enable_transfers()
 		source, _, _ = self._make_contract_with_service(50)
+		destination, destination_service, _ = self._make_contract_with_service(50)
+		terminate_service(destination_service.name, "2026-01-01", "Close before service accrues")
 		self._deposit_advance(source.name, 50)
 
 		def transfer_in():
 			return frappe.get_doc({
 				"doctype": "Advance Operation", "operation_type": "Transfer",
-				"service_contract": source.name, "destination_contract": c.name, "amount": 50,
+				"service_contract": source.name, "destination_contract": destination.name, "amount": 50,
 				"authorization_reference": "Subscriber requested in person", "reason": "Transfer available balance",
 			}).insert().submit().name
 
-		closure, transfer = _run_two_threads_isolated(self.site, do_close, transfer_in)
+		closure, transfer = _run_two_threads_isolated(
+			self.site, lambda: close_contract(destination.name, reason="Concurrent closure"), transfer_in,
+		)
 		frappe.db.commit()
 		self.assertEqual(sum(result[0] == "ok" for result in (closure, transfer)), 1, (closure, transfer))
 		failed = transfer if closure[0] == "ok" else closure
 		self.assertTrue(failed[1].startswith("ValidationError:"), failed)
 		self.assertEqual(
-			(frappe.db.get_value("Service Contract", c.name, "status"), get_contract_advance_balance(c.name)),
+			(frappe.db.get_value("Service Contract", destination.name, "status"),
+			 get_contract_available_credit_balance(destination.name)),
 			("Closed", 0) if closure[0] == "ok" else ("Active", 50),
 		)
 
 
-	def _application(self, contract, debt, *, submit=True):
-		operation = frappe.get_doc({
-			"doctype": "Advance Operation", "operation_type": "Application",
-			"service_contract": contract, "authorization_reference": "Subscriber requested in person",
-			"allocations": [{"debt_ledger_entry": debt, "applied_amount": 100}],
-			"reason": "Apply available advance to outstanding fine",
-		}).insert()
-		return operation.submit().name if submit else operation.name
+	def test_monthly_bill_and_conversion_compete_for_the_same_advance(self):
+		contract, _, _ = self._make_contract_with_service(100)
+		receipt = self._deposit_advance(contract.name, 100)
+		conversion = self._draft_balance_operation(contract.name, "Conversion")
+		frappe.db.commit()
+		billed, converted = _run_two_threads_isolated(
+			self.site,
+			lambda: self._make_monthly_dle(contract.name, commit=False)[1],
+			lambda: frappe.get_doc("Advance Operation", conversion.name).submit().name,
+		)
+		frappe.db.commit()
+		self.assertEqual(billed[0], "ok", (billed, converted))
+		self.assertEqual(get_contract_advance_balance(contract.name), 0)
+		movement = frappe.db.get_value("Advance Ledger Entry", {
+			"service_contract": contract.name, "entry_kind": "Debit",
+		}, ["movement_type", "amount", "origin_payment_receipt"], as_dict=True)
+		self.assertEqual((movement.amount, movement.origin_payment_receipt), (100, receipt))
+		if converted[0] == "ok":
+			self.assertEqual(movement.movement_type, "Conversion Out")
+			self.assertEqual(frappe.db.get_value("Debt Ledger Entry", billed[1], "outstanding_amount"), 100)
+			self.assertEqual(get_contract_available_credit_balance(contract.name), 100)
+		else:
+			self.assertTrue(converted[1].startswith("ValidationError:"), converted)
+			self.assertEqual(movement.movement_type, "Automatic Application")
+			self.assertEqual(frappe.db.get_value("Debt Ledger Entry", billed[1], "advance_applied_amount"), 100)
+			self.assertEqual(get_contract_balance(contract.name), 0)
 
-	def test_monthly_bill_competes_with_application_on_same_lot(self):
-		for _ in range(3):
-			contract, service, _ = self._make_contract_with_service(100)
-			fine = self._fine(contract.name, service.name)
-			receipt = self._deposit_advance(contract.name, 100)
-			draft = self._application(contract.name, fine, submit=False)
-			frappe.db.commit()
-			billed, applied = _run_two_threads_isolated(
-				self.site,
-				lambda: self._make_monthly_dle(contract.name, commit=False)[1],
-				lambda: frappe.get_doc("Advance Operation", draft).submit().name,
-			)
-			frappe.db.commit()
-			self.assertEqual(billed[0], "ok", (billed, applied))
-			if applied[0] == "err":
-				self.assertIn("Insufficient eligible advance balance", applied[1])
-			entries = frappe.get_all("Advance Ledger Entry", filters={"service_contract": contract.name},
-				fields=["name", "entry_kind", "amount", "debt_ledger_entry", "origin_payment_receipt",
-					"source_credit_entry", "remaining_amount", "pool_balance_after"],
-				order_by="posting_datetime asc, name asc")
-			self.assertEqual(len(entries), 2)
-			credit, debit = entries
-			self.assertEqual((credit.remaining_amount, debit.amount, debit.pool_balance_after), (0, 100, 0))
-			self.assertEqual((debit.origin_payment_receipt, debit.source_credit_entry), (receipt, credit.name))
-			expected = fine if applied[0] == "ok" else billed[1]
-			self.assertEqual(debit.debt_ledger_entry, expected)
-			for debt in (fine, billed[1]):
-				self.assertEqual(frappe.db.get_value("Debt Ledger Entry", debt,
-					["paid_amount", "outstanding_amount"]), (0, 0 if debt == expected else 100))
-			self.assertEqual(frappe.db.count("Payment Receipt", {"service_contract": contract.name}), 1)
+	def test_concurrent_transfers_and_refunds_allow_only_one_withdrawal(self):
+		self._enable_transfers()
+		for second_operation in ("Transfer", "Refund"):
+			with self.subTest(second_operation=second_operation):
+				source, _, _ = self._make_contract_with_service(100)
+				destinations = [self._make_contract_with_service(100)[0] for _ in range(2)]
+				self._deposit_advance(source.name, 100)
+				first = self._draft_balance_operation(source.name, "Transfer", destination_contract=destinations[0].name)
+				second = self._draft_balance_operation(
+					source.name, second_operation,
+					**({"destination_contract": destinations[1].name} if second_operation == "Transfer" else {}),
+				)
+				frappe.db.commit()
+				results = _run_two_threads_isolated(self.site, *[
+					lambda name=name: frappe.get_doc("Advance Operation", name).submit().name
+					for name in (first.name, second.name)
+				])
+				frappe.db.commit()
+				self.assertEqual(sorted(result[0] for result in results), ["err", "ok"], results)
+				self.assertEqual(get_contract_balance(source.name), 0)
+				transferred = sum(get_contract_available_credit_balance(dest.name) for dest in destinations)
+				outflow = frappe.db.get_value("Advance Operation", second.name, "cash_outflow") if (
+					second_operation == "Refund" and results[1][0] == "ok"
+				) else 0
+				self.assertEqual(transferred + outflow, 100)
 
-	def test_application_competes_with_refund(self):
-		for _ in range(3):
-			contract, service, _ = self._make_contract_with_service(100)
-			debt = self._fine(contract.name, service.name)
-			self._deposit_advance(contract.name, 100)
-			draft = self._application(contract.name, debt, submit=False)
-			refund = frappe.get_doc({
-				"doctype": "Advance Operation", "operation_type": "Refund", "service_contract": contract.name,
-				"amount": 100, "authorization_reference": "Subscriber requested in person", "reason": "Refund",
-			}).insert()
-			frappe.db.commit()
-			application, repayment = _run_two_threads_isolated(
-				self.site,
-				lambda: frappe.get_doc("Advance Operation", draft).submit().name,
-				lambda: frappe.get_doc("Advance Operation", refund.name).submit().name,
-			)
-			frappe.db.commit()
-			self.assertEqual(sum(result[0] == "ok" for result in (application, repayment)), 1)
-			rejected = repayment if application[0] == "ok" else application
-			self.assertTrue(rejected[1].startswith("ValidationError:"), rejected)
-			self.assertEqual(get_contract_advance_balance(contract.name), 0)
-			self.assertEqual(frappe.db.get_value("Debt Ledger Entry", debt, "outstanding_amount"),
-				0 if application[0] == "ok" else 100)
+	def test_reversal_and_receipt_cannot_both_spend_converted_credit(self):
+		contract, service, _ = self._make_contract_with_service(100)
+		debt = self._fine(contract.name, service.name)
+		self._deposit_advance(contract.name, 100)
+		conversion = self._draft_balance_operation(contract.name, "Conversion").submit()
+		receipt = self._draft_credit_receipt(contract.name, debt)
+		frappe.db.commit()
+		reversal, settled = _run_two_threads_isolated(
+			self.site,
+			lambda: frappe.get_doc("Advance Operation", conversion.name).cancel().name,
+			lambda: frappe.get_doc("Payment Receipt", receipt.name).submit().name,
+		)
+		frappe.db.commit()
+		self.assertEqual(sorted([reversal[0], settled[0]]), ["err", "ok"], (reversal, settled))
+		self.assertEqual(get_contract_available_credit_balance(contract.name), 0)
+		self.assertEqual(get_contract_advance_balance(contract.name), 100 if reversal[0] == "ok" else 0)
+		self.assertEqual(frappe.db.get_value("Debt Ledger Entry", debt, "outstanding_amount"),
+			100 if reversal[0] == "ok" else 0)
 
 	def test_receipt_deposit_and_monthly_consumption_remain_consistent(self):
 		for _ in range(3):
@@ -941,33 +892,35 @@ class CollectionsConcurrencyDatabaseTests(unittest.TestCase):
 			self.assertEqual(frappe.db.get_value("Debt Ledger Entry", billed[1], "advance_applied_amount"), 100)
 			self.assertEqual(get_contract_advance_balance(contract.name), 0)
 
-	def test_application_rollback_restores_lots_and_obligation(self):
-		from qota.collections.doctype.advance_operation import advance_operation
+	def test_available_credit_payment_rollback_restores_exact_lot_and_obligation(self):
+		from qota.collections.doctype.payment_receipt import payment_receipt
 
-		for _ in range(3):
-			contract, service, _ = self._make_contract_with_service(100)
-			debt = self._fine(contract.name, service.name)
-			self._deposit_advance(contract.name, 100)
-			draft = self._application(contract.name, debt, submit=False)
-			frappe.db.commit()
-			settlement = advance_operation.apply_dle_settlement
+		contract, service, _ = self._make_contract_with_service(100)
+		debt = self._fine(contract.name, service.name)
+		self._deposit_advance(contract.name, 100)
+		self._draft_balance_operation(contract.name, "Conversion").submit()
+		draft = self._draft_credit_receipt(contract.name, debt)
+		frappe.db.commit()
+		settlement = payment_receipt.apply_dle_settlement
 
-			def interrupt(name, **kwargs):
-				if name == debt:
-					self.assertEqual(frappe.db.count("Advance Ledger Entry", {
-						"service_contract": contract.name, "entry_kind": "Debit",
-					}), 1)
-					raise RuntimeError("Injected failure before DLE settlement")
-				return settlement(name, **kwargs)
+		def interrupt(name, **kwargs):
+			if name == debt:
+				self.assertEqual(frappe.db.count("Advance Ledger Entry", {
+					"service_contract": contract.name, "movement_type": "Credit Application",
+				}), 1)
+				raise RuntimeError("Injected failure before DLE settlement")
+			return settlement(name, **kwargs)
 
-			with patch.object(advance_operation, "apply_dle_settlement", interrupt):
-				result, other = _run_two_threads_isolated(
-					self.site, lambda: frappe.get_doc("Advance Operation", draft).submit().name, lambda: None,
-				)
-			frappe.db.commit()
-			self.assertEqual(result, ("err", "RuntimeError: Injected failure before DLE settlement"))
-			self.assertEqual(other, ("ok", None))
-			self.assertEqual(get_contract_advance_balance(contract.name), 100)
-			self.assertEqual(frappe.db.get_value("Debt Ledger Entry", debt, "outstanding_amount"), 100)
-			self.assertEqual(frappe.db.get_value("Advance Operation", draft, "docstatus"), 0)
-			self.assertEqual(frappe.db.count("Advance Ledger Entry", {"service_contract": contract.name}), 1)
+		with patch.object(payment_receipt, "apply_dle_settlement", interrupt):
+			result, other = _run_two_threads_isolated(
+				self.site, lambda: frappe.get_doc("Payment Receipt", draft.name).submit().name, lambda: None,
+			)
+		frappe.db.commit()
+		self.assertEqual(result, ("err", "RuntimeError: Injected failure before DLE settlement"))
+		self.assertEqual(other, ("ok", None))
+		self.assertEqual(get_contract_available_credit_balance(contract.name), 100)
+		self.assertEqual(frappe.db.get_value("Debt Ledger Entry", debt, "outstanding_amount"), 100)
+		self.assertEqual(frappe.db.get_value("Payment Receipt", draft.name, "docstatus"), 0)
+		self.assertEqual(frappe.db.count("Advance Ledger Entry", {
+			"service_contract": contract.name, "movement_type": "Credit Application",
+		}), 0)

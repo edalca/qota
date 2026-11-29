@@ -2,6 +2,48 @@
 // For license information, please see license.txt
 
 frappe.ui.form.on("Service Rate", {
+	async validate(frm) {
+		if (frm.doc.docstatus !== 0 || frm.doc.retroactive_confirmed) return;
+		const response = await frappe.call({
+			method: "qota.billing.doctype.service_rate.service_rate.preview_rate_retroactivity",
+			args: { rate: frm.doc },
+			freeze: true,
+		});
+		if (!response.message?.requires_confirmation) {
+			await frm.set_value("retroactive_confirmed", 0);
+			return;
+		}
+		const confirmed = await new Promise((resolve) => {
+			frappe.confirm(
+				__("This rate affects periods already billed. Apply it retroactively and open a Billing Regularization?"),
+				() => resolve(true),
+				() => resolve(false),
+			);
+		});
+		await frm.set_value("retroactive_confirmed", confirmed ? 1 : 0);
+		if (!confirmed) frappe.validated = false;
+	},
+
+	async before_submit(frm) {
+		if (!frm.doc.retroactive_confirmed) await frm.events.validate(frm);
+	},
+
+	async on_submit(frm) {
+		if (!frm.doc.retroactive_confirmed) return;
+		const operation = await frm.events.get_rate_regularization(frm);
+		if (operation) frappe.set_route("Form", "Billing Regularization", operation.name);
+	},
+
+	async get_rate_regularization(frm) {
+		const operations = await frappe.db.get_list("Billing Regularization", {
+			filters: { service_rate: frm.doc.name, docstatus: ["!=", 2] },
+			fields: ["name"],
+			order_by: "creation asc",
+			limit: 1,
+		});
+		return operations[0];
+	},
+
 	onload: function (frm) {
 		frm.set_query("service_category", function () {
 			const filters = { is_active: 1 };
@@ -21,6 +63,12 @@ frappe.ui.form.on("Service Rate", {
 	},
 
 	refresh: function (frm) {
+		if (frm.doc.docstatus === 1 && frm.doc.retroactive_confirmed) {
+			frm.add_custom_button(__("Open Billing Regularization"), async () => {
+				const operation = await frm.events.get_rate_regularization(frm);
+				if (operation) frappe.set_route("Form", "Billing Regularization", operation.name);
+			}, __("Actions"));
+		}
 		if (
 			frm.doc.docstatus === 1 &&
 			frm.doc.rate_scope === "Individual" &&
@@ -78,7 +126,26 @@ frappe.ui.form.on("Service Rate", {
 		}
 	},
 
+	reset_retroactive_confirmation(frm) {
+		if (frm.doc.docstatus === 0 && frm.doc.retroactive_confirmed) {
+			frm.set_value("retroactive_confirmed", 0);
+		}
+	},
+
+	effective_from(frm) {
+		frm.events.reset_retroactive_confirmation(frm);
+	},
+
+	effective_to(frm) {
+		frm.events.reset_retroactive_confirmation(frm);
+	},
+
+	billing_basis(frm) {
+		frm.events.reset_retroactive_confirmation(frm);
+	},
+
 	rate_scope: function (frm) {
+		frm.events.reset_retroactive_confirmation(frm);
 		if (frm.doc.rate_scope === "Standard") {
 			frm.set_value("contract_service", "");
 		} else {
@@ -87,6 +154,7 @@ frappe.ui.form.on("Service Rate", {
 	},
 
 	service_category: function (frm) {
+		frm.events.reset_retroactive_confirmation(frm);
 		if (frm.doc.service_category && !frm.doc.service_type) {
 			frappe.db.get_value("Service Category", frm.doc.service_category, "service_type").then((r) => {
 				if (r.message && r.message.service_type) {
@@ -97,6 +165,7 @@ frappe.ui.form.on("Service Rate", {
 	},
 
 	contract_service: function (frm) {
+		frm.events.reset_retroactive_confirmation(frm);
 		if (frm.doc.contract_service) {
 			frappe.db.get_value("Contract Service", frm.doc.contract_service, "service_type").then((r) => {
 				if (r.message && r.message.service_type) {

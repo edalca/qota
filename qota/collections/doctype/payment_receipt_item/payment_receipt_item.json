@@ -12,16 +12,19 @@
   "original_outstanding",
   "amount",
   "cash_portion",
+  "available_credit_portion",
   "advance_portion",
   "is_partial_payment",
   "due_date",
   "debt_ledger_entry",
+  "monthly_bill_group",
   "balance",
   "column_break_mfuj",
   "view_details",
   "billing_details",
   "requested_advance_amount",
-  "advance_authorization_reference"
+  "advance_authorization_reference",
+  "regularization_group"
  ],
  "fields": [
   {
@@ -31,7 +34,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Payment Concept",
-   "options": "Connection Fee\nMonthly Fee\nLate Fee\nReconnection Fee\nOther Fee\nService Fine\nSurcharge\nRefinancing Down Payment\nRefinancing Installment\nRefinancing Capital Payment\nRefinancing Early Settlement\nPayment Difference\nRegularization Adjustment\nMonthly Advance\nDown Payment\nEarly Installment Payment\nCapital Payment\nEarly Full Settlement",
+   "options": "Connection Fee\nMonthly Fee\nLate Fee\nReconnection Fee\nOther Fee\nService Fine\nSurcharge\nRefinancing Down Payment\nRefinancing Installment\nRefinancing Capital Payment\nRefinancing Early Settlement\nPayment Difference\nRegularization Adjustment\nMonthly Advance\nDown Payment\nEarly Installment Payment\nCapital Payment\nEarly Full Settlement\nLate Payment Surcharge",
    "read_only": 1
   },
   {
@@ -65,6 +68,13 @@
    "read_only": 1
   },
   {
+   "fieldname": "available_credit_portion",
+   "fieldtype": "Currency",
+   "label": "Available Credit Applied",
+   "read_only": 1,
+   "default": "0"
+  },
+  {
    "default": "0",
    "fieldname": "advance_portion",
    "fieldtype": "Currency",
@@ -91,6 +101,14 @@
    "label": "Debt Ledger Entry",
    "options": "Debt Ledger Entry",
    "read_only": 1
+  },
+  {
+   "fieldname": "monthly_bill_group",
+   "fieldtype": "Link",
+   "label": "Monthly Bill",
+   "options": "Monthly Bill",
+   "read_only": 1,
+   "hidden": 1
   },
   {
    "columns": 2,
@@ -142,13 +160,22 @@
    "read_only": 1,
    "hidden": 1,
    "no_copy": 1
+  },
+  {
+   "fieldname": "regularization_group",
+   "fieldtype": "Link",
+   "hidden": 1,
+   "label": "Regularization Group",
+   "no_copy": 1,
+   "options": "Billing Regularization",
+   "read_only": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "istable": 1,
  "links": [],
- "modified": "2026-11-27 10:14:09.985729",
+ "modified": "2026-11-29 03:25:00.000000",
  "modified_by": "Administrator",
  "module": "Collections",
  "name": "Payment Receipt Item",

@@ -52,6 +52,7 @@
   "captured_at",
   "captured_by",
   "capture_fingerprint",
+  "obligation_revision",
   "obligations_tab",
   "settled_section",
   "settled_debts",
@@ -395,6 +396,13 @@
    "fieldtype": "Data",
    "hidden": 1,
    "label": "Capture Fingerprint",
+   "read_only": 1
+  },
+  {
+   "fieldname": "obligation_revision",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Obligation Revision",
    "read_only": 1
   },
   {

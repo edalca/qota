@@ -12,7 +12,11 @@ from frappe import _
 from frappe.utils import cint, date_diff, flt, getdate, nowdate
 
 from qota.billing.doctype.service_charge.service_charge import project_monthly_bill_late_surcharges
-from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import has_live_reservation
+from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
+	get_monthly_bill_obligations,
+	get_operative_monthly_bill,
+	has_live_reservation,
+)
 from qota.common.dates import local_now
 from qota.common.money import get_currency_quantum, to_decimal
 
@@ -63,6 +67,7 @@ def get_data(filters):
 			"name",
 			"service_contract",
 			"entry_type",
+			"monthly_bill", "is_independent_charge", "reference_name", "reference_doctype",
 			"outstanding_amount",
 			"due_date",
 			"is_reserved",
@@ -140,7 +145,10 @@ def get_data(filters):
 		}
 		return grouped_data[cid]
 
+	projected_bills = set()
 	for d in entries:
+		if to_decimal(d.outstanding_amount, quantum) <= zero:
+			continue
 		row = _ensure_row(d.service_contract)
 		if not row:
 			continue
@@ -164,8 +172,12 @@ def get_data(filters):
 			else:
 				row["range_4"] = (row["range_4"] + amount).quantize(quantum)
 
-		if include_projected and d.entry_type == "Monthly Fee" and days > 0:
-			for proj in project_monthly_bill_late_surcharges(d.name, report_date):
+		bill = get_operative_monthly_bill(d)
+		if include_projected and bill and bill not in projected_bills and days > 0:
+			projected_bills.add(bill)
+			original = next((entry.name for entry in get_monthly_bill_obligations(bill, operative_only=True)
+			                 if entry.entry_type == "Monthly Fee"), None)
+			for proj in project_monthly_bill_late_surcharges(original, report_date):
 				row["projected_surcharges"] = (
 					row["projected_surcharges"] + to_decimal(proj["amount"], quantum)
 				).quantize(quantum)

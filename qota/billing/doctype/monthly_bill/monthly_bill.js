@@ -27,6 +27,18 @@ frappe.ui.form.on("Monthly Bill", {
 				__("Actions"),
 			);
 		}
+		if (frm.doc.docstatus === 1 && frappe.model.can_create("Billing Regularization")) {
+			frappe.call({
+				method: "qota.billing.doctype.billing_regularization.billing_regularization.contextual_actions",
+				args: { doctype: frm.doctype, name: frm.doc.name },
+			}).then(({ message }) => {
+				for (const mode of message || []) {
+					frm.add_custom_button(__(mode), () => frappe.new_doc("Billing Regularization", {
+						mode, monthly_bill: frm.doc.name, service_contract: frm.doc.service_contract,
+					}), __("Actions"));
+				}
+			});
+		}
 	},
 
 	billing_cycle(frm) {

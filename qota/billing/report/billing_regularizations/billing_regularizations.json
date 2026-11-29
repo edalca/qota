@@ -1,0 +1,24 @@
+{
+ "doctype": "Report",
+ "name": "Billing Regularizations",
+ "report_name": "Billing Regularizations",
+ "module": "Billing",
+ "ref_doctype": "Billing Regularization",
+ "report_type": "Script Report",
+ "is_standard": "Yes",
+ "add_total_row": 0,
+ "roles": [
+  {
+   "role": "System Manager"
+  },
+  {
+   "role": "Billing Manager"
+  },
+  {
+   "role": "Collections Manager"
+  },
+  {
+   "role": "Auditor"
+  }
+ ]
+}

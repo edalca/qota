@@ -40,6 +40,10 @@ _IMMUTABLE_IDENTITY_FIELDS = (
 	"installment_number",
 	"scheduled_date",
 	"scheduled_period",
+	"monthly_bill",
+	"is_independent_charge",
+	"regularization_charge_key",
+	"regularization_voided",
 )
 
 _PAYMENT_STATUS_DOCTYPES = (
@@ -58,6 +62,9 @@ def on_doctype_update():
 	frappe.db.add_index(
 		"Debt Ledger Entry", ["service_contract", "entry_type", "due_date", "creation", "name"],
 		"debt_contract_chronology",
+	)
+	frappe.db.add_unique(
+		"Debt Ledger Entry", ["reference_name", "regularization_charge_key"], "regularization_charge_identity"
 	)
 
 
@@ -172,7 +179,7 @@ class DebtLedgerEntry(Document):
 			if field == "amount":
 				if to_decimal(prev_val, quantum) != to_decimal(curr_val, quantum):
 					frappe.throw(_("Debt Ledger Entry original amount is immutable."))
-			elif field == "installment_number":
+			elif field in ("installment_number", "is_independent_charge", "regularization_voided"):
 				if cint(prev_val) != cint(curr_val):
 					frappe.throw(_("Debt Ledger Entry field '{0}' is immutable.").format(field))
 			elif field == "scheduled_date":
@@ -184,6 +191,11 @@ class DebtLedgerEntry(Document):
 				frappe.throw(_("Debt Ledger Entry field '{0}' is immutable.").format(field))
 
 	def _validate_new_source(self) -> None:
+		if self.entry_type == "Regularization Adjustment":
+			self._validate_regularization_source()
+			return
+		if self.monthly_bill or self.regularization_charge_key or self.regularization_voided or cint(self.is_independent_charge):
+			frappe.throw(_("Regularization fields require a Billing Regularization source."))
 		origins = {
 			"Monthly Fee": [("Monthly Bill", "grand_total")],
 			"Connection Fee": [("Connection Bill", "amount")],
@@ -304,6 +316,39 @@ class DebtLedgerEntry(Document):
 		if frappe.db.get_value(self.doctype, identity, "name", for_update=True):
 			frappe.throw(_("An obligation already exists for this source and charge."))
 
+	def _validate_regularization_source(self) -> None:
+		if self.reference_doctype != "Billing Regularization" or not self.regularization_charge_key or self.regularization_voided:
+			frappe.throw(_("A regularization obligation requires its authorized charge identity."))
+		source = frappe.db.get_value(
+			"Billing Regularization", self.reference_name, ["docstatus", "mode"], as_dict=True, for_update=True
+		)
+		if not source or source.docstatus != 1 or source.mode != "Billing Adjustment":
+			frappe.throw(_("A regularization obligation requires a submitted Billing Adjustment."))
+		rows = frappe.db.sql(
+			"""
+			SELECT monthly_bill, delta, due_date, adjustment_kind
+			FROM `tabBilling Regularization Item`
+			WHERE parent = %s AND parenttype = 'Billing Regularization'
+			  AND service_contract = %s AND charge_key = %s AND delta > 0
+			  AND result IN ('Ready', 'Technical Error')
+			ORDER BY idx FOR UPDATE
+			""",
+			(self.reference_name, self.service_contract, self.regularization_charge_key),
+			as_dict=True,
+		)
+		quantum, _precision = get_currency_quantum()
+		if len(rows) != 1 or to_decimal(rows[0].delta, quantum) != to_decimal(self.amount, quantum):
+			frappe.throw(_("The obligation must equal the amount authorized for this regularization item."))
+		row = rows[0]
+		expected_independent = cint(row.adjustment_kind == "Independent Charge")
+		if (
+			not row.due_date
+			or getdate(row.due_date) != getdate(self.due_date)
+			or (row.monthly_bill or None) != (self.monthly_bill or None)
+			or expected_independent != cint(self.is_independent_charge)
+		):
+			frappe.throw(_("The obligation must preserve the authorized due date and monthly bill relationship."))
+
 	def _reconcile_balances(self) -> None:
 		quantum, _prec = get_currency_quantum()
 		zero = Decimal("0").quantize(quantum)
@@ -355,6 +400,8 @@ class DebtLedgerEntry(Document):
 
 	def after_insert(self) -> None:
 		self.apply_advance_payments()
+		if self.monthly_bill:
+			self.sync_reference_document_status()
 		self._record_settlement_delta()
 
 	def on_update(self) -> None:
@@ -442,6 +489,11 @@ class DebtLedgerEntry(Document):
 
 	def sync_reference_document_status(self) -> None:
 		"""Derive the source payment status from its obligation and preserve technical execution."""
+		bills = get_operative_monthly_bills(self)
+		if bills:
+			for bill in bills:
+				sync_monthly_bill_payment_status(bill)
+			return
 		if not self.reference_doctype or not self.reference_name:
 			return
 		if self.reference_doctype not in _PAYMENT_STATUS_DOCTYPES:
@@ -547,6 +599,71 @@ class DebtLedgerEntry(Document):
 		)
 
 
+def get_operative_monthly_bill(entry) -> str | None:
+	"""Return the invoice grouped with this obligation in ordinary settlement."""
+	if entry.get("entry_type") == "Monthly Fee" and entry.get("reference_doctype") == "Monthly Bill":
+		return entry.get("reference_name")
+	if entry.get("entry_type") == "Regularization Adjustment" and not cint(entry.get("is_independent_charge")):
+		return entry.get("monthly_bill")
+	return None
+
+
+def get_operative_monthly_bills(entry) -> list[str]:
+	"""Locate the open invoice related to an obligation, if any."""
+	bill = get_operative_monthly_bill(entry)
+	return [bill] if bill else []
+
+
+def get_monthly_bill_obligations(monthly_bill, *, operative_only=False, for_update=False) -> list[dict]:
+	"""Read original and adjusting obligations associated with a Monthly Bill."""
+	if not monthly_bill:
+		return []
+	independent_filter = "AND COALESCE(is_independent_charge, 0) = 0" if operative_only else ""
+	return frappe.db.sql(
+		f"""
+		SELECT * FROM `tabDebt Ledger Entry`
+		WHERE docstatus != 2 AND (
+			(entry_type = 'Monthly Fee' AND reference_doctype = 'Monthly Bill' AND reference_name = %(bill)s)
+			OR (entry_type = 'Regularization Adjustment' AND monthly_bill = %(bill)s {independent_filter})
+		)
+		ORDER BY (entry_type != 'Monthly Fee'), due_date, creation, name
+		{"FOR UPDATE" if for_update else ""}
+		""",
+		{"bill": monthly_bill},
+		as_dict=True,
+	)
+
+
+def sync_monthly_bill_payment_status(monthly_bill: str) -> None:
+	"""Derive the visible settlement status from the invoice's operative obligation group."""
+	bill = frappe.db.get_value("Monthly Bill", monthly_bill, ["docstatus", "status"], as_dict=True, for_update=True)
+	if not bill or bill.docstatus != 1:
+		return
+	quantum, _precision = get_currency_quantum()
+	debts = get_monthly_bill_obligations(monthly_bill, operative_only=True, for_update=True)
+	total = sum((to_decimal(row.amount, quantum) for row in debts), Decimal("0"))
+	balance = sum((to_decimal(row.outstanding_amount, quantum) for row in debts), Decimal("0"))
+	status = "Paid" if balance == 0 else ("Unpaid" if balance == total else "Partially Paid")
+	if bill.status != status:
+		frappe.db.set_value("Monthly Bill", monthly_bill, "status", status, update_modified=False)
+
+
+def void_unsettled_debt_for_regularization(debt_name: str) -> None:
+	"""Retain the original obligation while removing a reversibly annulled charge from active balances."""
+	debt = frappe.get_doc("Debt Ledger Entry", debt_name, for_update=True)
+	quantum, _precision = get_currency_quantum()
+	if debt.docstatus == 2:
+		return
+	if debt.is_reserved or any(to_decimal(debt.get(field), quantum) for field in _SETTLEMENT_FIELDS):
+		frappe.throw(_("Obligation {0} has settlements or reservations that prevent reversal.").format(debt.name))
+	bills = get_operative_monthly_bills(debt)
+	debt.db_set({
+		"docstatus": 2, "status": "Cancelled", "outstanding_amount": 0, "regularization_voided": 1,
+	})
+	for monthly_bill in bills:
+		sync_monthly_bill_payment_status(monthly_bill)
+
+
 def clear_and_delete_debt(reference_doctype: str, reference_name: str) -> None:
 	"""Validate zero settlements and reservations under lock and delete linked Debt Ledger Entry rows."""
 	if not reference_doctype or not reference_name:
@@ -562,6 +679,7 @@ def clear_and_delete_debt(reference_doctype: str, reference_name: str) -> None:
 		FROM `tabDebt Ledger Entry`
 		WHERE reference_doctype = %s
 		  AND reference_name = %s
+		  AND docstatus != 2
 		ORDER BY name ASC
 		FOR UPDATE
 		""",
@@ -628,6 +746,9 @@ def make_debt_ledger_entry(
 	installment_number: int | None = None,
 	principal_component: float | Decimal = 0,
 	interest_component: float | Decimal = 0,
+	monthly_bill: str | None = None,
+	is_independent_charge: int = 0,
+	regularization_charge_key: str | None = None,
 ) -> DebtLedgerEntry:
 	"""Create an authoritative Debt Ledger Entry under Service Contract lock with origin enforcement."""
 	if not ref_dt or not ref_dn:
@@ -729,11 +850,22 @@ def make_debt_ledger_entry(
 			"principal_component": float(to_decimal(principal_component, quantum)),
 			"interest_component": float(to_decimal(interest_component, quantum)),
 			"is_reserved": 0,
+			"monthly_bill": monthly_bill,
+			"is_independent_charge": cint(is_independent_charge),
+			"regularization_charge_key": regularization_charge_key,
 		}
 	)
 	debt.flags._authorized_ledger_write = True
 	debt.insert(ignore_permissions=True)
 	return debt
+
+
+def period_sort_key(period: str | None) -> tuple[int, int]:
+	"""Return a sortable (year, month) key for MM-YYYY billing periods."""
+	parts = (period or "").strip().split("-")
+	if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+		return (int(parts[1]), int(parts[0]))
+	return (9999, 99)
 
 
 def has_live_reservation(entry: dict, now: datetime) -> bool:
@@ -744,26 +876,42 @@ def has_live_reservation(entry: dict, now: datetime) -> bool:
 	)
 
 
+def get_captured_debt_obligations(captures, quantum, *, lock=False, include_related=True):
+	"""Read captured obligations and, for reconnection, any subsequent operative adjustments to their invoices."""
+	debt_names = sorted({item.debt_ledger_entry for item in captures if item.get("debt_ledger_entry")})
+	if not debt_names:
+		return {}
+	debts = frappe.db.sql(
+		"""
+		SELECT * FROM `tabDebt Ledger Entry` WHERE name IN %s AND docstatus != 2 ORDER BY name
+		""" + (" FOR UPDATE" if lock else ""),
+		(tuple(debt_names),), as_dict=True,
+	)
+	obligations = {row.name: row for row in debts}
+	if len(obligations) != len(debt_names):
+		frappe.throw(_("A captured obligation is missing or cancelled."))
+	if include_related:
+		for bill in sorted({bill for row in list(obligations.values()) if (bill := get_operative_monthly_bill(row))}):
+			for row in get_monthly_bill_obligations(bill, operative_only=True, for_update=lock):
+				obligations[row.name] = row
+	return obligations
+
+
 def get_uncovered_reconnection_obligations(debt_id, allocations, quantum):
 	ref = frappe.db.get_value(
 		"Debt Ledger Entry", debt_id, ["reference_doctype", "reference_name"], as_dict=True,
 	)
 	if not ref or ref.reference_doctype != "Service Status Cycle":
 		return None, []
-	captured_names = frappe.get_all(
-		"Service Status Cycle Obligation", filters={"parent": ref.reference_name}, pluck="debt_ledger_entry",
+	captures = frappe.get_all(
+		"Service Status Cycle Obligation", filters={"parent": ref.reference_name},
+		fields=["debt_ledger_entry"],
 	)
-	if not captured_names:
-		return ref.reference_name, []
-	pending = frappe.get_all(
-		"Debt Ledger Entry",
-		filters={"name": ["in", captured_names], "outstanding_amount": [">", 0], "docstatus": ["!=", 2]},
-		fields=["name", "entry_type", "billing_period", "outstanding_amount"],
-		order_by="due_date asc",
-	)
+	pending = get_captured_debt_obligations(captures, quantum)
 	return ref.reference_name, [
-		row for row in pending if to_decimal(row.outstanding_amount, quantum) > allocations.get(row.name, 0)
+		row for key, row in pending.items() if to_decimal(row.outstanding_amount, quantum) > allocations.get(key, 0)
 	]
+
 
 def validate_chronological_settlement(
 	service_contract: str,
@@ -796,69 +944,36 @@ def _chronological_settlement_blocker(
 	if not selected_dles:
 		return
 
-	exempt_dle_ids: set[str] = set()
-	if entry_type == "Monthly Fee":
-		active_services = set(
-			frappe.get_all(
-				"Contract Service",
-				filters={"service_contract": service_contract, "status": "Active"},
-				pluck="name",
-			)
-			or []
-		)
-		if active_services:
-			exempt_rows = frappe.db.sql(
-				"""
-				SELECT DISTINCT ob.debt_ledger_entry
-				FROM `tabService Status Cycle Obligation` ob
-				INNER JOIN `tabService Status Cycle` ssc ON ssc.name = ob.parent
-				WHERE ssc.service_contract = %s
-				  AND ssc.docstatus = 1
-				  AND ssc.status IN ('Suspension Executed', 'Pending Reconnection Payment', 'Reconnection Scheduled')
-				""",
-				(service_contract,),
-				pluck="debt_ledger_entry",
-			)
-			candidate_exempt = set(exempt_rows or [])
-			if candidate_exempt:
-				for dle_name in selected_dles:
-					if dle_name in candidate_exempt:
-						continue
-					mb_name = frappe.db.get_value("Debt Ledger Entry", dle_name, "reference_name")
-					if not mb_name:
-						continue
-					mb_items = frappe.get_all(
-						"Monthly Bill Item",
-						filters={"parent": mb_name},
-						fields=["contract_service", "amount"],
-					)
-					if not mb_items:
-						exempt_dle_ids = candidate_exempt
-						break
-					bill_services = {
-						r.contract_service for r in mb_items if r.contract_service and to_decimal(r.amount, quantum) > 0
-					}
-					if bill_services & active_services:
-						exempt_dle_ids = candidate_exempt
-						break
-
-	# Without the contract index a locking table scan can lock unrelated debts.
+	related = ("Monthly Fee", "Regularization Adjustment")
+	concepts = related if entry_type in related else (entry_type,)
 	index_hint = "FORCE INDEX (debt_contract_chronology)" if for_update else ""
 	lock_clause = "FOR UPDATE" if for_update else ""
 	pending = frappe.db.sql(
 		f"""
-		SELECT name, billing_period, due_date, creation, outstanding_amount, is_reserved, reserved_until
+		SELECT name, billing_period, due_date, creation, outstanding_amount, is_reserved, reserved_until,
+		       entry_type, monthly_bill, is_independent_charge, reference_doctype, reference_name
 		FROM `tabDebt Ledger Entry` {index_hint}
-		WHERE service_contract = %s
-		  AND entry_type = %s
-		  AND outstanding_amount > 0
-		  AND docstatus != 2
-		ORDER BY due_date ASC, creation ASC, name ASC
+		WHERE service_contract = %s AND entry_type IN %s AND outstanding_amount > 0 AND docstatus != 2
+		ORDER BY due_date, creation, name
 		{lock_clause}
 		""",
-		(service_contract, entry_type),
-		as_dict=True,
+		(service_contract, concepts), as_dict=True,
 	)
+	if entry_type == "Monthly Fee":
+		pending = [row for row in pending if get_operative_monthly_bill(row)]
+	elif entry_type == "Regularization Adjustment":
+		pending = sorted(
+			(row for row in pending if not get_operative_monthly_bill(row)),
+			key=lambda row: (
+				period_sort_key(row.billing_period),
+				getdate(row.due_date) if row.due_date else date.max,
+				str(row.creation or ""),
+				row.name,
+			),
+		)
+	exempt_dle_ids = set()
+	if entry_type == "Monthly Fee":
+		exempt_dle_ids = _active_service_chronology_exemptions(service_contract, selected_dles, pending, quantum)
 
 	first_unsettled = None
 	now = local_now()
@@ -876,6 +991,38 @@ def _chronological_settlement_blocker(
 	return None
 
 
+def _active_service_chronology_exemptions(service_contract, selected, pending, quantum):
+	active_services = set(frappe.get_all(
+		"Contract Service", filters={"service_contract": service_contract, "status": "Active"}, pluck="name",
+	))
+	if not active_services:
+		return set()
+	captures = frappe.db.sql(
+		"""
+		SELECT ob.debt_ledger_entry
+		FROM `tabService Status Cycle Obligation` ob
+		JOIN `tabService Status Cycle` cycle ON cycle.name = ob.parent
+		WHERE cycle.service_contract = %s AND cycle.docstatus = 1
+		  AND cycle.status IN ('Suspension Executed', 'Pending Reconnection Payment', 'Reconnection Scheduled')
+		""",
+		(service_contract,), as_dict=True,
+	)
+	captured = set(get_captured_debt_obligations(captures, quantum))
+	if not captured:
+		return captured
+	for row in pending:
+		if row.name not in selected or row.name in captured:
+			continue
+		items = frappe.get_all(
+			"Monthly Bill Item", filters={"parent": get_operative_monthly_bill(row)}, fields=["contract_service", "amount"],
+		)
+		if not items or any(
+			item.contract_service in active_services and to_decimal(item.amount, quantum) > 0 for item in items
+		):
+			return captured
+	return set()
+
+
 def apply_dle_settlement(
 	dle_name: str,
 	*,
@@ -885,6 +1032,7 @@ def apply_dle_settlement(
 	waived_delta: Decimal | float | int = 0,
 	adjustment_delta: Decimal | float | int = 0,
 	trigger: dict | None = None,
+	allow_reserved_regularization: bool = False,
 ) -> DebtLedgerEntry:
 	"""Apply or reverse bounded settlement deltas on a Debt Ledger Entry under row lock."""
 	if not dle_name:
@@ -892,19 +1040,18 @@ def apply_dle_settlement(
 
 	quantum, _prec = get_currency_quantum()
 	doc = frappe.get_doc("Debt Ledger Entry", dle_name, for_update=True)
-	if cint(doc.docstatus) == 2 or cint(doc.is_reserved):
+	if allow_reserved_regularization and (
+		not trigger or trigger.get("doctype") != "Billing Regularization"
+		or any((paid_delta, advance_delta, refinanced_delta))
+	):
+		frappe.throw(_("A reservation exception is only permitted for an authorized regularization."))
+	if cint(doc.docstatus) == 2 or (cint(doc.is_reserved) and not allow_reserved_regularization):
 		frappe.throw(_("Cancelled or reserved obligation {0} cannot be settled.").format(dle_name))
-	doc.paid_amount = float((to_decimal(doc.paid_amount, quantum) + to_decimal(paid_delta, quantum)).quantize(quantum))
-	doc.advance_applied_amount = float(
-		(to_decimal(doc.advance_applied_amount, quantum) + to_decimal(advance_delta, quantum)).quantize(quantum)
-	)
-	doc.refinanced_amount = float(
-		(to_decimal(doc.refinanced_amount, quantum) + to_decimal(refinanced_delta, quantum)).quantize(quantum)
-	)
-	doc.waived_amount = float((to_decimal(doc.waived_amount, quantum) + to_decimal(waived_delta, quantum)).quantize(quantum))
-	doc.adjustment_credit_amount = float(
-		(to_decimal(doc.adjustment_credit_amount, quantum) + to_decimal(adjustment_delta, quantum)).quantize(quantum)
-	)
+	deltas = dict(zip(
+		_SETTLEMENT_FIELDS, (paid_delta, advance_delta, refinanced_delta, waived_delta, adjustment_delta),
+	))
+	for field, delta in deltas.items():
+		doc.set(field, float(to_decimal(doc.get(field), quantum) + to_decimal(delta, quantum)))
 	doc.flags._authorized_ledger_write = True
 	if trigger:
 		doc.flags._settlement_trigger = trigger

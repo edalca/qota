@@ -57,10 +57,13 @@ def _compute_next_period(last_end_date: date | None, curr_today: date, cycle_sta
 
 
 def _process_existing_cycles(curr_today: date) -> None:
-	"""Submit ready Draft cycles and re-attempt pending submitted cycles."""
+	"""Submit ready Draft cycles and re-attempt pending submitted cycles in open years."""
+	open_years = frappe.get_all("Billing Year", filters={"is_closed": 0}, pluck="name")
+	if not open_years:
+		return
 	draft_cycles = frappe.get_all(
 		"Billing Cycle",
-		filters={"docstatus": 0},
+		filters={"docstatus": 0, "fiscal_year": ["in", open_years]},
 		fields=["name", "earliest_billing_date", "end_date", "reading_window_days_applied"],
 		order_by="start_date asc",
 	)
@@ -84,7 +87,7 @@ def _process_existing_cycles(curr_today: date) -> None:
 
 	pending_cycles = frappe.get_all(
 		"Billing Cycle",
-		filters={"docstatus": 1, "status": "Pending"},
+		filters={"docstatus": 1, "status": "Pending", "fiscal_year": ["in", open_years]},
 		fields=["name", "earliest_billing_date", "end_date", "reading_window_days_applied"],
 		order_by="start_date asc",
 	)

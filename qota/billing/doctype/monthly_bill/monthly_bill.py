@@ -9,6 +9,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import add_days, cint, flt, formatdate, getdate, today
 
+from qota.billing.periods import EXCLUDED, PENDING, ContractPeriodEvidence, billing_period, billing_periods_between
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
 	clear_and_delete_debt,
 	make_debt_ledger_entry,
@@ -109,6 +110,8 @@ class MonthlyBill(Document):
 			frappe.throw(_("Service Contract {0} does not exist.").format(self.service_contract))
 		if cint(contract_meta.docstatus) != 1:
 			frappe.throw(_("Service Contract {0} must be submitted.").format(self.service_contract))
+		if contract_meta.status in ("Closed", "Cancelled"):
+			frappe.throw(_("Cannot generate Monthly Bills for a closed or cancelled contract."))
 		self.subscriber = contract_meta.subscriber
 		self.full_name = contract_meta.full_name
 		self.premises = contract_meta.premises
@@ -138,6 +141,8 @@ class MonthlyBill(Document):
 						formatdate(cycle.end_date),
 					)
 				)
+			if (self.fiscal_year, self.fiscal_month) != (cycle.fiscal_year, cycle.fiscal_month):
+				frappe.throw(_("Monthly Bill fiscal period must match its Billing Cycle."))
 
 	def validate_dates(self) -> None:
 		if not self.start_date or not self.end_date:
@@ -164,6 +169,8 @@ class MonthlyBill(Document):
 		"""Enforce period completion and reading window completion prior to submission."""
 		curr_today = getdate(today())
 		end_dt = getdate(self.end_date)
+		if self.fiscal_year and cint(frappe.db.get_value("Billing Year", self.fiscal_year, "is_closed")):
+			frappe.throw(_("Cannot submit a Monthly Bill in a closed Billing Year."))
 		if self.billing_cycle:
 			c_meta = frappe.db.get_value(
 				"Billing Cycle",
@@ -188,10 +195,12 @@ class MonthlyBill(Document):
 
 	def check_duplicate_cycle_or_period(self) -> None:
 		"""Prevent duplicate bills for the same Billing Cycle or overlapping dates."""
-		frappe.db.sql(
-			"SELECT name FROM `tabService Contract` WHERE name = %s FOR UPDATE",
+		contract_rows = frappe.db.sql(
+			"SELECT docstatus, status FROM `tabService Contract` WHERE name = %s FOR UPDATE",
 			(self.service_contract,),
 		)
+		if not contract_rows or contract_rows[0][0] != 1 or contract_rows[0][1] in ("Closed", "Cancelled"):
+			frappe.throw(_("Cannot generate Monthly Bills for a closed or cancelled contract."))
 		if self.billing_cycle:
 			dup_rows = frappe.db.sql(
 				"""
@@ -233,30 +242,25 @@ class MonthlyBill(Document):
 			)
 
 	def validate_sequence(self) -> None:
-		"""Ensure prior Billing Cycles with accrued active days are billed in chronological order."""
+		"""Apply the same period resolution used by the cycle, monitor, and close."""
 		start_dt = getdate(self.start_date)
-		contract_start = frappe.db.get_value("Service Contract", self.service_contract, "start_date")
-		prior_cycles = frappe.db.sql(
-			"""SELECT cycle.name, cycle.start_date, cycle.end_date FROM `tabBilling Cycle` cycle
-			   WHERE cycle.docstatus != 2 AND cycle.end_date >= %s AND cycle.end_date < %s
-			   AND NOT EXISTS (SELECT 1 FROM `tabMonthly Bill` bill
-			       WHERE bill.service_contract = %s AND bill.docstatus = 1
-			         AND bill.start_date <= cycle.start_date AND bill.end_date >= cycle.end_date)
-			   ORDER BY cycle.start_date""",
-			(contract_start, start_dt, self.service_contract), as_dict=True,
+		contract_start = getdate(frappe.db.get_value("Service Contract", self.service_contract, "start_date"))
+		evidence = ContractPeriodEvidence(self.service_contract, lock=True)
+		current = billing_period(
+			self.start_date, self.end_date, cycle=self.billing_cycle, year=self.fiscal_year, month=self.fiscal_month,
 		)
-		if not prior_cycles:
+		if evidence.classify(current, ignored_bill=self.name, existing_only=True)["state"] == EXCLUDED:
+			frappe.throw(_("An approved regularization excludes this period."))
+		if contract_start >= start_dt:
 			return
-		from qota.billing.engine import _reconstruct_service_days
-
-		services = [frappe.get_doc("Contract Service", name) for name in frappe.get_all(
-			"Contract Service", filters={"service_contract": self.service_contract}, pluck="name",
-		)]
-		for cycle in prior_cycles:
-			if any(_reconstruct_service_days(cs, getdate(cycle.start_date), getdate(cycle.end_date)) for cs in services):
+		for period in billing_periods_between(contract_start, add_days(start_dt, -1)):
+			if period["end_date"] >= start_dt:
+				continue
+			resolution = evidence.classify(period)
+			if resolution["state"] == PENDING:
 				frappe.throw(
 					_("Billing Continuity Error: Missing Monthly Bill for prior cycle {0} ({1} to {2}).").format(
-						cycle.name, formatdate(cycle.start_date), formatdate(cycle.end_date)
+						period["billing_cycle"], formatdate(period["start_date"]), formatdate(period["end_date"])
 					)
 				)
 
@@ -274,6 +278,8 @@ class MonthlyBill(Document):
 				start_date=self.start_date,
 				end_date=self.end_date,
 				billing_cycle=self.billing_cycle,
+				fiscal_year=self.fiscal_year,
+				fiscal_month=self.fiscal_month,
 			)
 
 		self.flags.billing_readings = {
@@ -369,6 +375,17 @@ class MonthlyBill(Document):
 			"meter_readings_by_service": self.flags.billing_readings or {},
 		}
 		self.db_set("billing_details_json", json.dumps(audit_payload))
+
+
+def get_pending_billing_periods(contract: str, periods: list[tuple]) -> set[str]:
+	"""Find potential future invoices without treating forecast activity as recorded evidence."""
+	evidence = ContractPeriodEvidence(contract)
+	return {
+		label for start, end, month, label, year, cycle in periods
+		if evidence.classify(
+			billing_period(start, end, year=year, month=month, cycle=cycle), existing_only=True,
+		)["state"] == PENDING
+	}
 
 
 def project_monthly_billing_breakdown(

@@ -16,6 +16,7 @@
   "column_break_3",
   "effective_from",
   "effective_to",
+  "retroactive_confirmed",
   "status",
   "end_audit_sb",
   "ended_by",
@@ -110,6 +111,13 @@
    "fieldtype": "Date",
    "label": "Effective To",
    "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "retroactive_confirmed",
+   "fieldtype": "Check",
+   "hidden": 1,
+   "label": "Retroactive Application Confirmed"
   },
   {
    "default": "Active",

@@ -39,7 +39,7 @@
             <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Contract") | e }}</td>
             <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (doc.service_contract or "—") | e }}</td>
             <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Mode of Payment") | e }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (_(doc.mode_of_payment) if doc.mode_of_payment else "—") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (_("Available Credit") if doc.available_credit_applied and not doc.net_cash_retained else _(doc.mode_of_payment) if doc.mode_of_payment else "—") | e }}</td>
         </tr>
         {% if subscriber_doc and subscriber_doc.id_number %}
         <tr>
@@ -77,13 +77,42 @@
             </tr>
         </thead>
         <tbody>
+            {% set charges = frappe.utils.parse_json(doc.late_surcharge_breakdown or "[]") %}
             {% for item in doc.payment_items %}
+            {% if item.monthly_bill_group %}
+            {% set group = doc.payment_items | selectattr("monthly_bill_group", "equalto", item.monthly_bill_group) | list %}
+            {% set concept_label = _("Monthly Fee") %}
+            {% set desc_label = item.monthly_bill_group %}
+            {% set period_label = item.billing_period or "—" %}
+            {% elif item.regularization_group %}
+            {% set group = doc.payment_items | selectattr("regularization_group", "equalto", item.regularization_group) | list %}
+            {% set concept_label = _("Regularization Adjustment") %}
+            {% set desc_label = _("Billing Adjustment {0}").format(item.regularization_group) %}
+            {% set period_label = (group[0].billing_period ~ " .. " ~ group[-1].billing_period) if (group | length > 1 and group[0].billing_period and group[-1].billing_period and group[0].billing_period != group[-1].billing_period) else (item.billing_period or "—") %}
+            {% else %}
+            {% set group = [item] %}
+            {% set concept_label = _(item.payment_concept) %}
+            {% set desc_label = item.description or "—" %}
+            {% set period_label = item.billing_period or "—" %}
+            {% endif %}
+            {% if item.name == group[0].name %}
             <tr>
-                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; font-weight: 600; background: {{ '#f9fffe' if loop.index is odd else '#ffffff' }};">{{ _(item.payment_concept) | e }}</td>
-                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; color: #636e72; background: {{ '#f9fffe' if loop.index is odd else '#ffffff' }};">{{ (item.description or "—") | e }}</td>
-                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; text-align: center; background: {{ '#f9fffe' if loop.index is odd else '#ffffff' }};">{{ (item.billing_period or "—") | e }}</td>
-                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; text-align: right; font-weight: 600; background: {{ '#f9fffe' if loop.index is odd else '#ffffff' }};">{{ frappe.utils.fmt_money(item.amount) | e }}</td>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; font-weight: 600; background: {{ '#f9fffe' if loop.index is odd else '#ffffff' }};">{{ concept_label | e }}</td>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; color: #636e72; background: {{ '#f9fffe' if loop.index is odd else '#ffffff' }};">{{ desc_label | e }}</td>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; text-align: center; background: {{ '#f9fffe' if loop.index is odd else '#ffffff' }};">{{ period_label | e }}</td>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; text-align: right; font-weight: 600; background: {{ '#f9fffe' if loop.index is odd else '#ffffff' }};">{{ frappe.utils.fmt_money(group | sum(attribute="amount")) | e }}</td>
             </tr>
+            {% if item.monthly_bill_group %}
+            {% for charge in charges | selectattr("bill", "equalto", item.monthly_bill_group) %}
+            <tr>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9;">{{ _("Late Payment Surcharge") | e }}</td>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9;">{{ charge.bill | e }}</td>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; text-align: center;">{{ charge.period | e }}</td>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; text-align: right;">{{ frappe.utils.fmt_money(charge.amount) | e }}</td>
+            </tr>
+            {% endfor %}
+            {% endif %}
+            {% endif %}
             {% endfor %}
             {% for period in doc.advance_estimated_periods %}
             <tr>
@@ -105,7 +134,7 @@
             <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.refinancing_operation_amount) | e }}</td>
         </tr>
         {% endif %}
-        {% if doc.projected_late_surcharges_total and doc.projected_late_surcharges_total > 0 %}
+        {% if doc.projected_late_surcharges_total and not doc.late_surcharge_breakdown %}
         <tr>
             <td style="width: 70%; padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; color: #636e72;">{{ _("Late Payment Surcharges") | e }}</td>
             <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.projected_late_surcharges_total) | e }}</td>
@@ -116,6 +145,18 @@
             <td style="width: 70%; padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; color: #636e72;">{{ _("Advance Applied") | e }}</td>
             <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.advance_applied_total) | e }}</td>
         </tr>
+        {% endif %}
+        {% if doc.settlement_snapshot %}
+        {% for label, value in [
+            (_("Total Settled"), doc.total_settled),
+            (_("Available Credit Applied"), doc.available_credit_applied),
+            (_("Remaining Available Credit"), doc.remaining_available_credit)
+        ] %}
+        <tr>
+            <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9;">{{ label | e }}</td>
+            <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right;">{{ frappe.utils.fmt_money(value) | e }}</td>
+        </tr>
+        {% endfor %}
         {% endif %}
         {% if doc.advance_deposit_amount and doc.advance_deposit_amount > 0 %}
         <tr>
@@ -129,17 +170,19 @@
             <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.surplus_retained_amount) | e }}</td>
         </tr>
         {% endif %}
-        {% if doc.docstatus and doc.change_returned_amount > 0 %}
+        {% if doc.docstatus and doc.mode_of_payment == "Cash" and (doc.settlement_snapshot or doc.change_returned_amount > 0) %}
         <tr>
             <td style="width: 70%; padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; color: #636e72;">{{ _("Amount Received") | e }}</td>
             <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.cash_received_amount) | e }}</td>
         </tr>
+        {% if doc.change_returned_amount > 0 %}
         <tr>
             <td style="width: 70%; padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; color: #636e72;">{{ _("Change Returned") | e }}</td>
             <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.change_returned_amount) | e }}</td>
         </tr>
         {% endif %}
-        {% if doc.advance_applied_total or doc.surplus_retained_amount %}
+        {% endif %}
+        {% if doc.advance_applied_total or doc.surplus_retained_amount or doc.settlement_snapshot %}
         <tr>
             <td style="width: 70%; padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; color: #636e72;">{{ (_("Net Amount Received") if doc.docstatus else _("Amount Due")) | e }}</td>
             <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.net_cash_retained) | e }}</td>
@@ -150,7 +193,7 @@
             <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.total_pending) | e }}</td>
         </tr>
         <tr>
-            <td style="padding: 8px 10px; font-weight: 700; text-transform: uppercase; font-size: 13px; background-color: #00b894; color: #ffffff;">{{ _("TOTAL PAID") | e }}</td>
+            <td style="padding: 8px 10px; font-weight: 700; text-transform: uppercase; font-size: 13px; background-color: #00b894; color: #ffffff;">{{ (_("Total Payment and Advances") if doc.settlement_snapshot else _("TOTAL PAID")) | e }}</td>
             <td style="padding: 8px 10px; text-align: right; font-weight: 800; font-size: 16px; background-color: #00b894; color: #ffffff;">{{ frappe.utils.fmt_money(doc.total_to_pay) | e }}</td>
         </tr>
     </table>

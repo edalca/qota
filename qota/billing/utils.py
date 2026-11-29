@@ -12,8 +12,9 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, add_months, cint, getdate, today
 
-from qota.governance.contract_closure import get_currency_quantum
-from qota.billing.engine import _reconstruct_service_days, build_contract_bill_payload
+from qota.billing.engine import build_contract_bill_payload
+from qota.billing.periods import PENDING, ContractPeriodEvidence, billing_period, billing_periods_between
+from qota.common.money import get_currency_quantum
 
 
 _BILL_ACTION_ROLES = ("System Manager", "Billing Manager", "Billing User")
@@ -208,12 +209,7 @@ def get_billing_gaps():
 		fields=["name", "full_name", "start_date"],
 	)
 
-	existing_bills = frappe.get_all(
-		"Monthly Bill",
-		filters={"docstatus": ["!=", 2]},
-		fields=["service_contract", "billing_cycle", "start_date", "end_date"],
-	)
-
+	evidence_by_contract = {c.name: ContractPeriodEvidence(c.name) for c in contracts}
 	gaps = []
 	for cycle in cycles:
 		earliest = getdate(
@@ -222,47 +218,26 @@ def get_billing_gaps():
 		)
 		if earliest > curr_today:
 			continue
-
-		c_start = getdate(cycle.start_date)
-		c_end = getdate(cycle.end_date)
-
-		for c in contracts:
-			if getdate(c.start_date) > c_end:
+		period = billing_period(
+			cycle.start_date, cycle.end_date, cycle=cycle.name, year=cycle.fiscal_year, month=cycle.fiscal_month,
+		)
+		for contract in contracts:
+			if getdate(contract.start_date) > period["end_date"]:
 				continue
-
-			already = any(
-				b.service_contract == c.name
-				and (
-					b.billing_cycle == cycle.name
-					or (b.start_date and b.end_date and getdate(b.start_date) <= c_end and getdate(b.end_date) >= c_start)
-				)
-				for b in existing_bills
-			)
-			if already:
+			resolution = evidence_by_contract[contract.name].classify(period)
+			if resolution["state"] != PENDING:
 				continue
-
-			cs_names = frappe.get_all("Contract Service", filters={"service_contract": c.name}, pluck="name")
-			has_days = False
-			for cs_name in cs_names:
-				cs_doc = frappe.get_doc("Contract Service", cs_name)
-				if _reconstruct_service_days(cs_doc, c_start, c_end):
-					has_days = True
-					break
-			if not has_days:
-				continue
-
-			gaps.append(
-				{
-					"contract": c.name,
-					"full_name": c.full_name,
-					"billing_cycle": cycle.name,
-					"year": cycle.fiscal_year,
-					"month": cycle.fiscal_month,
-					"start_date": str(c_start),
-					"end_date": str(c_end),
-					"period": _("{0} {1}").format(_(cycle.fiscal_month), cycle.fiscal_year),
-				}
-			)
+			gaps.append({
+				"contract": contract.name,
+				"full_name": contract.full_name,
+				"billing_cycle": cycle.name,
+				"year": cycle.fiscal_year,
+				"month": cycle.fiscal_month,
+				"start_date": str(period["start_date"]),
+				"end_date": str(period["end_date"]),
+				"period": _("{0} {1}").format(_(cycle.fiscal_month), cycle.fiscal_year),
+				"issue": resolution.get("issue"),
+			})
 
 	return gaps
 
@@ -316,87 +291,35 @@ def get_missing_periods_for_contract(contract, from_date, to_date):
 	if start > end:
 		frappe.throw(_("From date must be before To date."))
 
+	contract_doc = frappe.get_doc("Service Contract", contract)
+	if cint(contract_doc.docstatus) != 1 or contract_doc.status in ("Closed", "Cancelled"):
+		return []
+	open_years = set(frappe.get_all("Billing Year", filters={"is_closed": 0}, pluck="name"))
 	curr_today = getdate(today())
-	existing = frappe.get_all(
-		"Monthly Bill",
-		filters={"service_contract": contract, "docstatus": ["!=", 2]},
-		fields=["billing_cycle", "start_date", "end_date", "fiscal_year", "fiscal_month"],
-	)
-
-	settings = frappe.get_single("Billing Settings")
-	start_day = cint(settings.cycle_start_day or 1)
-	window_days = max(cint(settings.reading_window_days or 0), 0)
-
-	year_docs = frappe.get_all("Billing Year", fields=["name", "year_name"])
-	year_by_num = {int(y.year_name): y.name for y in year_docs}
-
-	cycles = frappe.get_all(
-		"Billing Cycle",
-		filters={"docstatus": ["!=", 2], "start_date": ["<=", str(end)], "end_date": [">=", str(start)]},
-		fields=["name", "fiscal_year", "fiscal_month", "start_date", "end_date", "earliest_billing_date", "reading_window_days_applied"],
-		order_by="start_date asc",
-	)
-
-	candidates = []
-	if cycles:
-		for cyc in cycles:
-			earliest = getdate(
-				cyc.earliest_billing_date
-				or add_days(cyc.end_date, cint(cyc.reading_window_days_applied or 0) + 1)
-			)
-			if earliest > curr_today:
-				continue
-			candidates.append(
-				{
-					"billing_cycle": cyc.name,
-					"year": cyc.fiscal_year,
-					"year_num": getdate(cyc.start_date).year,
-					"month": cyc.fiscal_month,
-					"month_num": getdate(cyc.start_date).month,
-					"period": _("{0} {1}").format(_(cyc.fiscal_month), getdate(cyc.start_date).year),
-					"start_date": str(cyc.start_date),
-					"end_date": str(cyc.end_date),
-				}
-			)
-	else:
-		yr, mn = start.year, start.month
-		end_yr, end_mn = end.year, end.month
-		while (yr, mn) <= (end_yr, end_mn):
-			billing_year_name = year_by_num.get(yr)
-			if billing_year_name:
-				p_start = date(yr, mn, start_day)
-				p_end = add_days(add_months(p_start, 1), -1)
-				if add_days(p_end, window_days + 1) <= curr_today:
-					m_name = calendar.month_name[mn]
-					candidates.append(
-						{
-							"billing_cycle": None,
-							"year": billing_year_name,
-							"year_num": yr,
-							"month": m_name,
-							"month_num": mn,
-							"period": _("{0} {1}").format(_(m_name), yr),
-							"start_date": str(p_start),
-							"end_date": str(p_end),
-						}
-					)
-			mn += 1
-			if mn > 12:
-				mn = 1
-				yr += 1
-
+	evidence = ContractPeriodEvidence(contract)
 	missing = []
-	for cand in candidates:
-		c_start = getdate(cand["start_date"])
-		c_end = getdate(cand["end_date"])
-		if any(
-			(cand["billing_cycle"] and b.billing_cycle == cand["billing_cycle"])
-			or (b.start_date and b.end_date and getdate(b.start_date) <= c_end and getdate(b.end_date) >= c_start)
-			for b in existing
+	for period in billing_periods_between(start, end, include_ordinary=True):
+		if (
+			period["year"] not in open_years
+			or getdate(period["earliest_billing_date"]) > curr_today
+			or period["end_date"] < getdate(contract_doc.start_date)
 		):
 			continue
-		missing.append(cand)
-
+		resolution = evidence.classify(period)
+		if resolution["state"] != PENDING:
+			continue
+		p_start = period["start_date"]
+		missing.append({
+			"billing_cycle": period["billing_cycle"],
+			"year": period["year"],
+			"year_num": p_start.year,
+			"month": period["month"],
+			"month_num": list(calendar.month_name).index(period["month"]),
+			"period": _("{0} {1}").format(_(period["month"]), p_start.year),
+			"start_date": str(p_start),
+			"end_date": str(period["end_date"]),
+			"issue": resolution.get("issue"),
+		})
 	return missing
 
 

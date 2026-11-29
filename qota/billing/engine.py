@@ -20,22 +20,20 @@ from frappe.utils import add_days, cint, formatdate, getdate
 from qota.billing.doctype.billing_settings.billing_settings import (
 	build_ordinary_reference_slices,
 )
-from qota.governance.contract_closure import get_currency_quantum
+from qota.billing.periods import (
+	BILLED,
+	EXCLUDED,
+	BillingIssueError,
+	ContractPeriodEvidence,
+	active_service_days as _reconstruct_service_days,
+	billing_period,
+	iter_dates as _iter_dates,
+)
+from qota.common.money import get_currency_quantum
 from qota.governance.doctype.service_type.service_type import (
 	MissingPolicyRevision,
 	get_effective_policy_revision,
 )
-
-
-class BillingIssueError(Exception):
-	"""Domain exception describing a contract/service condition that leaves the cycle Pending."""
-
-	def __init__(self, code: str, reason: str, details: str = "", contract_service: str | None = None):
-		self.code = code
-		self.reason = reason
-		self.details = details
-		self.contract_service = contract_service
-		super().__init__(f"{code}: {reason} ({details})")
 
 
 def _dec(val) -> Decimal:
@@ -89,13 +87,6 @@ def _calendar_age(birth_date: date, ref_date: date) -> int:
 	)
 
 
-def _iter_dates(start_dt: date, end_dt: date):
-	curr = start_dt
-	while curr <= end_dt:
-		yield curr
-		curr += timedelta(days=1)
-
-
 def resolve_rate_for_day(
 	*,
 	service_type: str,
@@ -113,7 +104,7 @@ def resolve_rate_for_day(
 	indiv_rows = frappe.db.sql(
 		"""
 		SELECT name, rate_name, rate_scope, service_type, service_category, contract_service,
-		       billing_basis, effective_from, effective_to, flat_rate_price, fixed_charge,
+		       retroactive_confirmed, billing_basis, effective_from, effective_to, flat_rate_price, fixed_charge,
 		       min_consumption, metered_calculation_method
 		FROM `tabService Rate`
 		WHERE docstatus = 1
@@ -128,7 +119,10 @@ def resolve_rate_for_day(
 		(contract_service, service_type, billing_basis, t_str, t_str),
 		as_dict=True,
 	)
-	if len(indiv_rows) > 1:
+	if len(indiv_rows) > 1 and (
+		indiv_rows[0].effective_from == indiv_rows[1].effective_from
+		or not cint(indiv_rows[0].get("retroactive_confirmed"))
+	):
 		raise BillingIssueError(
 			"RATE_AMBIGUOUS",
 			_("Ambiguous Individual Service Rates"),
@@ -180,71 +174,6 @@ def resolve_rate_for_day(
 			contract_service=contract_service,
 		)
 	return std_rows[0]
-
-
-def _reconstruct_service_days(
-	cs_doc,
-	cycle_start: date,
-	cycle_end: date,
-) -> list[dict]:
-	"""
-	Reconstruct active days in [cycle_start, cycle_end] from Contract Service History.
-	Activation & Reconnection days are included; Suspension & Termination days are excluded.
-	"""
-	if cint(cs_doc.has_ambiguous_history):
-		raise BillingIssueError(
-			"AMBIGUOUS_HISTORY",
-			_("Ambiguous Contract Service History"),
-			cs_doc.ambiguity_notes or _("Service {0} is marked as having ambiguous history.").format(cs_doc.name),
-			contract_service=cs_doc.name,
-		)
-
-	if cs_doc.status == "Pending Activation":
-		return []
-
-	history = sorted(cs_doc.plan_history or [], key=lambda r: cint(r.sequence_no))
-	if not history:
-		raise BillingIssueError(
-			"AMBIGUOUS_HISTORY",
-			_("Missing Contract Service History"),
-			_("Service {0} has no history records to establish active days.").format(cs_doc.name),
-			contract_service=cs_doc.name,
-		)
-
-	for row in history:
-		r_start = getdate(row.effective_from) if row.effective_from else None
-		r_end = getdate(row.effective_to) if row.effective_to else None
-		intersects = (r_start is None or r_start <= cycle_end) and (r_end is None or r_end >= cycle_start)
-		if intersects and (not cint(row.is_accredited) or row.operational_status == "Unknown"):
-			raise BillingIssueError(
-				"AMBIGUOUS_HISTORY",
-				_("Unaccredited Service Interval"),
-				_("Service {0} contains an unaccredited or Unknown history interval.").format(cs_doc.name),
-				contract_service=cs_doc.name,
-			)
-
-	active_days: list[dict] = []
-	for day in _iter_dates(cycle_start, cycle_end):
-		# Pick the latest history row (in sequence_no ASC) covering `day`
-		covering = None
-		for row in history:
-			if not row.effective_from:
-				continue
-			r_start = getdate(row.effective_from)
-			r_end = getdate(row.effective_to) if row.effective_to else None
-			if r_start <= day and (r_end is None or day <= r_end):
-				covering = row
-		if covering and covering.operational_status == "Active":
-			active_days.append(
-				{
-					"date": day,
-					"service_category": covering.service_category or cs_doc.service_category,
-					"billing_basis": covering.billing_basis or cs_doc.billing_basis,
-					"meter_id": covering.meter_id or cs_doc.meter_id,
-				}
-			)
-
-	return active_days
 
 
 def _get_service_consumption_and_reading(
@@ -393,6 +322,8 @@ def _compute_service_subsegments(
 	previous_cycle_start_day: int | None,
 	quantum: Decimal,
 	projection_mode: bool = False,
+	historical_pricing: dict | None = None,
+	meter_evidence: tuple[Decimal, list[str]] | None = None,
 ) -> list[dict]:
 	"""
 	Compute rounded Decimal gross line items for a single Contract Service, respecting:
@@ -418,7 +349,7 @@ def _compute_service_subsegments(
 			for d in _iter_dates(sl["slice_start"], sl["slice_end"]):
 				day_to_slice[d] = sl
 
-	total_m3, reading_names = _get_service_consumption_and_reading(
+	total_m3, reading_names = meter_evidence if meter_evidence is not None else _get_service_consumption_and_reading(
 		cs_doc, active_days, cycle_name, cycle_start, cycle_end, projection_mode=projection_mode
 	)
 	metered_day_count = sum(1 for d in active_days if d["billing_basis"] == "Metered")
@@ -429,6 +360,9 @@ def _compute_service_subsegments(
 	rate_cache: dict[tuple[str, str, str, date], dict] = {}
 	for d_info in active_days:
 		day = d_info["date"]
+		if historical_pricing is not None:
+			annotated.append({**d_info, **historical_pricing[day]})
+			continue
 		p_key = (cs_doc.service_type, day)
 		if p_key not in policy_cache:
 			try:
@@ -802,6 +736,10 @@ def compute_discount_totals(
 				"discount_name": r.get("discount_name"),
 				"application_scope": r.get("application_scope") or "General",
 				"discount_type": r.get("discount_type"),
+				"service_type": r.get("service_type"),
+				"service_category": r.get("service_category"),
+				"discount_percentage": str(_dec(r.get("discount_percentage"))),
+				"fixed_amount": str(_dec(r.get("fixed_amount"))),
 			}
 			for r in selected_rules
 		],
@@ -934,6 +872,8 @@ def evaluate_subscriber_batch(
 	billing_basis_filter: str = "All",
 	target_contract_names: set[str] | None = None,
 	projection_mode: bool = False,
+	fiscal_year: str | None = None,
+	fiscal_month: str | None = None,
 ) -> tuple[dict[str, dict], list[dict]]:
 	"""
 	Lock and evaluate all competing contracts of `subscriber` simultaneously when evaluating shared discounts.
@@ -968,6 +908,14 @@ def evaluate_subscriber_batch(
 		contract_doc = frappe.get_doc("Service Contract", cname)
 		if getdate(contract_doc.start_date) > cycle_end:
 			continue
+		evidence = ContractPeriodEvidence(cname, lock=not projection_mode)
+		period = billing_period(cycle_start, cycle_end, cycle=cycle_name, year=fiscal_year, month=fiscal_month)
+		if evidence.classify(period, existing_only=True)["state"] == EXCLUDED:
+			if target_contract_names is None or cname in target_contract_names:
+				skipped_zero_days[cname] = BillingIssueError(
+					"PERIOD_EXCLUDED", _("Period Excluded"), _("An approved regularization excludes this period.")
+				)
+			continue
 		try:
 			lines, active_days_count = _evaluate_contract_gross_lines(
 				contract_doc=contract_doc,
@@ -985,6 +933,12 @@ def evaluate_subscriber_batch(
 			continue
 
 		if active_days_count == 0 or not lines:
+			resolution = evidence.classify(period)
+			if resolution.get("issue"):
+				failed_contracts[cname] = BillingIssueError(
+					"UNRESOLVED_PERIOD", _("Unresolved Billing Period"), resolution["issue"]
+				)
+				continue
 			if target_contract_names is None or cname in target_contract_names:
 				skipped_zero_days[cname] = BillingIssueError(
 					"NO_BILLABLE_DAYS",
@@ -1113,6 +1067,8 @@ def build_contract_bill_payload(
 	end_date: date | str,
 	billing_cycle: str | None = None,
 	projection_mode: bool = False,
+	fiscal_year: str | None = None,
+	fiscal_month: str | None = None,
 ) -> dict:
 	"""
 	Evaluate a single contract cleanly (including subscriber-wide lock & A2 discount competition).
@@ -1130,12 +1086,14 @@ def build_contract_bill_payload(
 		cycle_meta = frappe.db.get_value(
 			"Billing Cycle",
 			billing_cycle,
-			["is_transition_cycle", "previous_cycle_start_day"],
+			["is_transition_cycle", "previous_cycle_start_day", "fiscal_year", "fiscal_month"],
 			as_dict=True,
 		)
 		if cycle_meta:
 			is_transition = bool(cint(cycle_meta.is_transition_cycle))
 			prev_start_day = cycle_meta.previous_cycle_start_day
+			fiscal_year = fiscal_year or cycle_meta.fiscal_year
+			fiscal_month = fiscal_month or cycle_meta.fiscal_month
 
 	sibling_names = frappe.get_all(
 		"Service Contract",
@@ -1162,6 +1120,8 @@ def build_contract_bill_payload(
 		billing_basis_filter="All",
 		target_contract_names={contract_name},
 		projection_mode=projection_mode,
+		fiscal_year=fiscal_year,
+		fiscal_month=fiscal_month,
 	)
 	if contract_name in payloads:
 		return payloads[contract_name]
@@ -1212,18 +1172,8 @@ def execute_cycle_billing(cycle_doc, is_dry_run: bool = True, only_pending: bool
 		order_by="subscriber asc, name asc",
 	)
 
-	already_billed = {
-		r[0]
-		for r in frappe.db.sql(
-			"""
-			SELECT DISTINCT service_contract
-			FROM `tabMonthly Bill`
-			WHERE billing_cycle = %s AND docstatus != 2
-			FOR UPDATE
-			""",
-			(cycle_doc.name,),
-		)
-	}
+	period = billing_period(cycle_start, cycle_end, cycle=cycle_doc.name,
+		year=cycle_doc.fiscal_year, month=cycle_doc.fiscal_month)
 
 	# Group ALL active/suspended contracts by subscriber so A2 competition always evaluates
 	# full subscriber state, while target_set skips already-billed contracts when needed.
@@ -1231,7 +1181,10 @@ def execute_cycle_billing(cycle_doc, is_dry_run: bool = True, only_pending: bool
 	target_by_subscriber: dict[str, set[str]] = {}
 	for row in candidate_contracts:
 		by_subscriber.setdefault(row.subscriber, []).append(row.name)
-		if row.name not in already_billed:
+		state = ContractPeriodEvidence(row.name).classify(period, existing_only=True)["state"]
+		if state == EXCLUDED:
+			continue
+		if state != BILLED:
 			target_by_subscriber.setdefault(row.subscriber, set()).add(row.name)
 		elif not only_pending:
 			cycle_doc.append(
@@ -1267,9 +1220,11 @@ def execute_cycle_billing(cycle_doc, is_dry_run: bool = True, only_pending: bool
 				previous_cycle_start_day=prev_start_day,
 				billing_basis_filter=basis_filter,
 				target_contract_names=target_set,
+				fiscal_year=cycle_doc.fiscal_year,
+				fiscal_month=cycle_doc.fiscal_month,
 			)
 			for iss in sub_issues:
-				if iss["issue_code"] != "NO_BILLABLE_DAYS":
+				if iss["issue_code"] not in ("NO_BILLABLE_DAYS", "PERIOD_EXCLUDED"):
 					pending_count += 1
 				cycle_doc.append("issues", iss)
 

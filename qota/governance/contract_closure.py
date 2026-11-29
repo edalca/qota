@@ -8,28 +8,17 @@ from decimal import Decimal
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, add_months, cint, getdate
+from frappe.utils import cint, getdate
 
-from qota.common.money import get_currency_quantum, to_decimal
-
-
-_MONTH_NAMES = (
-	"January",
-	"February",
-	"March",
-	"April",
-	"May",
-	"June",
-	"July",
-	"August",
-	"September",
-	"October",
-	"November",
-	"December",
+from qota.billing.doctype.billing_cycle.billing_cycle import (
+	BILLED,
+	EXCLUDED,
+	PENDING,
+	ContractPeriodEvidence,
+	billing_period,
+	billing_periods_between,
 )
-
-
-from qota.governance.doctype.service_type.service_type import MissingPolicyRevision, get_effective_policy_revision
+from qota.common.money import get_currency_quantum, to_decimal
 
 
 def _condition_result(status: str, reasons: list[str] | None = None, details: dict | None = None) -> dict:
@@ -71,7 +60,7 @@ def evaluate_contract_closure(
 	conditions = {
 		"services": _check_services_condition(contract, services, bills, suspensions, reconnections, closing_dt),
 		"obligations": _check_obligations_condition(contract, dles, quantum),
-		"accrued_periods": _check_accrued_periods_condition(contract, services, bills, closing_dt),
+		"accrued_periods": _check_accrued_periods_condition(contract, services, bills, closing_dt, lock=lock),
 		"refinancings": _check_refinancings_condition(refinancings, dles, quantum),
 		"operational_orders": _check_operational_orders_condition(suspensions, reconnections, status_cycles),
 		"advances": _check_advances_condition(service_contract, receipts, quantum, lock=lock),
@@ -347,7 +336,7 @@ def _load_monthly_bills(service_contract: str, lock: bool) -> list[dict]:
 	for_update = " FOR UPDATE" if lock else ""
 	return frappe.db.sql(
 		f"""
-		SELECT name, docstatus, status, fiscal_year, fiscal_month, start_date, end_date
+		SELECT name, docstatus, status, billing_cycle, fiscal_year, fiscal_month, start_date, end_date
 		FROM `tabMonthly Bill`
 		WHERE service_contract = %s
 		ORDER BY start_date ASC, name ASC
@@ -502,9 +491,12 @@ def _check_accrued_periods_condition(
 	services: list[dict],
 	bills: list[dict],
 	closing_dt: date,
+	*,
+	lock: bool = False,
 ) -> dict:
 	reasons: list[str] = []
 	indeterminate = False
+	evidence = ContractPeriodEvidence(contract.name, lock=lock, bills=bills)
 
 	draft_bills = [b for b in bills if cint(b.docstatus) == 0]
 	if draft_bills:
@@ -513,231 +505,64 @@ def _check_accrued_periods_condition(
 		)
 
 	submitted_bills = [b for b in bills if cint(b.docstatus) == 1]
-	submitted_periods = {(b.fiscal_year, b.fiscal_month) for b in submitted_bills}
-	cancelled_bills = [b for b in bills if cint(b.docstatus) == 2]
-
-	excluded_periods = _get_excluded_periods(contract.name)
-
-	for cb in cancelled_bills:
-		key = (cb.fiscal_year, cb.fiscal_month)
-		if key not in submitted_periods and key not in excluded_periods:
+	for bill in (b for b in bills if cint(b.docstatus) == 2):
+		if evidence.classify(
+			billing_period(
+				bill.start_date or contract.start_date, bill.end_date or closing_dt,
+				cycle=bill.billing_cycle, year=bill.fiscal_year, month=bill.fiscal_month,
+			),
+			existing_only=True,
+		)["state"] not in (BILLED, EXCLUDED):
 			reasons.append(
 				_("Cancelled Monthly Bill {0} ({1} {2}) has no replacement bill or approved exclusion.").format(
-					cb.name, _(cb.fiscal_month), cb.fiscal_year
+					bill.name, _(bill.fiscal_month), bill.fiscal_year
 				)
 			)
 
-	active_intervals: list[tuple[str, str, date, date]] = []
-	for svc in services:
-		if cint(svc.has_ambiguous_history):
-			indeterminate = True
-			reasons.append(
-				_("Service {0} has ambiguous history preventing accrued-period verification.").format(svc.name)
-			)
-			continue
-
-		history = svc.get("history") or []
-		if not history and svc.status != "Pending Activation":
-			indeterminate = True
-			reasons.append(
-				_("Service {0} lacks Contract Service History records.").format(svc.name)
-			)
-			continue
-
-		for row in history:
-			if not cint(row.is_accredited) or row.operational_status == "Unknown":
+	if services or contract.service_category:
+		for period in billing_periods_between(contract.start_date, closing_dt, include_ordinary=True):
+			accrual = {**period, "end_date": min(period["end_date"], closing_dt)}
+			resolution = evidence.classify(accrual)
+			if resolution["state"] != PENDING:
+				continue
+			if resolution.get("issue") or not period["year"]:
 				indeterminate = True
 				reasons.append(
-					_("Service {0} contains unaccredited interval (seq {1}).").format(
-						svc.name, row.sequence_no
+					resolution.get("issue")
+					or _("No Billing Year configured to verify accrued period {0} {1}.").format(
+						_(period["month"]), period["start_date"].year,
 					)
 				)
-				continue
+			else:
+				reasons.append(
+					_("Accrued period {0} {1} has not been billed.").format(
+						_(period["month"]), period["start_date"].year,
+					)
+				)
 
-			if row.operational_status == "Active" and row.effective_from:
-				seg_start = getdate(row.effective_from)
-				if row.effective_to:
-					seg_end = getdate(row.effective_to)
-				elif svc.end_date:
-					seg_end = getdate(svc.end_date)
-				else:
-					seg_end = closing_dt
-				seg_end = min(seg_end, closing_dt)
-				if seg_start <= seg_end:
-					active_intervals.append((svc.name, svc.service_type, seg_start, seg_end))
-
-	if not services and contract.service_category:
-		# Legacy unmigrated contract with prior activity already flagged in services; also verify gaps.
-		eff_start = getdate(contract.reactivation_date) if contract.reactivation_date else getdate(contract.start_date)
-		if contract.start_date:
-			eff_start = max(eff_start, getdate(contract.start_date))
-		if contract.status != "Suspended" and eff_start <= closing_dt:
-			active_intervals.append((contract.name, "", eff_start, closing_dt))
-
-	if active_intervals:
-		periods_to_check: list[tuple[date, date, str | None, str | None]] = []
-		min_start = min(seg[2] for seg in active_intervals)
-		max_end = min(max(seg[3] for seg in active_intervals), closing_dt)
-
-		# 1. Inspect established non-cancelled Billing Cycles intersecting [min_start, max_end]
-		established_cycles = frappe.get_all(
-			"Billing Cycle",
+	# Unattributed legacy readings make the accrued-period evidence indeterminate.
+	if not services:
+		latest_bill_end = max((getdate(b.end_date) for b in submitted_bills if b.end_date), default=None)
+		unbilled_readings = frappe.get_all(
+			"Meter Reading",
 			filters={
-				"docstatus": ["!=", 2],
-				"start_date": ["<=", str(max_end)],
-				"end_date": [">=", str(min_start)],
+				"service_contract": contract.name,
+				"docstatus": 1,
+				**({"reading_date": [">", latest_bill_end]} if latest_bill_end else {}),
 			},
-			fields=["name", "start_date", "end_date", "fiscal_year", "fiscal_month"],
-			order_by="start_date asc",
+			pluck="name",
 		)
-		for cyc in established_cycles:
-			periods_to_check.append(
-				(getdate(cyc.start_date), getdate(cyc.end_date), cyc.fiscal_year, cyc.fiscal_month)
-			)
-
-		latest_cyc_end = getdate(established_cycles[-1].end_date) if established_cycles else None
-		start_day = cint(frappe.db.get_single_value("Billing Settings", "cycle_start_day") or 1)
-		if start_day < 1 or start_day > 28:
+		if unbilled_readings:
 			indeterminate = True
-			reasons.append(_("Billing Settings cycle_start_day ({0}) is invalid.").format(start_day))
-		else:
-			year_rows = frappe.get_all("Billing Year", fields=["name", "year_name"])
-			year_by_num = {}
-			for yr in year_rows:
-				try:
-					year_by_num[int(yr.year_name)] = yr.name
-				except (TypeError, ValueError):
-					continue
-
-			if latest_cyc_end is None:
-				cursor = date(min_start.year, min_start.month, start_day)
-				if cursor > min_start:
-					cursor = add_months(cursor, -1)
-				while cursor <= max_end:
-					p_start = cursor
-					p_end = add_days(add_months(p_start, 1), -1)
-					periods_to_check.append((p_start, p_end, year_by_num.get(p_start.year), _MONTH_NAMES[p_start.month - 1]))
-					cursor = add_months(cursor, 1)
-			elif latest_cyc_end < max_end:
-				cursor = add_days(latest_cyc_end, 1)
-				while cursor <= max_end:
-					p_start = cursor
-					if p_start.day == start_day:
-						p_end = add_days(add_months(p_start, 1), -1)
-					else:
-						next_ord = (
-							date(p_start.year, p_start.month, start_day)
-							if p_start.day < start_day
-							else date(add_months(date(p_start.year, p_start.month, 1), 1).year, add_months(date(p_start.year, p_start.month, 1), 1).month, start_day)
-						)
-						p_end = add_days(next_ord, -1)
-					periods_to_check.append((p_start, p_end, year_by_num.get(p_start.year), _MONTH_NAMES[p_start.month - 1]))
-					cursor = add_days(p_end, 1)
-
-			for p_start, p_end, year_link, month_name in periods_to_check:
-				if not _any_interval_intersects(active_intervals, p_start, p_end):
-					continue
-				if not year_link:
-					indeterminate = True
-					reasons.append(
-						_("No Billing Year configured to verify accrued period {0} {1}.").format(
-							_(month_name), p_start.year
-						)
-					)
-					continue
-
-				# Match submitted bill or exclusion either by date overlap or by fiscal key
-				has_bill = any(
-					(b.start_date and b.end_date and getdate(b.start_date) <= p_end and getdate(b.end_date) >= p_start)
-					or (b.fiscal_year == year_link and b.fiscal_month == month_name)
-					for b in submitted_bills
+			reasons.append(
+				_("Submitted Meter Reading(s) exist after the last Monthly Bill: {0}.").format(
+					", ".join(unbilled_readings[:5])
 				)
-				if not has_bill and (year_link, month_name) not in excluded_periods:
-					try:
-						could_be_zero = _could_be_zero_charge_partial(active_intervals, p_start, p_end)
-					except MissingPolicyRevision as exc:
-						indeterminate = True
-						reasons.append(str(exc))
-					else:
-						if could_be_zero:
-							indeterminate = True
-							reasons.append(
-								_(
-									"Accrued partial period {0} {1} has no submitted Monthly Bill or "
-									"regularization exclusion."
-								).format(_(month_name), p_start.year)
-							)
-						else:
-							reasons.append(
-								_("Accrued period {0} {1} has not been billed.").format(
-									_(month_name), p_start.year
-								)
-							)
-
-	# Check unbilled Meter Readings after last submitted Monthly Bill
-	latest_bill_end = max((getdate(b.end_date) for b in submitted_bills if b.end_date), default=None)
-	unbilled_readings = frappe.get_all(
-		"Meter Reading",
-		filters={
-			"service_contract": contract.name,
-			"docstatus": 1,
-			**({"reading_date": [">", latest_bill_end]} if latest_bill_end else {}),
-		},
-		pluck="name",
-	)
-	if unbilled_readings and not services:
-		indeterminate = True
-		reasons.append(
-			_("Submitted Meter Reading(s) exist after the last Monthly Bill: {0}.").format(
-				", ".join(unbilled_readings[:5])
 			)
-		)
 
 	if not reasons:
 		return _condition_result("passed")
 	return _condition_result("indeterminate" if indeterminate else "impediment", reasons)
-
-
-def _get_excluded_periods(service_contract: str) -> set[tuple[str, str]]:
-	"""Query Billing Regularization exclusions when the DocType is installed."""
-	if not frappe.db.exists("DocType", "Billing Regularization"):
-		return set()
-	rows = frappe.db.sql(
-		"""
-		SELECT bri.fiscal_year, bri.fiscal_month
-		FROM `tabBilling Regularization Item` bri
-		JOIN `tabBilling Regularization` br ON br.name = bri.parent
-		WHERE br.service_contract = %s
-		  AND br.docstatus = 1
-		  AND br.regularization_mode = 'Period Exclusion'
-		""",
-		(service_contract,),
-		as_dict=True,
-	)
-	return {(r.fiscal_year, r.fiscal_month) for r in rows}
-
-
-def _any_interval_intersects(intervals: list[tuple[str, str, date, date]], p_start: date, p_end: date) -> bool:
-	return any(seg_start <= p_end and seg_end >= p_start for _svc, _st, seg_start, seg_end in intervals)
-
-
-def _could_be_zero_charge_partial(intervals: list[tuple[str, str, date, date]], p_start: date, p_end: date) -> bool:
-	intersecting = [
-		(svc, st, seg_start, seg_end)
-		for svc, st, seg_start, seg_end in intervals
-		if seg_start <= p_end and seg_end >= p_start
-	]
-	if not intersecting:
-		return False
-	for _svc, st, seg_start, seg_end in intersecting:
-		if seg_start <= p_start and seg_end >= p_end:
-			return False
-		if not st:
-			return True
-		rev = get_effective_policy_revision(st, p_end)
-		if rev.get("incomplete_period_policy") != "Minimum Days Threshold":
-			return False
-	return True
 
 
 def _check_refinancings_condition(
@@ -754,9 +579,6 @@ def _check_refinancings_condition(
 			dle_by_ref.setdefault(dle.reference_name, []).append(dle)
 
 	for ref in refinancings:
-		if cint(ref.docstatus) == 0:
-			reasons.append(_("Draft Debt Refinancing {0} exists.").format(ref.name))
-			continue
 		if cint(ref.docstatus) != 1:
 			continue
 
@@ -910,25 +732,6 @@ def _check_advances_condition(
 	reasons: list[str] = []
 	indeterminate = False
 
-	draft_receipts = [r for r in receipts if cint(r.docstatus) == 0]
-	if draft_receipts:
-		reasons.append(
-			_("Draft Payment Receipt(s) exist: {0}.").format(
-				", ".join(r.name for r in draft_receipts[:5])
-			)
-		)
-
-	if frappe.db.exists("DocType", "Advance Operation"):
-		draft_adv_ops = frappe.get_all(
-			"Advance Operation",
-			filters={"service_contract": service_contract, "docstatus": 0},
-			pluck="name",
-		)
-		if draft_adv_ops:
-			reasons.append(
-				_("Draft Advance Operation(s) exist: {0}.").format(", ".join(draft_adv_ops[:5]))
-			)
-
 	submitted_names = tuple(r.name for r in receipts if cint(r.docstatus) == 1)
 	if submitted_names:
 		for_update = " FOR UPDATE" if lock else ""
@@ -964,11 +767,11 @@ def _check_advances_condition(
 		for_update = " FOR UPDATE" if lock else ""
 		ale_rows = frappe.db.sql(
 			f"""
-			SELECT name, remaining_amount
+			SELECT name, remaining_amount, balance_type
 			FROM `tabAdvance Ledger Entry`
 			WHERE service_contract = %s
 			  AND entry_kind = 'Credit'
-			ORDER BY name ASC
+			ORDER BY posting_datetime ASC, name ASC
 			{for_update}
 			""",
 			(service_contract,),
@@ -981,8 +784,8 @@ def _check_advances_condition(
 				reasons.append(_("Negative advance balance detected in {0}.").format(row.name))
 			elif rem >= quantum:
 				reasons.append(
-					_("Available advance balance of {0} remains in Advance Ledger Entry {1}.").format(
-						rem, row.name
+					_("Available balance of {0} ({1}) remains in Advance Ledger Entry {2}.").format(
+						rem, _(row.balance_type or "Unclassified"), row.name
 					)
 				)
 

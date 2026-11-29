@@ -10,6 +10,17 @@ frappe.query_reports["Advances and Surpluses"] = {
 			"options": "Service Contract"
 		},
 		{
+			"fieldname": "balance_type",
+			"label": __("Balance Type"),
+			"fieldtype": "Select",
+			"options": [
+				"",
+				{ "value": "Monthly Advance", "label": __("Monthly Advance") },
+				{ "value": "Available Credit", "label": __("Available Credit") },
+				{ "value": "Unclassified Historical Balance", "label": __("Unclassified Historical Balance") }
+			]
+		},
+		{
 			"fieldname": "movement_type",
 			"label": __("Movement Type"),
 			"fieldtype": "Select",
@@ -17,9 +28,14 @@ frappe.query_reports["Advances and Surpluses"] = {
 				"",
 				{ "value": "Receipt Deposit", "label": __("Receipt Deposit") },
 				{ "value": "Surplus Retained", "label": __("Surplus Retained") },
-				{ "value": "Receipt Adjustment Overpayment", "label": __("Receipt Adjustment Overpayment") },
+				{ "value": "Receipt Overpayment Adjustment", "label": __("Receipt Overpayment Adjustment") },
+				{ "value": "Billing Regularization Credit", "label": __("Billing Regularization Credit") },
+				{ "value": "Late Fee Credit", "label": __("Late Fee Credit") },
+				{ "value": "Conversion In", "label": __("Conversion In") },
+				{ "value": "Conversion Out", "label": __("Conversion Out") },
 				{ "value": "Transfer In", "label": __("Transfer In") },
-				{ "value": "Auto Application", "label": __("Auto Application") },
+				{ "value": "Automatic Application", "label": __("Automatic Application") },
+				{ "value": "Credit Application", "label": __("Credit Application") },
 				{ "value": "Manual Application", "label": __("Manual Application") },
 				{ "value": "Transfer Out", "label": __("Transfer Out") },
 				{ "value": "Refund", "label": __("Refund") },

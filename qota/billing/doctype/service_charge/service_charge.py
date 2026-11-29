@@ -18,8 +18,10 @@ from qota.billing.doctype.service_charge_rate.service_charge_rate import (
 	resolve_and_validate_charge_amount,
 	resolve_service_charge_rate,
 )
+from qota.billing.regularization_history import get_effective_bill_adjustments
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
 	clear_and_delete_debt,
+	get_monthly_bill_obligations,
 	make_debt_ledger_entry,
 )
 from qota.common.dates import local_today
@@ -241,7 +243,7 @@ def _get_chronological_settlements(dle_name: str, quantum: Decimal) -> list[tupl
 
 	receipt_rows = frappe.db.sql(
 		"""
-		SELECT DATE(pr.payment_date) AS event_date, pri.amount, pri.balance, pri.cash_portion, pri.advance_portion
+		SELECT DATE(pr.payment_date) AS event_date, pri.amount, pri.balance, pri.cash_portion, pri.advance_portion, pri.available_credit_portion
 		FROM `tabPayment Receipt Item` pri
 		INNER JOIN `tabPayment Receipt` pr ON pr.name = pri.parent
 		WHERE pr.docstatus = 1
@@ -255,7 +257,7 @@ def _get_chronological_settlements(dle_name: str, quantum: Decimal) -> list[tupl
 	for row in receipt_rows:
 		ev_dt = getdate(row.event_date)
 		amt = to_decimal(row.cash_portion, quantum)
-		if amt == 0 and to_decimal(row.advance_portion, quantum) == 0:
+		if amt == 0 and not row.available_credit_portion and to_decimal(row.advance_portion, quantum) == 0:
 			amt = to_decimal(row.amount, quantum) - to_decimal(row.balance, quantum)
 		if amt >= quantum:
 			events.append((ev_dt, amt))
@@ -267,7 +269,7 @@ def _get_chronological_settlements(dle_name: str, quantum: Decimal) -> list[tupl
 			FROM `tabAdvance Ledger Entry`
 			WHERE debt_ledger_entry = %s
 			  AND entry_kind = 'Debit'
-			  AND movement_type IN ('Automatic Application', 'Manual Application')
+			  AND movement_type IN ('Automatic Application', 'Manual Application', 'Credit Application')
 			  AND is_reversed = 0
 			  AND amount > 0
 			ORDER BY posting_datetime ASC, name ASC
@@ -375,6 +377,12 @@ def project_monthly_bill_late_surcharges(
 	zero = Decimal("0").quantize(quantum)
 	grand_total = to_decimal(dle.amount, quantum)
 	current_outstanding = to_decimal(dle.outstanding_amount, quantum)
+	adjustments = get_effective_bill_adjustments(dle.reference_name, for_update=lock)
+	related = []
+	if adjustments:
+		related = get_monthly_bill_obligations(dle.reference_name, operative_only=True, for_update=lock)
+		current_outstanding = sum((to_decimal(entry.outstanding_amount, quantum) for entry in related), zero)
+		grand_total = to_decimal(adjustments[-1].target_amount, quantum)
 	if grand_total < quantum or current_outstanding < quantum:
 		return []
 
@@ -420,7 +428,14 @@ def project_monthly_bill_late_surcharges(
 		return []
 
 	net_by_cs = reconcile_largest_remainder(grand_total, gross_by_cs, quantum)
-	settlement_events = _get_chronological_settlements(dle.name, quantum)
+	if adjustments:
+		corrected = json.loads(adjustments[-1].details)["corrected_service_nets"]
+		net_by_cs = {name: to_decimal(amount, quantum) for name, amount in corrected.items()}
+	settlement_events = [
+		event
+		for source in list(dict.fromkeys([row.name for row in related] or [dle.name]))
+		for event in _get_chronological_settlements(source, quantum)
+	]
 
 	projections: list[dict] = []
 	for cs_name in sorted(net_by_cs.keys()):
@@ -550,6 +565,7 @@ def project_monthly_bill_late_surcharges(
 					"from_day": u + 1,
 					"to_day": v,
 					"days": delta_d,
+					"economic_total": str(grand_total),
 					"bill_balance": float(rem_bill_bal),
 					"service_balance": float(r_s),
 					"rate_name": rate.name,

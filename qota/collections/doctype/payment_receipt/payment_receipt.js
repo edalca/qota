@@ -35,6 +35,7 @@ frappe.ui.form.on("Payment Receipt", {
 	async refresh(frm) {
 		frm.receipt_loaded_contract = frm.doc.service_contract;
 		frm.set_df_property("net_cash_retained", "label", frm.doc.docstatus ? __("Net Amount Received") : __("Amount Due"));
+		collapse_grouped_rows(frm);
 		render_operation_rows(frm);
 		if (frm.doc.docstatus === 0 && await load_receipt_context(frm)) {
 			await update_receipt_preview(frm);
@@ -77,10 +78,16 @@ frappe.ui.form.on("Payment Receipt", {
 			advance_deposit_amount: 0,
 			pending_down_payment_amount: 0,
 			available_advance_balance: 0,
+			available_credit_balance: 0,
+			requested_available_credit: 0,
+			available_credit_applied: 0,
+			remaining_available_credit: 0,
+			unclassified_balance: 0,
 			current_debt: 0,
 			selected_obligations_total: 0,
 			total_pending: 0,
 			total_to_pay: 0,
+			total_settled: 0,
 			net_cash_retained: 0,
 			advance_applied_total: 0,
 			projected_late_surcharges_total: 0,
@@ -92,7 +99,7 @@ frappe.ui.form.on("Payment Receipt", {
 		if (!context) return;
 		const pending = context.pending_down_payment_refinancing;
 		await update_receipt_preview(frm, {
-			payment_items: context.debts.map(debt => payment_row(debt, debt.amount)),
+			payment_items: context.payment_lines.map(debt => payment_row(debt, debt.amount)),
 			...(pending && {
 				refinancing_operation_type: "Down Payment Formalization",
 				debt_refinancing: pending.name,
@@ -104,6 +111,9 @@ frappe.ui.form.on("Payment Receipt", {
 	async payment_date(frm) {
 		if (frm.doc.docstatus !== 0 || !frm.doc.service_contract) return;
 		if (await load_receipt_context(frm)) await update_receipt_preview(frm);
+	},
+	requested_available_credit(frm) {
+		if (frm.doc.available_credit_application === "Manual") return update_receipt_preview(frm);
 	},
 
 	async validate(frm) {
@@ -212,7 +222,15 @@ function has_prepared_actions(frm) {
 }
 
 function can_edit_amount(frm, row) {
-	return Boolean(frm.doc.docstatus === 0 && row?.debt_ledger_entry && frm.receipt_context?.allow_partial_payments);
+	const can_partially_settle = Boolean(
+		frm.receipt_context?.allow_partial_payments ||
+		flt(frm.receipt_context?.available_credit_balance) > 0
+	);
+	return Boolean(
+		frm.doc.docstatus === 0 &&
+		(row?.debt_ledger_entry || row?.monthly_bill_group || row?.regularization_group) &&
+		can_partially_settle
+	);
 }
 
 async function load_receipt_context(frm) {
@@ -228,12 +246,16 @@ async function load_receipt_context(frm) {
 		frm.doc.docstatus !== 0 || !request.message) return;
 	const context = request.message;
 	frm.receipt_context = context;
-	frm.get_field("payment_items").grid.update_docfield_property("amount", "read_only", Number(!context.allow_partial_payments));
+	const can_edit = Boolean(context.allow_partial_payments || flt(context.available_credit_balance) > 0);
+	frm.get_field("payment_items").grid.update_docfield_property("amount", "read_only", Number(!can_edit));
 	await frm.set_value({
 		subscriber: context.contract?.subscriber,
 		full_name: context.contract?.full_name,
 		premises: context.contract?.premises,
 		available_advance_balance: context.available_advance_balance,
+		available_credit_balance: context.available_credit_balance,
+		available_credit_application: context.available_credit_application,
+		unclassified_balance: context.unclassified_balance,
 		pending_down_payment_amount: context.pending_down_payment_refinancing?.down_payment || 0,
 		premises_location: context.contract?.location || "",
 	});
@@ -255,6 +277,59 @@ function ordinary_rows(frm) {
 	return (frm.doc.payment_items || []).filter(row => !row.__receipt_operation);
 }
 
+function collapse_grouped_rows(frm) {
+	const rows = frm.doc.payment_items || [];
+	if (!rows.some(row => (row.monthly_bill_group || row.regularization_group) && row.debt_ledger_entry)) return;
+	const bill_groups = new Map();
+	const reg_groups = new Map();
+	const reg_periods = new Map();
+	frm.doc.payment_items = rows.filter(row => {
+		const bill = row.monthly_bill_group;
+		if (bill && row.debt_ledger_entry) {
+			const existing = bill_groups.get(bill);
+			if (existing) {
+				for (const field of ["amount", "original_outstanding", "cash_portion", "available_credit_portion"]) {
+					existing[field] = flt(existing[field]) + flt(row[field]);
+				}
+				return false;
+			}
+			bill_groups.set(bill, row);
+			row.debt_ledger_entry = "";
+			row.regularization_group = "";
+			row.payment_concept = "Monthly Fee";
+			row.description = bill;
+			return true;
+		}
+		const reg = row.regularization_group;
+		if (reg && row.debt_ledger_entry) {
+			const existing = reg_groups.get(reg);
+			if (existing) {
+				for (const field of ["amount", "original_outstanding", "cash_portion", "available_credit_portion"]) {
+					existing[field] = flt(existing[field]) + flt(row[field]);
+				}
+				if (row.billing_period) reg_periods.get(reg).push(row.billing_period);
+				return false;
+			}
+			reg_groups.set(reg, row);
+			reg_periods.set(reg, row.billing_period ? [row.billing_period] : []);
+			row.debt_ledger_entry = "";
+			row.payment_concept = "Regularization Adjustment";
+			row.description = __("Billing Adjustment {0}", [reg]);
+			return true;
+		}
+		return true;
+	});
+	for (const [reg, row] of reg_groups.entries()) {
+		const periods = [...new Set(reg_periods.get(reg) || [])];
+		if (periods.length > 1) {
+			row.billing_period = `${periods[0]} .. ${periods[periods.length - 1]}`;
+		} else if (periods.length === 1) {
+			row.billing_period = periods[0];
+		}
+	}
+	frm.refresh_field("payment_items");
+}
+
 function skip_empty_grid_tab_stop(frm) {
 	// The native placeholder has no row for the grid's keyboard editor to open.
 	frm.get_field("payment_items").grid.wrapper
@@ -262,10 +337,17 @@ function skip_empty_grid_tab_stop(frm) {
 		.attr("tabindex", "-1");
 }
 
-function render_operation_rows(frm, quoted_installments = frm.doc.early_installments || []) {
+function render_operation_rows(
+	frm,
+	quoted_installments = frm.doc.early_installments || [],
+	late_surcharge_lines = JSON.parse(frm.doc.late_surcharge_breakdown || "[]"),
+) {
 	const operations = [];
 	function add(key, payment_concept, amount, values) {
 		operations.push({ __receipt_operation: key, payment_concept, amount, ...values });
+	}
+	for (const charge of late_surcharge_lines) {
+		add(`late:${charge.bill}`, "Late Payment Surcharge", charge.amount, { billing_period: charge.period });
 	}
 	for (const row of frm.doc.advance_estimated_periods || []) {
 		if (flt(row.estimated_amount) <= 0) continue;
@@ -277,7 +359,8 @@ function render_operation_rows(frm, quoted_installments = frm.doc.early_installm
 	}
 
 	if (frm.doc.docstatus) {
-		const estimated = operations.reduce((total, row) => total + flt(row.amount), 0);
+		const estimated = operations.filter(row => row.payment_concept === "Monthly Advance")
+			.reduce((total, row) => total + flt(row.amount), 0);
 		const historical = flt(frm.doc.advance_deposit_amount) - estimated;
 		if (historical > 0) add("historical-deposit", "Monthly Advance", historical, { description: __("Free-Amount Advance") });
 	}
@@ -331,9 +414,9 @@ async function update_receipt_preview(frm, change = {}) {
 		});
 		if (generation !== frm.receipt_preview_generation || contract !== frm.doc.service_contract ||
 			evaluation_date !== frm.doc.payment_date || !message) return false;
-		const { quoted_installments, ...totals } = message;
+		const { quoted_installments, late_surcharge_lines, ...totals } = message;
 		await frm.set_value({ ...change, ...totals });
-		render_operation_rows(frm, quoted_installments);
+		render_operation_rows(frm, quoted_installments, late_surcharge_lines);
 		return true;
 	} catch {
 		return false;
@@ -419,10 +502,12 @@ function update_selection_total(dialog, table) {
 function payment_row(debt, amount) {
 	return {
 		debt_ledger_entry: debt.debt_id,
+		monthly_bill_group: debt.monthly_bill_group,
+		regularization_group: debt.regularization_group,
 		payment_concept: debt.payment_concept,
 		billing_period: debt.billing_period,
 		due_date: debt.due_date,
-		description: debt.description,
+		description: !debt.debt_id && debt.monthly_bill_group ? debt.monthly_bill_group : debt.description,
 		original_outstanding: debt.amount,
 		amount,
 	};
@@ -602,7 +687,7 @@ function full_settlement(frm) {
 		],
 		primary_action_label: __("Add to Receipt"),
 		async primary_action() {
-			const old = new Map(ordinary_rows(frm).map(row => [row.debt_ledger_entry, row]));
+			const old = new Map(ordinary_rows(frm).map(row => [row.debt_ledger_entry || row.monthly_bill_group || row.regularization_group, row]));
 			for (const debt of emitted) old.set(debt.debt_id, payment_row(debt, debt.amount));
 			if (await prepare_refinancing(frm, "Early Full Settlement", { payment_items: [...old.values()] })) dialog.hide();
 		},

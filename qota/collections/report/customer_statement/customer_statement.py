@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 
 import frappe
@@ -12,11 +13,15 @@ from frappe import _
 from frappe.utils import cint, flt, get_datetime, getdate
 
 from qota.billing.doctype.service_charge.service_charge import project_monthly_bill_late_surcharges
-from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import get_contract_advance_balance
+from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import (
+	get_contract_advance_balance,
+	get_contract_available_credit_balance,
+)
 from qota.collections.doctype.debt_refinancing.debt_refinancing import (
 	compute_proportional_accrued_interest,
 )
 from qota.common.dates import format_period_mm_yyyy, local_now, local_today
+from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import get_operative_monthly_bill
 from qota.common.money import get_currency_quantum, to_decimal
 
 
@@ -79,6 +84,8 @@ def get_data_and_summary(filters):
 			"reserved_by_refinancing",
 			"reference_doctype",
 			"reference_name",
+			"monthly_bill",
+			"is_independent_charge",
 		],
 		order_by="creation asc, name asc",
 	)
@@ -87,6 +94,37 @@ def get_data_and_summary(filters):
 	emitted_outstanding = zero
 	projected_surcharges = zero
 
+	accounted = {}
+	for item in frappe.db.sql(
+		"""
+		SELECT item.*, operation.mode
+		FROM `tabBilling Regularization Item` item
+		JOIN `tabBilling Regularization` operation ON operation.name = item.parent
+		WHERE item.service_contract = %s AND operation.docstatus = 1 AND item.result = 'Processed'
+		  AND operation.mode IN ('Debt Waiver', 'Billing Adjustment')
+		ORDER BY item.executed_at, item.name
+		""", (contract,), as_dict=True,
+	):
+		waiver = item.mode == "Debt Waiver"
+		portions = (
+			[{"debt": item.source_debt, "amount": item.waived_amount}]
+			if waiver else json.loads(item.details or "{}").get("reductions", [])
+		)
+		for portion in portions:
+			amount = to_decimal(portion["amount"], quantum)
+			if amount <= zero:
+				continue
+			key = (portion["debt"], waiver)
+			accounted[key] = accounted.get(key, zero) + amount
+			rows.append({
+				"sort_dt": get_datetime(item.executed_at), "posting_date": getdate(item.executed_at),
+				"reference_doctype": "Billing Regularization", "document_type": _(item.mode),
+				"reference": item.parent, "description": portion["debt"], "billing_period": item.billing_period,
+				"debit": zero, "credit": amount,
+			})
+
+	late_sources = {entry.reference_name: entry.name for entry in dles if entry.entry_type == "Monthly Fee"}
+	projected_bills = set()
 	for entry in dles:
 		amt = to_decimal(entry.amount, quantum)
 		out = to_decimal(entry.outstanding_amount, quantum)
@@ -111,8 +149,8 @@ def get_data_and_summary(filters):
 		)
 
 		# Record non-receipt ledger settlements (waivers / adjustment credits) without duplicating receipts
-		waived = to_decimal(entry.waived_amount, quantum)
-		adj_credit = to_decimal(entry.adjustment_credit_amount, quantum)
+		waived = to_decimal(entry.waived_amount, quantum) - accounted.get((entry.name, True), zero)
+		adj_credit = to_decimal(entry.adjustment_credit_amount, quantum) - accounted.get((entry.name, False), zero)
 		if waived >= quantum:
 			rows.append(
 				{
@@ -143,8 +181,10 @@ def get_data_and_summary(filters):
 			)
 
 		# Project late payment surcharges for overdue Monthly Fee obligations (informational, not added to emitted ledger)
-		if entry.entry_type == "Monthly Fee" and out >= quantum:
-			for proj in project_monthly_bill_late_surcharges(entry.name, as_of):
+		bill = get_operative_monthly_bill(entry)
+		if bill and bill not in projected_bills and out >= quantum:
+			projected_bills.add(bill)
+			for proj in project_monthly_bill_late_surcharges(late_sources.get(bill), as_of):
 				projected_surcharges = (
 					projected_surcharges + to_decimal(proj["amount"], quantum)
 				).quantize(quantum)
@@ -176,16 +216,19 @@ def get_data_and_summary(filters):
 				"amount",
 				"cash_portion",
 				"advance_portion",
+				"available_credit_portion",
 				"balance",
 			],
 		)
+		item_dles_by_receipt = {(item.parent, item.debt_ledger_entry) for item in items if item.debt_ledger_entry}
 		for item in items:
 			pr = receipt_map[item.parent]
 			# Only count settled obligation portions (avoid double-counting unused advance deposits as debt credits)
 			if not item.debt_ledger_entry:
 				continue
 			adv_part = to_decimal(item.advance_portion, quantum)
-			settled = to_decimal(item.cash_portion, quantum) + adv_part
+			credit_part = to_decimal(item.available_credit_portion, quantum)
+			settled = to_decimal(item.cash_portion, quantum) + adv_part + credit_part
 			if settled == zero:
 				settled = to_decimal(item.amount, quantum) - to_decimal(item.balance, quantum)
 			if settled < quantum:
@@ -195,6 +238,8 @@ def get_data_and_summary(filters):
 				if adv_part >= quantum and settled > adv_part
 				else (_("Advance Applied via Receipt") if adv_part >= quantum else _("Payment Receipt"))
 			)
+			if credit_part > zero:
+				doc_label = _("Available Credit Applied") if settled == credit_part else _("Payment Receipt (Mixed)")
 			rows.append(
 				{
 					"sort_dt": get_datetime(pr.payment_date or pr.creation),
@@ -208,6 +253,71 @@ def get_data_and_summary(filters):
 					"credit": settled,
 				}
 			)
+
+		# Materialized automatic late payment surcharges settled directly on Payment Receipt submit
+		surcharge_settlements = frappe.db.sql(
+			"""
+			SELECT sc.trigger_name AS receipt, sc.source_monthly_bill,
+			       dle.name AS debt_ledger_entry, dle.billing_period, dle.description, dle.paid_amount
+			FROM `tabService Charge` sc
+			INNER JOIN `tabDebt Ledger Entry` dle
+			  ON dle.reference_doctype = 'Service Charge' AND dle.reference_name = sc.name
+			WHERE sc.docstatus = 1
+			  AND sc.is_automatic_late_surcharge = 1
+			  AND sc.trigger_doctype = 'Payment Receipt'
+			  AND sc.trigger_name IN %(receipts)s
+			  AND dle.docstatus != 2
+			  AND dle.paid_amount > 0
+			ORDER BY sc.creation ASC, sc.name ASC
+			""",
+			{"receipts": tuple(receipt_map)},
+			as_dict=True,
+		)
+		if surcharge_settlements:
+			surcharge_dle_names = [s.debt_ledger_entry for s in surcharge_settlements]
+			surcharge_credits = dict(
+				frappe.db.sql(
+					"""
+					SELECT debt_ledger_entry, COALESCE(SUM(amount), 0)
+					FROM `tabAdvance Ledger Entry`
+					WHERE entry_kind = 'Debit'
+					  AND movement_type = 'Credit Application'
+					  AND is_reversed = 0
+					  AND reference_doctype = 'Payment Receipt'
+					  AND reference_name IN %(receipts)s
+					  AND debt_ledger_entry IN %(dles)s
+					GROUP BY debt_ledger_entry
+					""",
+					{"receipts": tuple(receipt_map), "dles": tuple(surcharge_dle_names)},
+				)
+			)
+			for s in surcharge_settlements:
+				if (s.receipt, s.debt_ledger_entry) in item_dles_by_receipt:
+					continue
+				pr = receipt_map[s.receipt]
+				settled = to_decimal(s.paid_amount, quantum)
+				if settled < quantum:
+					continue
+				credit_part = to_decimal(surcharge_credits.get(s.debt_ledger_entry, 0), quantum)
+				if credit_part > zero:
+					doc_label = _("Available Credit Applied") if settled == credit_part else _("Payment Receipt (Mixed)")
+				else:
+					doc_label = _("Payment Receipt")
+				rows.append(
+					{
+						"sort_dt": get_datetime(pr.payment_date or pr.creation),
+						"posting_date": getdate(pr.payment_date or pr.creation),
+						"reference_doctype": "Payment Receipt",
+						"document_type": doc_label,
+						"reference": pr.name,
+						"description": s.description or _("Late Payment Surcharge on {0}").format(
+							s.source_monthly_bill or s.debt_ledger_entry
+						),
+						"billing_period": s.billing_period,
+						"debit": zero,
+						"credit": settled,
+					}
+				)
 
 		# Refinancing operations settled via Payment Receipt (Capital Payment, Early Settlement, Early Installment)
 		for pr in receipts:
@@ -383,6 +493,10 @@ def get_data_and_summary(filters):
 	total_adv = (avail_adv + to_decimal(legacy_adv, quantum)).quantize(quantum)
 
 	summary = [
+		{
+			"value": float(get_contract_available_credit_balance(contract)), "label": _("Available Credit"),
+			"datatype": "Currency", "indicator": "Blue",
+		},
 		{
 			"value": float(emitted_outstanding),
 			"label": _("Emitted Debt Balance"),

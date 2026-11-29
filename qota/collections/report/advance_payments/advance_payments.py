@@ -11,6 +11,11 @@ import frappe
 from frappe import _
 from frappe.utils import flt
 
+from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import (
+	AVAILABLE_CREDIT,
+	MONTHLY_ADVANCE,
+	get_ledger_balance_type,
+)
 from qota.common.money import get_currency_quantum, to_decimal
 
 
@@ -36,8 +41,10 @@ def get_columns():
 		{"label": _("Block"), "fieldname": "block", "fieldtype": "Data", "width": 85},
 		{"label": _("House Number"), "fieldname": "house_number", "fieldtype": "Data", "width": 95},
 		{"label": _("Total Deposited"), "fieldname": "advance_amount", "fieldtype": "Currency", "width": 130},
-		{"label": _("Consumed / Transferred"), "fieldname": "consumed_amount", "fieldtype": "Currency", "width": 150},
-		{"label": _("Available Balance"), "fieldname": "available_balance", "fieldtype": "Currency", "width": 140},
+		{"label": _("Monthly Advance Debits"), "fieldname": "consumed_amount", "fieldtype": "Currency", "width": 150},
+		{"label": _("Available Monthly Advance"), "fieldname": "available_balance", "fieldtype": "Currency", "width": 140},
+		{"label": _("Available Credit"), "fieldname": "available_credit", "fieldtype": "Currency", "width": 140},
+		{"label": _("Unclassified Historical Balance"), "fieldname": "unclassified_balance", "fieldtype": "Currency", "width": 170},
 		{"label": _("Active Lots"), "fieldname": "active_lots", "fieldtype": "Int", "width": 95},
 	]
 
@@ -57,31 +64,39 @@ def get_data(filters):
 				"deposited": zero,
 				"consumed": zero,
 				"available": zero,
+				"available_credit": zero,
+				"unclassified": zero,
 				"active_lots": 0,
 			}
 		return grouped[cid]
 
 	# 1. Authoritative source: Advance Ledger Entry
 	if frappe.db.exists("DocType", "Advance Ledger Entry"):
-		ale_filters = {}
+		ale_filters = {"is_reversed": 0, "movement_type": ["!=", "Reversal"]}
 		if sc_filter:
 			ale_filters["service_contract"] = sc_filter
 		ale_rows = frappe.get_all(
 			"Advance Ledger Entry",
 			filters=ale_filters,
-			fields=["service_contract", "entry_kind", "amount", "remaining_amount"],
+			fields=["service_contract", "entry_kind", "amount", "remaining_amount", "balance_type", "movement_type"],
 		)
 		for row in ale_rows:
 			rec = _ensure(row.service_contract)
 			amt = to_decimal(row.amount, quantum)
+			balance_type = get_ledger_balance_type(row)
 			if row.entry_kind == "Credit":
 				rem = to_decimal(row.remaining_amount, quantum)
-				rec["deposited"] = (rec["deposited"] + amt).quantize(quantum)
-				rec["available"] = (rec["available"] + rem).quantize(quantum)
+				if row.movement_type == "Receipt Deposit":
+					rec["deposited"] += amt
+				balance_key = {
+					MONTHLY_ADVANCE: "available",
+					AVAILABLE_CREDIT: "available_credit",
+				}.get(balance_type, "unclassified")
+				rec[balance_key] += rem
 				if rem >= quantum:
 					rec["active_lots"] += 1
-			else:
-				rec["consumed"] = (rec["consumed"] + amt).quantize(quantum)
+			elif balance_type == MONTHLY_ADVANCE:
+				rec["consumed"] += amt
 
 	# 2. Historical pre-migration Payment Receipt Items with balance > 0 on submitted receipts
 	where_sc = " AND pr.service_contract = %s" if sc_filter else ""
@@ -100,11 +115,7 @@ def get_data(filters):
 	)
 	for item in legacy_items:
 		rec = _ensure(item.service_contract)
-		amt = to_decimal(item.amount, quantum)
-		bal = to_decimal(item.balance, quantum)
-		rec["deposited"] = (rec["deposited"] + amt).quantize(quantum)
-		rec["consumed"] = (rec["consumed"] + max(zero, amt - bal)).quantize(quantum)
-		rec["available"] = (rec["available"] + bal).quantize(quantum)
+		rec["unclassified"] += to_decimal(item.balance, quantum)
 		rec["active_lots"] += 1
 
 	if not grouped:
@@ -129,7 +140,7 @@ def get_data(filters):
 
 	rows = []
 	for cid, rec in grouped.items():
-		if rec["available"] < quantum and not filters.get("include_exhausted"):
+		if sum(rec[key] for key in ("available", "available_credit", "unclassified")) < quantum and not filters.get("include_exhausted"):
 			continue
 		contract = contract_map.get(cid, frappe._dict())
 		p = premises_map.get(contract.get("premises"), frappe._dict())
@@ -146,6 +157,8 @@ def get_data(filters):
 				"advance_amount": float(rec["deposited"]),
 				"consumed_amount": float(rec["consumed"]),
 				"available_balance": float(rec["available"]),
+				"available_credit": float(rec["available_credit"]),
+				"unclassified_balance": float(rec["unclassified"]),
 				"active_lots": rec["active_lots"],
 			}
 		)
@@ -158,20 +171,24 @@ def get_chart(data):
 	if not data:
 		return None
 
-	block_summary: dict[str, float] = {}
+	block_summary: dict[str, list[float]] = {}
 	for row in data:
 		block = str(row.get("block") or _("Unknown"))
-		block_summary[block] = block_summary.get(block, 0.0) + flt(row.get("available_balance"))
+		totals = block_summary.setdefault(block, [0.0, 0.0])
+		totals[0] += flt(row.get("available_balance"))
+		totals[1] += flt(row.get("available_credit"))
 
 	labels = sorted(block_summary.keys())
-	values = [block_summary[k] for k in labels]
 	return {
 		"data": {
 			"labels": labels,
-			"datasets": [{"name": _("Available Balance"), "values": values}],
+			"datasets": [
+				{"name": _("Available Monthly Advance"), "values": [block_summary[k][0] for k in labels]},
+				{"name": _("Available Credit"), "values": [block_summary[k][1] for k in labels]},
+			],
 		},
 		"type": "bar",
-		"colors": ["#48C9B0"],
+		"colors": ["#48C9B0", "#4B75C9"],
 		"barOptions": {"spaceRatio": 0.5},
 	}
 
@@ -181,15 +198,21 @@ def get_report_summary(data):
 		return []
 	return [
 		{
-			"value": len(data),
-			"label": _("Contracts with Advances"),
-			"datatype": "Int",
-			"indicator": "Blue",
-		},
-		{
 			"value": sum(flt(r["available_balance"]) for r in data),
 			"label": _("Total Available Advance Balance"),
 			"datatype": "Currency",
 			"indicator": "Green",
+		},
+		{
+			"value": sum(flt(r["available_credit"]) for r in data),
+			"label": _("Available Credit"),
+			"datatype": "Currency",
+			"indicator": "Blue",
+		},
+		{
+			"value": sum(flt(r["unclassified_balance"]) for r in data),
+			"label": _("Unclassified Historical Balance"),
+			"datatype": "Currency",
+			"indicator": "Orange",
 		},
 	]

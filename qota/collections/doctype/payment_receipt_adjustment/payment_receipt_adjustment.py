@@ -13,7 +13,7 @@ from frappe.model.document import Document
 from frappe.utils import cint, getdate
 
 from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import (
-	record_advance_credit,
+	record_available_credit,
 	reverse_advance_movements_for_reference,
 )
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
@@ -98,7 +98,10 @@ class PaymentReceiptAdjustment(Document):
 			)
 
 		pr_meta = frappe.get_meta("Payment Receipt")
-		fields = ["docstatus", "status", "service_contract", "subscriber", "total_to_pay", "advance_applied_total"]
+		fields = [
+			"docstatus", "status", "service_contract", "subscriber", "total_to_pay",
+			"advance_applied_total", "available_credit_applied",
+		]
 		if pr_meta.has_field("net_cash_retained"):
 			fields.append("net_cash_retained")
 		if pr_meta.has_field("cash_session"):
@@ -142,7 +145,8 @@ class PaymentReceiptAdjustment(Document):
 		zero = Decimal("0").quantize(quantum)
 
 		recorded_dec = to_decimal(pr.get("net_cash_retained"), quantum)
-		if recorded_dec == zero and to_decimal(pr.advance_applied_total, quantum) == zero:
+		if not any((recorded_dec, to_decimal(pr.advance_applied_total, quantum),
+			to_decimal(pr.available_credit_applied, quantum))):
 			# Receipts persisted before Collections did not store the separate cash total.
 			recorded_dec = to_decimal(pr.total_to_pay, quantum)
 		actual_dec = to_decimal(self.actual_delivered_amount, quantum)
@@ -192,13 +196,12 @@ class PaymentReceiptAdjustment(Document):
 			)
 			self.db_set("generated_dle", dle.name)
 		else:
-			ale = record_advance_credit(
+			ale = record_available_credit(
 				self.service_contract,
 				diff_dec,
 				movement_type="Receipt Overpayment Adjustment",
 				reference_doctype="Payment Receipt Adjustment",
 				reference_name=self.name,
-				authorized_destination=self.authorized_destination or "Monthly Fee Only",
 				origin_payment_receipt=self.payment_receipt,
 				reason=_("Overpayment Adjustment from Receipt {0}: {1}").format(
 					self.payment_receipt, self.reason

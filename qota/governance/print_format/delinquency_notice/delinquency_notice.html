@@ -7,12 +7,12 @@
 {% set subscriber = frappe.get_doc("Subscriber", doc.subscriber) if doc.subscriber else None %}
 
 {% set debts = frappe.db.sql("""
-    SELECT billing_period, amount, paid_amount, outstanding_amount, due_date, entry_type
+    SELECT billing_period, amount, outstanding_amount, due_date, entry_type
     FROM `tabDebt Ledger Entry`
     WHERE service_contract = %s
-      AND outstanding_amount > 0.01
+      AND outstanding_amount > 0
       AND docstatus != 2
-    ORDER BY due_date ASC
+    ORDER BY due_date ASC, name ASC
 """, doc.name, as_dict=True) %}
 
 {% set total_outstanding = debts | sum(attribute="outstanding_amount") %}
@@ -128,14 +128,15 @@
         </thead>
         <tbody>
             {% for d in debts %}
+            {% set settled_amount = (d.amount or 0) - (d.outstanding_amount or 0) %}
             <tr>
-                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; font-weight: 600;">{{ d.billing_period or "—" }}</td>
-                <td style="padding: 6px 10px; border: 1px solid #dfe6e9;">{{ _(d.entry_type) }}</td>
-                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; text-align: right;">{{ frappe.utils.fmt_money(d.amount) }}</td>
-                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; text-align: right;">{{ frappe.utils.fmt_money(d.paid_amount) }}</td>
-                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; text-align: right; font-weight: 700; color: #d63031;">{{ frappe.utils.fmt_money(d.outstanding_amount) }}</td>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; font-weight: 600;">{{ (d.billing_period or "—") | e }}</td>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9;">{{ _(d.entry_type) | e }}</td>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; text-align: right;">{{ frappe.utils.fmt_money(d.amount) | e }}</td>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; text-align: right;">{{ frappe.utils.fmt_money(settled_amount) | e }}</td>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; text-align: right; font-weight: 700; color: #d63031;">{{ frappe.utils.fmt_money(d.outstanding_amount) | e }}</td>
                 <td style="padding: 6px 10px; border: 1px solid #dfe6e9; text-align: center;">
-                    {{ frappe.utils.format_date(d.due_date, "dd/MM/yyyy") if d.due_date else "—" }}
+                    {{ (frappe.utils.format_date(d.due_date, "dd/MM/yyyy") if d.due_date else "—") | e }}
                 </td>
             </tr>
             {% else %}
@@ -156,8 +157,8 @@
     {# NOTICE TEXT #}
     <div style="border-left: 4px solid #0984e3; border-radius: 0 4px 4px 0; padding: 12px 16px; margin-bottom: 24px; background: #e8f0fe; font-size: 11.5px; line-height: 1.7;">
         {{ _("Subscriber {0}, holder of contract {1}, is hereby notified of an outstanding balance of").format(
-            "<strong>" + doc.full_name + "</strong>",
-            "<strong>" + doc.name + "</strong>"
+            "<strong>" + ((doc.full_name or "") | e) + "</strong>",
+            "<strong>" + ((doc.name or "") | e) + "</strong>"
         ) }}
         <strong style="color: #0984e3; font-size: 13px;"> {{ frappe.utils.fmt_money(total_outstanding) }}</strong>.
         {{ _("We kindly request that payment be settled at the water board office as soon as possible to avoid suspension of the water service.") }}

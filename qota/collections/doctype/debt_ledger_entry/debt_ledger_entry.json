@@ -40,6 +40,10 @@
   "reference_doctype",
   "column_break_14",
   "reference_name",
+  "monthly_bill",
+  "is_independent_charge",
+  "regularization_charge_key",
+  "regularization_voided",
   "section_break_16",
   "description",
   "amended_from"
@@ -78,7 +82,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Status",
-   "options": "Unpaid\nPartially Paid\nPaid",
+   "options": "Unpaid\nPartially Paid\nPaid\nCancelled",
    "read_only": 1,
    "reqd": 1
   },
@@ -296,13 +300,49 @@
    "options": "Billing Cycle",
    "read_only": 1,
    "search_index": 1
+  },
+  {
+   "fieldname": "monthly_bill",
+   "fieldtype": "Link",
+   "label": "Related Monthly Bill",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Monthly Bill",
+   "search_index": 1,
+   "depends_on": "eval:doc.monthly_bill"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.entry_type=='Regularization Adjustment'",
+   "fieldname": "is_independent_charge",
+   "fieldtype": "Check",
+   "label": "Independent Charge",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "regularization_charge_key",
+   "fieldtype": "Data",
+   "label": "Regularization Charge Key",
+   "read_only": 1,
+   "no_copy": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "regularization_voided",
+   "fieldtype": "Check",
+   "label": "Reversed by Regularization",
+   "read_only": 1,
+   "no_copy": 1,
+   "depends_on": "eval:doc.regularization_voided",
+   "default": "0"
   }
  ],
  "grid_page_length": 50,
  "in_create": 1,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-26 22:40:00.000000",
+ "modified": "2026-11-29 03:25:00.000000",
  "modified_by": "Administrator",
  "module": "Collections",
  "name": "Debt Ledger Entry",

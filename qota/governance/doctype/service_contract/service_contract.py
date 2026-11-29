@@ -202,8 +202,8 @@ class ServiceContract(Document):
 
 
 @frappe.whitelist(methods=["POST"])
-def close_contract(service_contract: str, closing_date: str, reason: str) -> dict:
-	"""Atomically close a Service Contract after validating all six REQ-GOV-08 conditions."""
+def close_contract(service_contract: str, closing_date: str | None = None, reason: str = "") -> dict:
+	"""Close on the institutional confirmation date, including for older callers passing a date."""
 	if frappe.session.user == "Guest":
 		frappe.throw(_("Authentication required."), frappe.PermissionError)
 
@@ -216,10 +216,7 @@ def close_contract(service_contract: str, closing_date: str, reason: str) -> dic
 	clean_reason = (reason or "").strip()
 	if not clean_reason:
 		frappe.throw(_("A closing reason is required."))
-	if not closing_date:
-		frappe.throw(_("Closing Date is required."))
-
-	closing_dt = getdate(closing_date)
+	closing_dt = getdate(today())
 	if doc.start_date and closing_dt < getdate(doc.start_date):
 		frappe.throw(_("Closing Date cannot precede the contract Start Date."))
 

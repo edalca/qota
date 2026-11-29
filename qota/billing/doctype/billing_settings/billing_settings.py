@@ -14,6 +14,15 @@ def _has_billing_cycle_manager_role() -> bool:
 	return any(r in frappe.get_roles() for r in ("System Manager", "Billing Manager"))
 
 
+REGULARIZATION_CHARGE_MODES = ("Per Period", "Consolidated")
+
+
+def get_regularization_charge_mode() -> str:
+	"""Return the current operational presentation mode for independent regularization charges."""
+	value = (frappe.db.get_single_value("Billing Settings", "regularization_charge_mode") or "").strip()
+	return value if value in REGULARIZATION_CHARGE_MODES else "Per Period"
+
+
 def _ordinary_cycle_bounds(target_date: date, start_day: int) -> tuple[date, date]:
 	"""Return (start_date, end_date) of the ordinary cycle containing `target_date`."""
 	if target_date.day >= start_day:
@@ -369,6 +378,8 @@ class BillingSettings(Document):
 			self.contract_discount_selection_priority = "Highest"
 		if not self.benefit_selection_priority:
 			self.benefit_selection_priority = "Highest"
+		if not (self.regularization_charge_mode or "").strip():
+			self.regularization_charge_mode = "Per Period"
 
 	def validate(self):
 		self.apply_late_fee = 0
@@ -384,8 +395,15 @@ class BillingSettings(Document):
 		self.validate_cycle_day()
 		self.validate_cycle_day_lock()
 		self.validate_reading_window()
+		self.validate_regularization_charge_mode()
 		self.validate_discount_settings()
 		self.validate_percents()
+
+	def validate_regularization_charge_mode(self):
+		value = (self.regularization_charge_mode or "").strip() or "Per Period"
+		if value not in REGULARIZATION_CHARGE_MODES:
+			frappe.throw(_("Select a valid regularization charge presentation mode in Billing Settings."))
+		self.regularization_charge_mode = value
 
 	def validate_cycle_day(self):
 		"""Ensure the cycle start day is valid (1-28 to avoid issues with February)."""

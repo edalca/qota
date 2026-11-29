@@ -34,13 +34,24 @@
   "new_advance_total",
   "remaining_advance_balance",
   "advance_estimated_periods",
+  "available_credit_section",
+  "available_credit_balance",
+  "available_credit_application",
+  "requested_available_credit",
+  "available_credit_applied",
+  "remaining_available_credit",
+  "unclassified_balance",
+  "surcharge_credit_applied",
+  "refinancing_credit_applied",
   "debt_info_sb",
   "current_debt",
   "selected_obligations_total",
   "projected_late_surcharges_total",
+  "late_surcharge_breakdown",
   "total_pending",
   "column_break_gerk",
   "total_to_pay",
+  "total_settled",
   "net_cash_retained",
   "surplus_amount",
   "cash_received_amount",
@@ -59,6 +70,7 @@
   "subscriber_surplus_authorization",
   "column_break_gvnv",
   "unallocated_amount",
+  "settlement_snapshot",
   "use_available_advance",
   "advance_to_apply_amount",
   "advance_deposit_amount",
@@ -277,6 +289,65 @@
    "read_only": 1
   },
   {
+   "fieldname": "available_credit_section",
+   "fieldtype": "Section Break",
+   "label": "Available Credit",
+   "depends_on": "eval:doc.available_credit_balance || doc.available_credit_applied || doc.unclassified_balance"
+  },
+  {
+   "fieldname": "available_credit_balance",
+   "fieldtype": "Currency",
+   "label": "Available Credit Before Payment",
+   "read_only": 1
+  },
+  {
+   "fieldname": "available_credit_application",
+   "fieldtype": "Select",
+   "label": "Available Credit Application",
+   "options": "\nAutomatic\nManual",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "requested_available_credit",
+   "fieldtype": "Currency",
+   "label": "Available Credit to Apply",
+   "depends_on": "eval:!doc.docstatus && doc.available_credit_application === 'Manual' && doc.available_credit_balance > 0"
+  },
+  {
+   "fieldname": "available_credit_applied",
+   "fieldtype": "Currency",
+   "label": "Available Credit Applied",
+   "read_only": 1
+  },
+  {
+   "fieldname": "remaining_available_credit",
+   "fieldtype": "Currency",
+   "label": "Remaining Available Credit",
+   "read_only": 1
+  },
+  {
+   "fieldname": "unclassified_balance",
+   "fieldtype": "Currency",
+   "label": "Unclassified Historical Balance",
+   "read_only": 1,
+   "depends_on": "eval:doc.unclassified_balance > 0"
+  },
+  {
+   "fieldname": "surcharge_credit_applied",
+   "fieldtype": "Currency",
+   "label": "Available Credit Applied to Late Surcharges",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "refinancing_credit_applied",
+   "fieldtype": "Currency",
+   "label": "Available Credit Applied to Refinancing",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
    "fieldname": "debt_info_sb",
    "fieldtype": "Section Break",
    "label": "Payment Summary"
@@ -304,6 +375,14 @@
    "read_only": 1
   },
   {
+   "fieldname": "late_surcharge_breakdown",
+   "fieldtype": "Small Text",
+   "label": "Late Surcharge Breakdown",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
    "bold": 1,
    "default": "0",
    "fieldname": "total_pending",
@@ -320,14 +399,20 @@
    "fieldname": "total_to_pay",
    "fieldtype": "Currency",
    "in_list_view": 1,
-   "label": "Total Payment Amount",
+   "label": "Total Payment and Advances",
    "read_only": 1,
    "reqd": 1,
    "sticky": 1
   },
   {
+   "fieldname": "total_settled",
+   "fieldtype": "Currency",
+   "label": "Total Settled",
+   "read_only": 1,
+   "depends_on": "eval:!doc.docstatus || doc.settlement_snapshot"
+  },
+  {
    "default": "0",
-   "depends_on": "eval:doc.advance_applied_total || doc.surplus_retained_amount",
    "fieldname": "net_cash_retained",
    "fieldtype": "Currency",
    "label": "Net Amount Received",
@@ -344,7 +429,7 @@
   },
   {
    "default": "0",
-   "depends_on": "eval:doc.docstatus && doc.change_returned_amount > 0",
+   "depends_on": "eval:doc.docstatus && doc.mode_of_payment === 'Cash' && (doc.settlement_snapshot || doc.change_returned_amount > 0)",
    "fieldname": "cash_received_amount",
    "fieldtype": "Currency",
    "label": "Amount Received",
@@ -457,6 +542,14 @@
    "hidden": 1,
    "label": "Advance Balance",
    "read_only": 1
+  },
+  {
+   "fieldname": "settlement_snapshot",
+   "fieldtype": "Data",
+   "label": "Settlement Snapshot",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
   },
   {
    "default": "0",

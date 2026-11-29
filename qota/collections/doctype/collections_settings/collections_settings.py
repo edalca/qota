@@ -33,7 +33,20 @@ class CollectionsSettings(Document):
 	# end: auto-generated types
 
 	def validate(self) -> None:
+		self._validate_payment_policies()
 		self._validate_refinancing_policies()
+
+	def _validate_payment_policies(self) -> None:
+		self.available_credit_application = self.available_credit_application or "Automatic"
+		if self.available_credit_application not in ("Automatic", "Manual"):
+			frappe.throw(_("Invalid available credit application mode."))
+		if not cint(self.allow_balance_transfer):
+			self.allow_own_contract_transfer = 0
+			self.allow_third_party_transfer = 0
+			self.allow_partial_balance_transfer = 0
+		elif not (cint(self.allow_own_contract_transfer) or cint(self.allow_third_party_transfer)):
+			self.allow_partial_balance_transfer = 0
+			frappe.throw(_("Select at least one allowed destination for balance transfers."))
 
 	def _validate_refinancing_policies(self) -> None:
 		if cint(self.installment_due_days) < 0:
@@ -53,6 +66,7 @@ class CollectionsSettings(Document):
 def get_collections_settings() -> CollectionsSettings:
 	"""Return the Collections Settings Single with deterministic defaults when uninitialized."""
 	doc = frappe.get_single("Collections Settings")
+	doc.available_credit_application = doc.available_credit_application or "Automatic"
 	has_saved_rows = frappe.db.sql(
 		"SELECT 1 FROM `tabSingles` WHERE doctype = %s LIMIT 1",
 		("Collections Settings",),
@@ -60,6 +74,10 @@ def get_collections_settings() -> CollectionsSettings:
 	if not has_saved_rows:
 		doc.allow_partial_payments = 0
 		doc.enable_change_calculation = 0
+		doc.allow_balance_transfer = 0
+		doc.allow_own_contract_transfer = 0
+		doc.allow_third_party_transfer = 0
+		doc.allow_partial_balance_transfer = 0
 		doc.installment_due_days = 15
 		doc.require_down_payment = 0
 		doc.minimum_down_payment_percentage = 0

@@ -10,6 +10,7 @@
   "service_contract",
   "subscriber",
   "entry_kind",
+  "balance_type",
   "movement_type",
   "column_break_general",
   "posting_datetime",
@@ -29,12 +30,14 @@
   "estimated_periods_summary",
   "traceability_sb",
   "source_credit_entry",
+  "reverses_entry",
   "origin_payment_receipt",
   "debt_ledger_entry",
   "column_break_trace",
   "counterparty_contract",
   "reference_doctype",
   "reference_name",
+  "origin_item",
   "audit_sb",
   "actor_user",
   "reason"
@@ -78,12 +81,20 @@
    "search_index": 1
   },
   {
+   "fieldname": "balance_type",
+   "fieldtype": "Select",
+   "label": "Balance Type",
+   "options": "\nMonthly Advance\nAvailable Credit",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
    "fieldname": "movement_type",
    "fieldtype": "Select",
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Movement Type",
-   "options": "Receipt Deposit\nSurplus Retained\nReceipt Overpayment Adjustment\nAutomatic Application\nManual Application\nTransfer Out\nTransfer In\nRefund\nRenunciation\nReversal",
+   "options": "Receipt Deposit\nSurplus Retained\nReceipt Overpayment Adjustment\nAutomatic Application\nManual Application\nTransfer Out\nTransfer In\nRefund\nRenunciation\nReversal\nCredit Application\nConversion Out\nConversion In\nBilling Regularization Credit\nLate Fee Credit",
    "read_only": 1,
    "reqd": 1
   },
@@ -171,7 +182,7 @@
   },
   {
    "fieldname": "eligible_concepts_summary",
-   "fieldtype": "Data",
+   "fieldtype": "Small Text",
    "label": "Eligible Concepts",
    "read_only": 1
   },
@@ -205,6 +216,13 @@
    "options": "Advance Ledger Entry",
    "read_only": 1,
    "search_index": 1
+  },
+  {
+   "fieldname": "reverses_entry",
+   "fieldtype": "Link",
+   "label": "Reversed Movement",
+   "options": "Advance Ledger Entry",
+   "read_only": 1
   },
   {
    "fieldname": "origin_payment_receipt",
@@ -251,6 +269,12 @@
    "read_only": 1,
    "reqd": 1,
    "search_index": 1
+  },
+  {
+   "fieldname": "origin_item",
+   "fieldtype": "Data",
+   "label": "Origin Item",
+   "read_only": 1
   },
   {
    "fieldname": "audit_sb",

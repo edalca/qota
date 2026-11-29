@@ -3,88 +3,87 @@
 
 frappe.ui.form.on("Advance Operation", {
 	setup(frm) {
-		frm.set_query("service_contract", () => ({
-			filters: { docstatus: 1, status: "Active" },
-		}));
-		frm.set_query("destination_contract", () => ({
-			filters: { docstatus: 1, status: "Active", name: ["!=", frm.doc.service_contract || ""] },
-		}));
-		frm.set_query("debt_ledger_entry", "allocations", () => ({
-			filters: {
-				service_contract: frm.doc.service_contract || "",
-				docstatus: ["!=", 2],
-				is_reserved: 0,
-				outstanding_amount: [">", 0],
-				entry_type: ["in", [
-					"Connection Fee", "Reconnection Fee", "Service Fine", "Surcharge",
-					"Refinancing Installment", "Payment Difference",
-				]],
-			},
-		}));
+		const open_contract = { docstatus: 1, status: ["in", ["Active", "Suspended"]] };
+		frm.set_query("service_contract", () => ({ filters: open_contract }));
+		frm.set_query("destination_contract", () => {
+			const filters = { ...open_contract, name: ["!=", frm.doc.service_contract || ""] };
+			const { allow_own_contract_transfer, allow_third_party_transfer } = frm.balance_operation_context || {};
+			if (frm.doc.subscriber && !allow_third_party_transfer) {
+				filters.subscriber = frm.doc.subscriber;
+			} else if (frm.doc.subscriber && !allow_own_contract_transfer) {
+				filters.subscriber = ["!=", frm.doc.subscriber];
+			}
+			return { filters };
+		});
 	},
 
-	refresh(frm) {
-		frm.toggle_enable("amount", frm.doc.docstatus === 0 && frm.doc.operation_type !== "Application");
-	},
-
-	operation_type(frm) {
-		frm.trigger("refresh");
-		update_application_amounts(frm);
+	async refresh(frm) {
+		if (frm.doc.docstatus === 0) await load_balance_operation_context(frm);
 	},
 
 	async service_contract(frm) {
 		if (frm.doc.docstatus !== 0) return;
-		const contract = frm.doc.service_contract;
-		frm.clear_table("allocations");
-		frm.refresh_field("allocations");
-		await frm.set_value("available_balance_snapshot", 0);
-		if (contract) {
-			const { message } = await frappe.call({
-				method: "qota.collections.doctype.advance_operation.advance_operation.get_advance_operation_balance",
-				args: { service_contract: contract },
-			});
-			if (contract !== frm.doc.service_contract) return;
-			await frm.set_value("available_balance_snapshot", message);
+		await frm.set_value({ destination_contract: "", destination_subscriber: "" });
+		await load_balance_operation_context(frm);
+	},
+
+	operation_type: update_eligible_balance,
+	source_balance_type: update_eligible_balance,
+	amount: update_eligible_balance,
+
+	async destination_contract(frm) {
+		if (frm.doc.docstatus !== 0) return;
+		const contract = frm.doc.destination_contract;
+		const result = contract && await frappe.db.get_value("Service Contract", contract, "subscriber");
+		if (frm.doc.destination_contract === contract) {
+			await frm.set_value("destination_subscriber", result?.message?.subscriber || "");
 		}
-		update_application_amounts(frm);
 	},
 });
 
-frappe.ui.form.on("Advance Operation Allocation", {
-	async debt_ledger_entry(frm, cdt, cdn) {
-		const row = locals[cdt][cdn];
-		const selected = row.debt_ledger_entry;
-		let data = {};
-		if (selected) {
-			const result = await frappe.db.get_value("Debt Ledger Entry", selected, [
-				"entry_type", "billing_period", "outstanding_amount",
-			]);
-			data = result.message || {};
-		}
-		if (locals[cdt]?.[cdn]?.debt_ledger_entry !== selected) return;
-		await frappe.model.set_value(cdt, cdn, {
-			entry_type: data.entry_type || "",
-			billing_period: data.billing_period || "",
-			outstanding_before: flt(data.outstanding_amount),
-			applied_amount: flt(data.outstanding_amount),
-		});
-		update_application_amounts(frm);
-	},
+async function load_balance_operation_context(frm) {
+	const contract = frm.doc.service_contract;
+	const { message } = await frappe.call({
+		method: "qota.collections.doctype.advance_operation.advance_operation.get_advance_operation_context",
+		args: { service_contract: contract },
+		type: "GET",
+	});
+	if (contract !== frm.doc.service_contract || frm.doc.docstatus !== 0 || !message) return;
+	frm.balance_operation_context = message;
+	const options = ["Conversion", "Refund", "Renunciation"];
+	if (message.allow_balance_transfer || frm.doc.operation_type === "Transfer") options.splice(1, 0, "Transfer");
+	if (frm.doc.operation_type === "Application") options.push("Application");
+	frm.set_df_property("operation_type", "options", options.join("\n"));
+	await frm.set_value({
+		subscriber: message.subscriber || "",
+		monthly_advance_snapshot: message.monthly_advance_snapshot || 0,
+		available_credit_snapshot: message.available_credit_snapshot || 0,
+		unclassified_balance_snapshot: message.unclassified_balance_snapshot || 0,
+	});
+	await update_eligible_balance(frm);
+}
 
-	applied_amount: update_application_amounts,
-	allocations_remove: update_application_amounts,
-});
-
-function update_application_amounts(frm) {
-	if (frm.doc.docstatus !== 0 || frm.doc.operation_type !== "Application") return;
-	let amount = 0;
-	for (const row of frm.doc.allocations || []) {
-		amount += flt(row.applied_amount);
-		frappe.model.set_value(row.doctype, row.name, "outstanding_after",
-			Math.max(0, flt(row.outstanding_before) - flt(row.applied_amount)));
+function update_eligible_balance(frm) {
+	if (frm.doc.docstatus !== 0 || frm.doc.operation_type === "Application") return;
+	const monthly = flt(frm.doc.monthly_advance_snapshot);
+	const credit = flt(frm.doc.available_credit_snapshot);
+	let eligible = monthly + credit;
+	if (frm.doc.operation_type === "Conversion") {
+		eligible = monthly;
+	} else if (frm.doc.operation_type !== "Transfer") {
+		if (frm.doc.source_balance_type === "Monthly Advance") eligible = monthly;
+		if (frm.doc.source_balance_type === "Available Credit") eligible = credit;
 	}
+
+	const full_transfer = frm.doc.operation_type === "Transfer" &&
+		frm.balance_operation_context?.allow_balance_transfer &&
+		!frm.balance_operation_context.allow_partial_balance_transfer;
+	frm.toggle_enable("amount", !full_transfer);
+	const amount = full_transfer ? eligible : flt(frm.doc.amount);
 	return frm.set_value({
-		amount,
-		remaining_advance_balance: Math.max(0, flt(frm.doc.available_balance_snapshot) - amount),
+		...(full_transfer && { amount }),
+		available_balance_snapshot: eligible,
+		remaining_advance_balance: Math.max(0, eligible - amount),
+		cash_outflow: frm.doc.operation_type === "Refund" ? amount : 0,
 	});
 }

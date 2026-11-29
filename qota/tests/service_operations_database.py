@@ -1017,7 +1017,14 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		self.assertEqual(flt(get_contract_balance(c.name)), 0.0)
 		self.assertEqual(flt(ref.unissued_principal), flt(ref.new_financed_debt))
 
-		# Pay Reconnection Fee and complete reconnection on SAME day (2026-05-04 Monday)
+		frappe.get_doc({
+			"doctype": "Payment Receipt Adjustment", "payment_receipt": pr_post.name,
+			"posting_date": "2026-05-04", "actual_delivered_amount": pr_post.net_cash_retained + 350,
+			"evidence_reference": "Verified subscriber payment", "reason": "Verified overpayment",
+		}).insert().submit()
+		self.assertEqual(cycle.reload().status, "Pending Reconnection Payment")
+
+		# Settle the reconnection charge with available credit before completing reconnection.
 		pr_reconn = frappe.get_doc(
 			{
 				"doctype": "Payment Receipt",
@@ -1034,6 +1041,8 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 			}
 		).insert()
 		pr_reconn.submit()
+		self.assertEqual((pr_reconn.available_credit_applied, pr_reconn.net_cash_retained), (350, 0))
+		self.assertEqual(cycle.reload().status, "Pending Reconnection Payment")
 
 		schedule_reconnection(cycle.name, scheduled_date="2026-05-04")
 		execute_reconnection(cycle.name, executed_date="2026-05-04", evidence="Reconnected at curb", initial_reading=25)

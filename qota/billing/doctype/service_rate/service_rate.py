@@ -4,7 +4,86 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import flt, formatdate, getdate, now_datetime
+from frappe.utils import add_days, cint, flt, formatdate, getdate, now_datetime
+
+from qota.billing.historical_pricing import calculate_retroactive_bill as calculate_retroactive_bill
+from qota.billing.historical_pricing import get_historical_discount_rules as get_historical_discount_rules
+
+
+def get_affected_monthly_bills(service_rate) -> list[dict]:
+	"""Identify invoices intersecting the newly established rate's historical scope."""
+	if isinstance(service_rate, str):
+		service_rate = frappe.get_doc("Service Rate", service_rate)
+	if not service_rate.effective_from or not service_rate.billing_basis:
+		return []
+	scope = service_rate.rate_scope or "Standard"
+	target = service_rate.contract_service if scope == "Individual" else service_rate.service_category
+	if not target:
+		return []
+	key = "contract_service" if scope == "Individual" else "service_category"
+	end = getdate(service_rate.effective_to) if service_rate.effective_to else None
+	next_start = frappe.db.get_value("Service Rate", {
+		"docstatus": 1, "rate_scope": scope, key: target, "billing_basis": service_rate.billing_basis,
+		"effective_from": [">", service_rate.effective_from],
+	}, "effective_from", order_by="effective_from asc")
+	if next_start:
+		boundary = getdate(add_days(next_start, -1))
+		end = min(end, boundary) if end else boundary
+	legacy_contract = frappe.db.get_value("Contract Service", target, "service_contract") if scope == "Individual" else None
+	params = {
+		"target": target, "scope": scope, "basis": service_rate.billing_basis,
+		"start": getdate(service_rate.effective_from), "end": end or getdate("9999-12-31"),
+		"legacy_contract": legacy_contract,
+	}
+	return frappe.db.sql(
+		f"""
+		SELECT DISTINCT bill.name, bill.service_contract, bill.billing_cycle, bill.fiscal_year,
+		                bill.fiscal_month, bill.start_date, bill.end_date
+		FROM `tabMonthly Bill` bill
+		JOIN `tabService Contract` contract ON contract.name = bill.service_contract
+		WHERE bill.docstatus = 1 AND bill.end_date >= %(start)s AND bill.start_date <= %(end)s
+		  AND (EXISTS (
+		      SELECT 1 FROM `tabMonthly Bill Item` item
+		      WHERE item.parent = bill.name AND item.parenttype = 'Monthly Bill'
+		        AND item.{key} = %(target)s AND item.billing_basis = %(basis)s
+		        AND (%(scope)s = 'Individual' OR COALESCE(item.rate_scope, '') != 'Individual')
+		        AND COALESCE(item.segment_end, bill.end_date) >= %(start)s
+		        AND COALESCE(item.segment_start, bill.start_date) <= %(end)s
+		  ) OR (
+		      ((%(scope)s = 'Standard' AND contract.service_category = %(target)s)
+		        OR (%(scope)s = 'Individual' AND bill.service_contract = %(legacy_contract)s))
+		      AND COALESCE(contract.billing_basis, %(basis)s) = %(basis)s
+		      AND NOT EXISTS (
+		          SELECT 1 FROM `tabMonthly Bill Item` historic
+		          WHERE historic.parent = bill.name AND historic.parenttype = 'Monthly Bill'
+		            AND COALESCE(historic.contract_service, '') != ''
+		      )
+		  ))
+		ORDER BY bill.service_contract, bill.start_date, bill.name
+		""",
+		params, as_dict=True,
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+def preview_rate_retroactivity(rate) -> dict:
+	"""Tell the editing user whether the proposed validity needs explicit confirmation."""
+	frappe.has_permission("Service Rate", "create", throw=True)
+	frappe.has_permission("Monthly Bill", "read", throw=True)
+	values = frappe.parse_json(rate)
+	if not isinstance(values, dict):
+		frappe.throw(_("Invalid Service Rate data."))
+	doc = frappe.new_doc("Service Rate")
+	for field in ("rate_scope", "service_type", "service_category", "contract_service", "billing_basis",
+		"effective_from", "effective_to"):
+		doc.set(field, values.get(field))
+	doc.rate_scope = doc.rate_scope or "Standard"
+	doc.resolve_scope_and_service_type()
+	if doc.rate_scope == "Standard":
+		frappe.has_permission("Service Category", "read", doc=doc.service_category, throw=True)
+	else:
+		frappe.has_permission("Contract Service", "read", doc=doc.contract_service, throw=True)
+	return {"requires_confirmation": bool(get_affected_monthly_bills(doc))}
 
 
 def _lock_rate_key(rate_scope: str, service_type: str, billing_basis: str, key_value: str) -> list[dict]:
@@ -137,7 +216,14 @@ class ServiceRate(Document):
 		self.resolve_scope_and_service_type()
 		self.validate_positive_values()
 		self.validate_ranges()
-		self.validate_effective_dates_and_overlap(check_strict_ascending=False)
+		if not self.effective_from:
+			frappe.throw(_("Effective From is required."))
+		if self.retroactive_confirmed and not any(
+			role in frappe.get_roles() for role in ("System Manager", "Billing Manager")
+		):
+			frappe.throw(_("Only Billing Manager or System Manager can confirm retroactive rates."), frappe.PermissionError)
+		if self.docstatus == 0:
+			self.validate_effective_dates_and_overlap()
 
 	def before_submit(self):
 		self.rate_scope = self.rate_scope or "Standard"
@@ -145,6 +231,40 @@ class ServiceRate(Document):
 		self.validate_positive_values()
 		self.validate_ranges()
 		self.validate_effective_dates_and_overlap(check_strict_ascending=True)
+
+	def on_submit(self):
+		self.close_superseded_individual_rates()
+
+	def close_superseded_individual_rates(self):
+		"""Close any earlier overlapping submitted Individual rate when a retroactive Individual rate takes effect."""
+		if self.rate_scope != "Individual" or not cint(self.retroactive_confirmed):
+			return
+		eff_from = getdate(self.effective_from)
+		close_date = add_days(eff_from, -1)
+		locked_rows = _lock_rate_key(self.rate_scope, self.service_type, self.billing_basis, self.contract_service)
+		reason = _("Superseded by retroactive Service Rate {0}").format(self.name)
+		frappe.flags.allow_controlled_rate_end = True
+		try:
+			for row in locked_rows:
+				if row.name == self.name or cint(row.docstatus) != 1:
+					continue
+				row_start = getdate(row.effective_from)
+				row_end = getdate(row.effective_to) if row.effective_to else None
+				if row_start < eff_from and (row_end is None or row_end >= eff_from):
+					prev_doc = frappe.get_doc("Service Rate", row.name)
+					prev_doc.effective_to = str(close_date)
+					prev_doc.ended_by = frappe.session.user
+					prev_doc.ended_at = now_datetime()
+					prev_doc.end_reason = reason
+					prev_doc.save(ignore_permissions=True)
+					prev_doc.add_comment(
+						"Info",
+						_("Rate agreement ended on {0} by {1}. Reason: {2}").format(
+							formatdate(close_date), frappe.session.user, reason
+						),
+					)
+		finally:
+			frappe.flags.allow_controlled_rate_end = False
 
 	def before_update_after_submit(self):
 		if frappe.flags.get("allow_controlled_rate_end") or frappe.flags.get("allow_historical_rate"):
@@ -159,6 +279,10 @@ class ServiceRate(Document):
 			frappe.throw(_("Use End Rate Agreement to set or modify Effective To on a submitted Service Rate."))
 
 	def before_cancel(self):
+		if frappe.db.exists("DocType", "Billing Regularization") and frappe.db.exists(
+			"Billing Regularization", {"service_rate": self.name, "docstatus": ["!=", 2]},
+		):
+			frappe.throw(_("Cannot cancel a Service Rate linked to a Billing Regularization."))
 		used = frappe.db.sql(
 			"""
 			SELECT mb.name
@@ -192,7 +316,7 @@ class ServiceRate(Document):
 				)
 			self.service_type = cat_type
 			self.contract_service = None
-			if self.effective_to and not frappe.flags.get("allow_historical_rate"):
+			if self.effective_to and not (self.retroactive_confirmed or frappe.flags.get("allow_historical_rate")):
 				frappe.throw(_("Standard Service Rates do not support manual Effective To unless closed historically."))
 		elif self.rate_scope == "Individual":
 			if not self.contract_service:
@@ -242,114 +366,58 @@ class ServiceRate(Document):
 			last_to_unit = flt(d.to_unit) if d.to_unit else float("inf")
 
 	def validate_effective_dates_and_overlap(self, check_strict_ascending: bool = False):
-		"""Verify non-overlap within scope/key/modality and strictly ascending ordinary effective_from."""
+		"""Lock the target's rate timeline and enforce explicit approval for billed dates."""
 		if not self.effective_from:
 			frappe.throw(_("Effective From is required."))
-
 		eff_from = getdate(self.effective_from)
-		eff_to = getdate(self.effective_to) if self.effective_to else None
 		key_val = self.contract_service if self.rate_scope == "Individual" else self.service_category
-		if not key_val:
-			return
-
 		locked_rows = _lock_rate_key(self.rate_scope, self.service_type, self.billing_basis, key_val)
-		submitted = [r for r in locked_rows if r.name != self.name and int(r.docstatus) == 1]
+		submitted = [row for row in locked_rows if row.name != self.name and cint(row.docstatus) == 1]
+		retroactive = bool(cint(self.retroactive_confirmed))
+		historical_import = bool(frappe.flags.get("allow_historical_rate"))
 
-		if not frappe.flags.get("allow_historical_rate"):
-			# Strictly ascending ordinary Effective From relative to latest submitted rate
-			if submitted:
-				latest_eff = max(getdate(r.effective_from) for r in submitted)
-				if check_strict_ascending or self.docstatus == 0:
-					if eff_from <= latest_eff:
-						# Standard scope closes prior rate cleanly if Individual or newer? No: require strictly ascending!
-						frappe.throw(
-							_(
-								"Ordinary Service Rate Effective From ({0}) must be strictly after the "
-								"latest confirmed rate ({1})."
-							).format(formatdate(eff_from), formatdate(latest_eff))
-						)
-
-			# Reject creating/submitting an ordinary rate covering already-billed dates
-			if self.rate_scope == "Individual":
-				billed = frappe.db.sql(
-					"""
-					SELECT mb.name, COALESCE(mbi.segment_end, mb.end_date) AS end_dt
-					FROM `tabMonthly Bill Item` mbi
-					JOIN `tabMonthly Bill` mb ON mb.name = mbi.parent
-					WHERE mb.docstatus = 1
-					  AND mbi.contract_service = %s
-					  AND COALESCE(mbi.segment_end, mb.end_date) >= %s
-					LIMIT 1
-					""",
-					(self.contract_service, str(eff_from)),
-					as_dict=True,
-				)
-			else:
-				billed = frappe.db.sql(
-					"""
-					SELECT mb.name, COALESCE(mbi.segment_end, mb.end_date) AS end_dt
-					FROM `tabMonthly Bill Item` mbi
-					JOIN `tabMonthly Bill` mb ON mb.name = mbi.parent
-					WHERE mb.docstatus = 1
-					  AND mbi.service_category = %s
-					  AND mbi.billing_basis = %s
-					  AND COALESCE(mbi.segment_end, mb.end_date) >= %s
-					LIMIT 1
-					""",
-					(self.service_category, self.billing_basis, str(eff_from)),
-					as_dict=True,
-				)
-			if billed:
+		if not historical_import:
+			affected = get_affected_monthly_bills(self)
+			if affected and not retroactive:
 				frappe.throw(
-					_(
-						"Cannot apply an ordinary Service Rate from {0} because Monthly Bill {1} already "
-						"billed up to {2}."
-					).format(formatdate(eff_from), billed[0].name, formatdate(billed[0].end_dt))
+					_("Service Rate validity affects previously billed periods. Correct the effective date or confirm retroactive application.")
 				)
+			if submitted and not retroactive:
+				latest = max(getdate(row.effective_from) for row in submitted)
+				if eff_from <= latest:
+					frappe.throw(
+						_("Ordinary Service Rate Effective From ({0}) must be strictly after the latest confirmed rate ({1}).")
+						.format(formatdate(eff_from), formatdate(latest))
+					)
+			if retroactive and not affected:
+				frappe.throw(_("This Service Rate does not affect any previously billed period."))
 
-		# Close previous open-ended Standard rate or reject explicit date collisions of equal priority
+		if retroactive and check_strict_ascending:
+			next_start = min(
+				(getdate(row.effective_from) for row in submitted if getdate(row.effective_from) > eff_from),
+				default=None,
+			)
+			if next_start and (not self.effective_to or getdate(self.effective_to) >= next_start):
+				self.effective_to = add_days(next_start, -1)
+		eff_to = getdate(self.effective_to) if self.effective_to else None
+
 		for row in submitted:
-			r_start = getdate(row.effective_from)
-			r_end = getdate(row.effective_to) if row.effective_to else None
-
-			# Open-ended Standard/Individual prior rate stays non-overlapping up to eff_from - 1 when superseded,
-			# OR for explicit Individual bounded overlap, block overlapping [effective_from, effective_to] ranges.
-			if self.rate_scope == "Standard":
-				# Open-ended Standard rates supersede strictly chronologically (r_start < eff_from),
-				# only conflicting if both share identical start date or bounded range overlaps
-				if r_start == eff_from:
-					frappe.throw(
-						_("Another confirmed Standard Service Rate ({0}) already starts on {1}.").format(
-							row.name, formatdate(eff_from)
-						)
-					)
-				if r_end and eff_from <= r_end and (not eff_to or r_start <= eff_to):
-					frappe.throw(
-						_("Service Rate validity overlaps with confirmed rate {0} ({1} to {2}).").format(
-							row.name, formatdate(r_start), formatdate(r_end)
-						)
-					)
-			else:
-				# Individual rate agreement: if prior rate is open-ended and r_start < eff_from, require prior to be ended first
-				if r_end is None and eff_from <= r_start:
-					frappe.throw(
-						_("Individual rate {0} overlaps effective dates starting {1}.").format(
-							row.name, formatdate(r_start)
-						)
-					)
-				if r_end is None and r_start < eff_from:
-					# Require explicit closure via End Rate Agreement OR reject unclosed overlap if not historical
-					if check_strict_ascending and not frappe.flags.get("allow_historical_rate"):
-						frappe.throw(
-							_(
-								"Active Individual Service Rate {0} is open-ended. End it with End Rate Agreement "
-								"before confirming a new Individual rate for this Contract Service."
-							).format(row.name)
-						)
-				elif r_end is not None:
-					if eff_from <= r_end and (eff_to is None or r_start <= eff_to):
-						frappe.throw(
-							_("Individual Service Rate {0} ({1} to {2}) overlaps the requested dates.").format(
-								row.name, formatdate(r_start), formatdate(r_end)
-							)
-						)
+			row_start = getdate(row.effective_from)
+			row_end = getdate(row.effective_to) if row.effective_to else None
+			if row_start == eff_from:
+				frappe.throw(
+					_("Another confirmed Service Rate ({0}) already starts on {1}.")
+					.format(row.name, formatdate(eff_from))
+				)
+			if (row_end and row_end < eff_from) or (eff_to and eff_to < row_start):
+				continue
+			if retroactive and row_start < eff_from:
+				continue
+			if not row_end and row_start < eff_from and (
+				self.rate_scope == "Standard" or not check_strict_ascending or historical_import
+			):
+				continue
+			frappe.throw(
+				_("Service Rate validity overlaps with confirmed rate {0} ({1} to {2}).")
+				.format(row.name, formatdate(row_start), formatdate(row_end) if row_end else _("Open"))
+			)

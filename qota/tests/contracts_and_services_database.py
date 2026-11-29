@@ -528,32 +528,35 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 		self.assertFalse(eval_cent["can_close"])
 		self.assertEqual(eval_cent["conditions"]["obligations"]["status"], "impediment")
 
-		# Settle DLE to 0.00
-		frappe.db.set_value("Debt Ledger Entry", dle_name, {"paid_amount": 100.00, "outstanding_amount": 0.00, "status": "Paid"})
-
-		# 6. 0.01 unused advance on Payment Receipt Item blocks closure even with 0.00 debt
+		# Settle DLE to 0.00 via Payment Receipt
+		frappe.db.set_value("Debt Ledger Entry", dle_name, {"paid_amount": 0.00, "outstanding_amount": 100.00, "status": "Pending"})
 		receipt = frappe.get_doc(
 			{
 				"doctype": "Payment Receipt",
 				"service_contract": c1.name,
 				"payment_date": "2026-01-20 10:00:00",
 				"mode_of_payment": "Cash",
-				"payment_items": [
-					{
-						"payment_concept": "Monthly Fee",
-						"billing_period": "02-2026",
-						"description": "Advance cent",
-						"amount": 0.01,
-						"due_date": "2026-02-15",
-					}
-				],
+				"payment_items": [{"debt_ledger_entry": dle_name, "amount": 100.00}],
 			}
 		).insert()
 		receipt.submit()
+
+		# 6. 0.01 unused Available Credit in Advance Ledger Entry blocks closure even with 0.00 debt
+		adj = frappe.get_doc(
+			{
+				"doctype": "Payment Receipt Adjustment",
+				"payment_receipt": receipt.name,
+				"posting_date": "2026-01-20",
+				"discrepancy_cause": "Subscriber Cash Delivery Difference",
+				"actual_delivered_amount": 100.01,
+				"reason": "Advance cent",
+			}
+		).insert()
+		adj.submit()
 		eval_adv = evaluate_contract_closure(c1.name, "2026-01-31")
 		self.assertFalse(eval_adv["can_close"])
 		self.assertEqual(eval_adv["conditions"]["advances"]["status"], "impediment")
-		receipt.cancel()
+		adj.cancel()
 
 		# 5. Pending operational order blocks closure
 		susp_order = frappe.get_doc(
@@ -580,6 +583,8 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 			{
 				"doctype": "Debt Refinancing",
 				"service_contract": c1.name,
+				"docstatus": 1,
+				"status": "Active",
 				"posting_date": "2026-01-20",
 				"down_payment": 0,
 				"installments": 1,

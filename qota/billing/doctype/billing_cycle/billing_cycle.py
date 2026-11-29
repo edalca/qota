@@ -8,6 +8,15 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import add_days, cint, flt, formatdate, getdate, today
 
+from qota.billing.periods import (
+	BILLED as BILLED,
+	EXCLUDED as EXCLUDED,
+	PENDING as PENDING,
+	ContractPeriodEvidence as ContractPeriodEvidence,
+	billing_period as billing_period,
+	billing_periods_between as billing_periods_between,
+)
+
 
 class BillingCycle(Document):
 	# begin: auto-generated types
@@ -273,6 +282,11 @@ class BillingCycle(Document):
 					self.name, readings
 				)
 			)
+
+		if frappe.db.exists("DocType", "Billing Regularization Item") and frappe.db.exists(
+			"Billing Regularization Item", {"billing_cycle": self.name, "docstatus": 1, "result": "Processed"},
+		):
+			frappe.throw(_("Cannot cancel a Billing Cycle with executed regularizations."))
 
 		paid_bills = frappe.db.sql(
 			"""

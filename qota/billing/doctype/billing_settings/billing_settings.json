@@ -20,6 +20,7 @@
   "max_backdating_limit_days",
   "rules_sb",
   "days_until_due",
+  "regularization_charge_mode",
   "column_break_lkbt",
   "grace_period",
   "credit_policy_section",
@@ -371,13 +372,21 @@
   {
    "fieldname": "column_break_umuo",
    "fieldtype": "Column Break"
+  },
+  {
+   "default": "Per Period",
+   "description": "Controls only how independent Regularization Adjustment charges are presented and selected in Payment Receipt. Each regularized monthly period always generates its own independent Debt Ledger Entry.",
+   "fieldname": "regularization_charge_mode",
+   "fieldtype": "Select",
+   "label": "Regularization Charge Presentation",
+   "options": "Per Period\nConsolidated"
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-05-25 00:00:00.000000",
+ "modified": "2026-11-29 03:25:00.000000",
  "modified_by": "Administrator",
  "module": "Billing",
  "name": "Billing Settings",

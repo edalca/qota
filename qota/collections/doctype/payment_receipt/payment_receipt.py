@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from calendar import month_name
 from datetime import date
@@ -15,21 +17,27 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import add_days, add_months, cint, flt, get_datetime, getdate
 
-from qota.billing.doctype.monthly_bill.monthly_bill import project_monthly_billing_breakdown
+from qota.billing.doctype.billing_settings.billing_settings import get_regularization_charge_mode
+from qota.billing.doctype.monthly_bill.monthly_bill import get_pending_billing_periods, project_monthly_billing_breakdown
 from qota.billing.doctype.service_charge.service_charge import (
 	materialize_monthly_bill_late_surcharges,
 	project_monthly_bill_late_surcharges,
 	reverse_triggered_late_surcharges,
 )
 from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import (
-	get_contract_advance_balance,
+	AVAILABLE_CREDIT,
+	MONTHLY_ADVANCE,
+	consume_advance_fifo,
+	get_contract_balance_breakdown,
 	record_advance_credit,
 	reverse_advance_movements_for_reference,
 )
 from qota.collections.doctype.collections_settings.collections_settings import get_collections_settings
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
 	apply_dle_settlement,
+	get_operative_monthly_bill,
 	get_uncovered_reconnection_obligations,
+	period_sort_key,
 	validate_chronological_settlement,
 )
 from qota.collections.doctype.debt_refinancing.debt_refinancing import (
@@ -59,7 +67,7 @@ REFINANCING_OP_TYPES = (
 
 # Desk renders these rows from the actual operation fields. They are excluded
 # from settlement and persistence as independent payment items.
-OPERATION_DISPLAY_CONCEPTS = {"Monthly Advance", "Down Payment", *REFINANCING_OP_TYPES[2:]}
+OPERATION_DISPLAY_CONCEPTS = {"Monthly Advance", "Down Payment", "Late Payment Surcharge", *REFINANCING_OP_TYPES[2:]}
 
 
 def _parse_cash_amount(value, quantum: Decimal) -> Decimal:
@@ -73,6 +81,75 @@ def _parse_cash_amount(value, quantum: Decimal) -> Decimal:
 		except (InvalidOperation, OverflowError):
 			pass
 	frappe.throw(_("Enter a valid nonnegative amount using at most {0} decimal places.").format(-quantum.as_tuple().exponent))
+
+
+def _late_charge_debt(monthly_bill: str) -> str | None:
+	return frappe.db.get_value("Debt Ledger Entry", {
+		"reference_doctype": "Monthly Bill", "reference_name": monthly_bill,
+		"entry_type": "Monthly Fee", "docstatus": ["!=", 2],
+	}, "name")
+
+
+def _obligation_key(row):
+	return row.get("debt_id") or row.get("debt_ledger_entry")
+
+
+def _regularization_order_key(entry):
+	return (
+		period_sort_key(entry.get("billing_period")),
+		getdate(entry.get("due_date")) if entry.get("due_date") else date.max,
+		str(entry.get("creation") or ""),
+		entry.get("debt_id") or entry.get("name") or "",
+	)
+
+
+def _group_receipt_debts(debts: list[dict], quantum: Decimal, charge_mode: str = "Per Period") -> list[dict]:
+	"""Return operational collection lines for open monthly bills and (when Consolidated) independent regularizations."""
+	bill_groups = {}
+	reg_groups = {}
+	lines = []
+	for debt in debts:
+		bill = debt.get("monthly_bill_group")
+		if bill:
+			if bill not in bill_groups:
+				bill_groups[bill] = {
+					**debt, "debt_id": None, "regularization_group": None,
+					"payment_concept": "Monthly Fee", "amount": Decimal(0),
+				}
+				lines.append(bill_groups[bill])
+			bill_groups[bill]["amount"] += to_decimal(debt.amount, quantum)
+			continue
+		reg = debt.get("regularization_group")
+		if charge_mode == "Consolidated" and reg:
+			if reg not in reg_groups:
+				reg_groups[reg] = {
+					**debt, "debt_id": None, "monthly_bill_group": None,
+					"regularization_group": reg, "payment_concept": "Regularization Adjustment",
+					"description": _("Billing Adjustment {0}").format(reg),
+					"amount": Decimal(0), "_periods": [], "_due_dates": [],
+				}
+				lines.append(reg_groups[reg])
+			group = reg_groups[reg]
+			group["amount"] += to_decimal(debt.amount, quantum)
+			if debt.get("billing_period"):
+				group["_periods"].append(debt["billing_period"])
+			if debt.get("due_date"):
+				group["_due_dates"].append(getdate(debt["due_date"]))
+			continue
+		lines.append({**debt, "regularization_group": None})
+	for line in bill_groups.values():
+		line["amount"] = float(line["amount"])
+	for line in reg_groups.values():
+		line["amount"] = float(line["amount"])
+		periods = sorted(dict.fromkeys(line.pop("_periods")), key=period_sort_key)
+		due_dates = line.pop("_due_dates")
+		if len(periods) > 1:
+			line["billing_period"] = f"{periods[0]} .. {periods[-1]}"
+		elif periods:
+			line["billing_period"] = periods[0]
+		if due_dates:
+			line["due_date"] = min(due_dates)
+	return lines
 
 
 def _find_receipt_refinancing(contract, status, fields, *, for_update=False):
@@ -205,6 +282,7 @@ class PaymentReceipt(Document):
 	def _validate_contract(self, *, for_update: bool = False) -> None:
 		if not self.service_contract:
 			frappe.throw(_("Service Contract is required."))
+		frappe.has_permission("Service Contract", "read", doc=self.service_contract, throw=True)
 		sc = frappe.db.get_value(
 			"Service Contract",
 			self.service_contract,
@@ -238,23 +316,30 @@ class PaymentReceipt(Document):
 		# 1. Resolve and validate payment_items
 		self.payment_items = [
 			item for item in self.payment_items or []
-			if item.debt_ledger_entry or item.payment_concept not in OPERATION_DISPLAY_CONCEPTS
+			if item.debt_ledger_entry or item.monthly_bill_group or item.regularization_group
+			or item.payment_concept not in OPERATION_DISPLAY_CONCEPTS
 		]
-		pending = get_pending_balances(self.service_contract, self.payment_date)
+		submitting = cint(self.docstatus) == 1
+		charge_mode = get_regularization_charge_mode()
+		pending = _read_pending_balances(self.service_contract, self.payment_date, lock=submitting, project_late=False)
 		self.current_debt = float(to_decimal(pending["current_debt"], quantum))
-		pending_by_id = {d["debt_id"]: d for d in pending["debts"]}
+		pending_by_id = {_obligation_key(debt): debt for debt in pending["debts"]}
+		self._expand_grouped_selections(pending["debts"], quantum)
 
 		selected_by_concept: dict[str, dict[str, Decimal]] = {}
+		selected_by_bill_group: dict[str, Decimal] = {}
+		selected_by_reg_group: dict[str, Decimal] = {}
 		seen_dles: set[str] = set()
 		items_total = zero
 		projected_surcharges_total = zero
+		late_debts = {}
 
 		if cint(self.use_available_advance) or to_decimal(self.advance_to_apply_amount, quantum):
-			frappe.throw(_("Use Advance Operation to apply available advances to other charges."))
+			frappe.throw(_("Convert monthly advances to available credit before using them on a Payment Receipt."))
 
 		for item in self.payment_items or []:
 			if to_decimal(item.requested_advance_amount, quantum):
-				frappe.throw(_("Use Advance Operation to apply available advances to other charges."))
+				frappe.throw(_("Convert monthly advances to available credit before using them on a Payment Receipt."))
 			self.resolve_item_debt(item)
 			if not item.debt_ledger_entry:
 				frappe.throw(_("Each payment obligation must refer to an eligible Debt Ledger Entry."))
@@ -262,10 +347,6 @@ class PaymentReceipt(Document):
 			if amt_dec < quantum:
 				frappe.throw(_("Every Payment Receipt Item must have an amount greater than zero."))
 			item.amount = float(amt_dec)
-
-			if item.debt_ledger_entry in seen_dles:
-				frappe.throw(_("Duplicate obligation {0} in Payment Items.").format(item.debt_ledger_entry))
-			seen_dles.add(item.debt_ledger_entry)
 
 			dle = frappe.db.get_value(
 				"Debt Ledger Entry",
@@ -282,6 +363,10 @@ class PaymentReceipt(Document):
 					"reserved_by_refinancing",
 					"reserved_until",
 					"description",
+					"reference_doctype",
+					"reference_name",
+					"monthly_bill",
+					"is_independent_charge",
 				],
 				as_dict=True,
 				for_update=cint(self.docstatus) == 1,
@@ -296,7 +381,14 @@ class PaymentReceipt(Document):
 						"Obligation {0} is reserved by Debt Refinancing {1} and cannot be paid directly on an ordinary receipt."
 					).format(dle.name, dle.reserved_by_refinancing)
 				)
-			out_dec = to_decimal(dle.outstanding_amount, quantum)
+			selection = pending_by_id.get(dle.name)
+			if not selection:
+				frappe.throw(_("Obligation {0} is already fully settled.").format(dle.name))
+			key = dle.name
+			if key in seen_dles:
+				frappe.throw(_("Duplicate obligation {0} in Payment Items.").format(dle.name))
+			seen_dles.add(key)
+			out_dec = to_decimal(selection.amount, quantum)
 			if out_dec < quantum:
 				frappe.throw(_("Obligation {0} is already fully settled.").format(dle.name))
 			if amt_dec > out_dec:
@@ -306,18 +398,46 @@ class PaymentReceipt(Document):
 					)
 				)
 			item.payment_concept = dle.entry_type
-			item.billing_period = dle.billing_period
-			item.due_date = dle.due_date
+			item.monthly_bill_group = selection.monthly_bill_group
+			item.regularization_group = (
+				selection.regularization_group
+				if charge_mode == "Consolidated" and selection.regularization_group
+				else None
+			)
+			item.billing_period = selection.billing_period
+			item.due_date = selection.due_date
 			item.original_outstanding = float(out_dec)
 			item.is_partial_payment = 1 if amt_dec < out_dec else 0
-			selected_by_concept.setdefault(dle.entry_type, {})[dle.name] = amt_dec
+			concept = "Monthly Fee" if item.monthly_bill_group else dle.entry_type
+			selected_by_concept.setdefault(concept, {})[key] = amt_dec
+			if item.monthly_bill_group:
+				selected_by_bill_group[item.monthly_bill_group] = (
+					selected_by_bill_group.get(item.monthly_bill_group, zero) + amt_dec
+				).quantize(quantum)
+			if item.regularization_group:
+				selected_by_reg_group[item.regularization_group] = (
+					selected_by_reg_group.get(item.regularization_group, zero) + amt_dec
+				).quantize(quantum)
 			items_total = (items_total + amt_dec).quantize(quantum)
 
-			if dle.entry_type == "Monthly Fee":
-				for proj in project_monthly_bill_late_surcharges(dle.name, pay_dt):
-					projected_surcharges_total = (
-						projected_surcharges_total + to_decimal(proj["amount"], quantum)
-					).quantize(quantum)
+			if item.monthly_bill_group:
+				late_debt = dle.name if dle.entry_type == "Monthly Fee" else _late_charge_debt(item.monthly_bill_group)
+				if late_debt:
+					late_debts[late_debt] = (item.monthly_bill_group, item.billing_period)
+		late_quotes = []
+		late_lines = []
+		for debt in sorted(late_debts):
+			closed_amount = zero
+			for charge in project_monthly_bill_late_surcharges(debt, pay_dt):
+				closed_amount += to_decimal(charge["amount"], quantum)
+			if closed_amount:
+				bill, period = late_debts[debt]
+				late_quotes.append((debt, str(closed_amount)))
+				late_lines.append({"bill": bill, "period": period, "amount": float(closed_amount)})
+				projected_surcharges_total += closed_amount
+		self.flags.late_charge_debts = sorted(late_debts)
+		self.flags.late_surcharge_lines = late_lines
+		self.late_surcharge_breakdown = json.dumps(late_lines) if late_lines else None
 		# Validate chronological order per concept
 		for concept, payments in selected_by_concept.items():
 			validate_chronological_settlement(
@@ -348,26 +468,71 @@ class PaymentReceipt(Document):
 				_("Add at least one obligation, advance deposit, or refinancing operation to the Payment Receipt.")
 			)
 
-		avail_adv = get_contract_advance_balance(self.service_contract, lock=cint(self.docstatus) == 1)
+		balances = get_contract_balance_breakdown(self.service_contract, lock=submitting)
+		avail_adv, avail_credit = balances[MONTHLY_ADVANCE], balances[AVAILABLE_CREDIT]
 		self.available_advance_balance = float(avail_adv)
+		self.available_credit_balance = float(avail_credit)
+		self.unclassified_balance = float(balances[None])
+		self.available_credit_application = cfg.available_credit_application
+		total_settled = (items_total + projected_surcharges_total + ref_op_amount).quantize(quantum)
+		credit = self._available_credit_to_apply(total_settled, avail_credit, quantum)
+		total_obligation_cash = (total_settled - credit).quantize(quantum)
+		if not allow_partial and total_obligation_cash > zero:
+			for item in self.payment_items or []:
+				if cint(item.is_partial_payment):
+					frappe.throw(
+						_(
+							"Partial cash payments are disabled in Collections Settings. "
+							"Obligation {0} requires full settlement ({1}) when paying with cash."
+						).format(item.debt_ledger_entry, item.original_outstanding)
+					)
+			for bill, paid_sum in selected_by_bill_group.items():
+				expected_sum = sum(
+					(to_decimal(d.amount, quantum) for d in pending["debts"] if d.monthly_bill_group == bill),
+					zero,
+				).quantize(quantum)
+				if paid_sum < expected_sum:
+					frappe.throw(
+						_(
+							"Partial cash payments are disabled in Collections Settings. "
+							"Monthly Bill {0} requires full settlement ({1}) when paying with cash."
+						).format(bill, expected_sum)
+					)
+			for reg, paid_sum in selected_by_reg_group.items():
+				expected_sum = sum(
+					(to_decimal(d.amount, quantum) for d in pending["debts"] if d.regularization_group == reg),
+					zero,
+				).quantize(quantum)
+				if paid_sum < expected_sum:
+					frappe.throw(
+						_(
+							"Partial cash payments are disabled in Collections Settings. "
+							"Billing Adjustment {0} requires full settlement ({1}) when paying with cash."
+						).format(reg, expected_sum)
+					)
 
+		credit_left = credit
 		for item in self.payment_items or []:
-			if cint(item.is_partial_payment) and not allow_partial:
-				frappe.throw(
-					_(
-						"Partial payments are disabled in Collections Settings. "
-						"Obligation {0} requires full settlement ({1})."
-					).format(item.debt_ledger_entry, item.original_outstanding)
-				)
 			item.advance_portion = 0.0
-			item.cash_portion = item.amount
+			amount = to_decimal(item.amount, quantum)
+			item_credit = min(amount, credit_left)
+			item.available_credit_portion = float(item_credit)
+			item.cash_portion = float(amount - item_credit)
+			credit_left -= item_credit
+
+		surcharge_credit = min(projected_surcharges_total, credit_left)
+		self.surcharge_credit_applied = float(surcharge_credit)
+		self.refinancing_credit_applied = float(credit_left - surcharge_credit)
+		self.available_credit_applied = float(credit)
+		self.remaining_available_credit = float(avail_credit - credit)
 
 		self.projected_late_surcharges_total = float(projected_surcharges_total)
 		self.advance_applied_total = 0.0
 		self.selected_obligations_total = float(items_total)
 
-		total_required_cash = (items_total + projected_surcharges_total + ref_op_amount + adv_deposit).quantize(quantum)
-		self.total_to_pay = float(total_required_cash)
+		total_required_cash = (total_settled - credit + adv_deposit).quantize(quantum)
+		self.total_settled = float(total_settled)
+		self.total_to_pay = float(total_settled + adv_deposit)
 		self.net_cash_retained = float(total_required_cash)
 		cash_confirmation_required = (
 			cint(cfg.get("enable_change_calculation")) and self.mode_of_payment == "Cash" and total_required_cash > zero
@@ -376,15 +541,16 @@ class PaymentReceipt(Document):
 
 		self.unallocated_amount = self.new_advance_total = float(adv_deposit)
 		self.remaining_advance_balance = float(avail_adv + adv_deposit)
+		self._validate_settlement_snapshot(pending_by_id, late_quotes, charge_mode, quantum)
 
 		# Compute informational snapshot total_pending (bounded applications on current_debt)
 		applied_to_current_debt = zero
 		remaining_map = {k: to_decimal(v["amount"], quantum) for k, v in pending_by_id.items()}
 		for item in self.payment_items or []:
-			if item.debt_ledger_entry and item.debt_ledger_entry in remaining_map:
-				out = remaining_map[item.debt_ledger_entry]
+			if (key := _obligation_key(item)) in remaining_map:
+				out = remaining_map[key]
 				app = min(to_decimal(item.amount, quantum), out).quantize(quantum)
-				remaining_map[item.debt_ledger_entry] = (out - app).quantize(quantum)
+				remaining_map[key] = (out - app).quantize(quantum)
 				applied_to_current_debt = (applied_to_current_debt + app).quantize(quantum)
 
 		self.total_pending = float(
@@ -392,6 +558,106 @@ class PaymentReceipt(Document):
 		)
 
 		return bool(cash_confirmation_required)
+
+	def _expand_grouped_selections(self, debts: list[dict], quantum: Decimal) -> None:
+		bill_groups = {}
+		reg_groups = {}
+		for entry in debts:
+			if entry.monthly_bill_group:
+				bill_groups.setdefault(entry.monthly_bill_group, []).append(entry)
+			elif entry.regularization_group:
+				reg_groups.setdefault(entry.regularization_group, []).append(entry)
+		rows = list(self.payment_items or [])
+		self.payment_items = []
+		previous = self.get_doc_before_save()
+		previous_items = {_obligation_key(item): item for item in previous.payment_items or []} if previous else {}
+		for row in rows:
+			if row.debt_ledger_entry or (not row.monthly_bill_group and not row.regularization_group):
+				self.append("payment_items", row)
+				continue
+			requested = to_decimal(row.amount, quantum)
+			remaining = requested
+			if requested < quantum:
+				frappe.throw(_("Every Payment Receipt Item must have an amount greater than zero."))
+			if row.monthly_bill_group:
+				components = sorted(
+					bill_groups.get(row.monthly_bill_group, []), key=lambda entry: entry.payment_concept != "Monthly Fee",
+				)
+				for entry in components:
+					paid = min(remaining, to_decimal(entry.amount, quantum))
+					if paid < quantum:
+						break
+					item = self.append("payment_items", previous_items.get(_obligation_key(entry)) or {})
+					item.debt_ledger_entry = entry.debt_id
+					item.monthly_bill_group = entry.monthly_bill_group
+					item.regularization_group = None
+					item.amount = float(paid)
+					item.description = entry.description
+					remaining -= paid
+				if remaining:
+					frappe.throw(_("The selected monthly bill balance changed. Review the amount before confirming."))
+			else:
+				components = sorted(
+					reg_groups.get(row.regularization_group, []), key=_regularization_order_key,
+				)
+				for entry in components:
+					paid = min(remaining, to_decimal(entry.amount, quantum))
+					if paid < quantum:
+						break
+					item = self.append("payment_items", previous_items.get(_obligation_key(entry)) or {})
+					item.debt_ledger_entry = entry.debt_id
+					item.monthly_bill_group = None
+					item.regularization_group = row.regularization_group
+					item.amount = float(paid)
+					item.description = entry.description
+					remaining -= paid
+				if remaining:
+					frappe.throw(_("The selected regularization balance changed. Review the amount before confirming."))
+		for index, row in enumerate(self.payment_items, 1):
+			row.idx = index
+
+	def _available_credit_to_apply(self, total: Decimal, available: Decimal, quantum: Decimal) -> Decimal:
+		maximum = min(total, available)
+		if self.available_credit_application == "Automatic":
+			self.requested_available_credit = 0
+			return maximum
+		try:
+			requested = to_decimal(self.requested_available_credit, quantum)
+		except InvalidOperation:
+			requested = Decimal("NaN")
+		if not requested.is_finite() or requested < 0 or requested > maximum:
+			frappe.throw(_("Available credit to apply must be between zero and {0}.").format(maximum))
+		return requested
+
+	def _validate_settlement_snapshot(
+		self, pending_by_id: dict, late_quotes: list, charge_mode: str, quantum: Decimal
+	) -> None:
+		selected_bills = {item.monthly_bill_group for item in self.payment_items or [] if item.monthly_bill_group}
+		selected_regs = {item.regularization_group for item in self.payment_items or [] if item.regularization_group}
+		selected_debts = {_obligation_key(item) for item in self.payment_items or []}
+		touched_debts = sorted(
+			(_obligation_key(entry), str(to_decimal(entry.adjustment_credit_amount, quantum)),
+			 str(to_decimal(entry.waived_amount, quantum)))
+			for entry in pending_by_id.values()
+			if _obligation_key(entry) in selected_debts
+			or entry.monthly_bill_group in selected_bills
+			or entry.regularization_group in selected_regs
+		)
+		items = [
+			(_obligation_key(item), str(to_decimal(item.amount, quantum)))
+			for item in self.payment_items or []
+		]
+		snapshot = json.dumps([
+			self.service_contract, str(get_datetime(self.payment_date)), charge_mode, items, touched_debts, late_quotes,
+			self.debt_refinancing, self.refinancing_operation_type, self.refinancing_operation_amount,
+			self.capital_recalculation_mode, [row.installment_number for row in self.early_installments or []],
+			[(row.period, row.estimated_amount) for row in self.advance_estimated_periods or []],
+			self.available_credit_application, self.available_credit_applied, self.net_cash_retained,
+		])
+		self.settlement_snapshot = hashlib.sha256(snapshot.encode()).hexdigest()
+		previous = self.get_doc_before_save()
+		if cint(self.docstatus) == 1 and previous and previous.settlement_snapshot != self.settlement_snapshot:
+			frappe.throw(_("The receipt changed. Save and review the draft before submitting it again."))
 
 	def _validate_cash_confirmation(self, required: Decimal, quantum: Decimal, enabled: bool) -> None:
 		# The Desk submits the confirmation with the native Submit request.
@@ -403,7 +669,11 @@ class PaymentReceipt(Document):
 		self.subscriber_surplus_authorization = 0
 		self.surplus_amount = 0
 		self.surplus_retained_amount = 0
-		if not enabled or cint(self.docstatus) != 1:
+		if cint(self.docstatus) != 1:
+			return
+		if not enabled:
+			if self.mode_of_payment == "Cash":
+				self.cash_received_amount = float(required)
 			return
 
 		if not isinstance(confirmation, dict):
@@ -534,8 +804,9 @@ class PaymentReceipt(Document):
 		allocations: dict[str, Decimal] = {}
 		for row in self.payment_items or []:
 			if row.debt_ledger_entry:
-				allocations[row.debt_ledger_entry] = (
-					allocations.get(row.debt_ledger_entry, Decimal("0").quantize(quantum))
+				key = _obligation_key(row)
+				allocations[key] = (
+					allocations.get(key, Decimal("0").quantize(quantum))
 					+ to_decimal(row.amount, quantum)
 				).quantize(quantum)
 
@@ -579,37 +850,39 @@ class PaymentReceipt(Document):
 		zero = Decimal("0").quantize(quantum)
 		pay_dt = getdate(self.payment_date or local_today())
 
-		materialized_surcharge_total = zero
-		# 1. Settle payment_items (and materialize/settle late payment surcharges on overdue Monthly Fees)
+		charges = [
+			charge
+			for debt in self.flags.late_charge_debts or []
+			for charge in materialize_monthly_bill_late_surcharges(debt, pay_dt, "Payment Receipt", self.name)
+			if charge.get("debt_ledger_entry")
+		]
+		materialized_surcharge_total = sum((to_decimal(charge["amount"], quantum) for charge in charges), zero)
+		if materialized_surcharge_total != to_decimal(self.projected_late_surcharges_total, quantum):
+			frappe.throw(_("Late payment charges changed. Reload the receipt and review the amount before confirming."))
+
 		for item in self.payment_items or []:
-			cash_dec = to_decimal(item.cash_portion, quantum)
-
-			# Materialize & settle automatic late payment surcharges BEFORE settling the Monthly Fee DLE
-			if item.payment_concept == "Monthly Fee":
-				created_surcharges = materialize_monthly_bill_late_surcharges(
-					item.debt_ledger_entry, pay_dt, "Payment Receipt", self.name
-				)
-				for sc_info in created_surcharges:
-					if sc_info.get("debt_ledger_entry"):
-						materialized_surcharge_total += to_decimal(sc_info["amount"], quantum)
-						apply_dle_settlement(
-							sc_info["debt_ledger_entry"],
-							paid_delta=to_decimal(sc_info["amount"], quantum),
-							trigger={"doctype": "Payment Receipt", "name": self.name},
-						)
-
+			self._consume_available_credit(item.available_credit_portion, item.debt_ledger_entry, item.name)
 			apply_dle_settlement(
 				item.debt_ledger_entry,
-				paid_delta=cash_dec,
+				paid_delta=to_decimal(item.amount, quantum),
 				trigger={"doctype": "Payment Receipt", "name": self.name},
 			)
 			item.db_set("balance", 0.0)
 
-		if materialized_surcharge_total != to_decimal(self.projected_late_surcharges_total, quantum):
-			frappe.throw(_("Late payment charges changed. Reload the receipt and review the amount before confirming."))
+		credit_left = to_decimal(self.surcharge_credit_applied, quantum)
+		for charge in charges:
+			amount = to_decimal(charge["amount"], quantum)
+			credit = min(amount, credit_left)
+			self._consume_available_credit(credit, charge["debt_ledger_entry"])
+			credit_left -= credit
+			apply_dle_settlement(
+				charge["debt_ledger_entry"], paid_delta=amount,
+				trigger={"doctype": "Payment Receipt", "name": self.name},
+			)
 
 		# 2. Execute Refinancing Operation (if selected)
 		ref_op = self.refinancing_operation_type or "None"
+		self._consume_available_credit(self.refinancing_credit_applied, origin_item=self.debt_refinancing)
 		actual_refinancing_amount = zero
 		if ref_op == "Down Payment Formalization":
 			result = formalize_refinancing_from_receipt(
@@ -664,12 +937,20 @@ class PaymentReceipt(Document):
 				"total_to_pay": float(self.total_to_pay),
 				"net_cash_retained": float(self.net_cash_retained),
 				"advance_applied_total": float(self.advance_applied_total),
+				"available_credit_applied": float(self.available_credit_applied),
 				"refinancing_operation_type": ref_op,
 			},
 			source_doctype="Payment Receipt",
 			source_name=self.name,
 			verify_state={"docstatus": 1, "status": "Paid"},
 		)
+
+	def _consume_available_credit(self, amount, debt: str | None = None, origin_item: str | None = None) -> None:
+		if amount:
+			consume_advance_fifo(
+				self.service_contract, amount, "Credit Application", "Payment Receipt", self.name,
+				debt_ledger_entry=debt, origin_item=origin_item, posting_datetime=self.payment_date,
+			)
 
 	def before_cancel(self) -> None:
 		quantum, _prec = get_currency_quantum()
@@ -722,6 +1003,23 @@ class PaymentReceipt(Document):
 				).format(self.name, consumed_credit[0].name)
 			)
 
+		from qota.billing.doctype.billing_regularization.billing_regularization import validate_receipt_reversal
+
+		debt_names = [item.debt_ledger_entry for item in self.payment_items or [] if item.debt_ledger_entry]
+		debt_names.extend(
+			frappe.db.sql(
+				"""
+				SELECT d.name
+				FROM `tabDebt Ledger Entry` d
+				INNER JOIN `tabService Charge` c ON d.reference_doctype = 'Service Charge' AND d.reference_name = c.name
+				WHERE c.trigger_doctype = 'Payment Receipt' AND c.trigger_name = %s AND c.docstatus = 1
+				AND c.is_automatic_late_surcharge = 1 AND d.docstatus != 2
+				""",
+				(self.name,), pluck=True,
+			)
+		)
+		validate_receipt_reversal(debt_names)
+
 		# Block if any settled obligation was later refinanced/reserved or enabled an executed/scheduled reconnection
 		for item in self.payment_items or []:
 			if not item.debt_ledger_entry:
@@ -754,13 +1052,20 @@ class PaymentReceipt(Document):
 				SELECT ssc.name, ssc.status
 				FROM `tabService Status Cycle` ssc
 				INNER JOIN `tabService Status Cycle Obligation` ob ON ob.parent = ssc.name
-				WHERE ob.debt_ledger_entry = %s
+				INNER JOIN `tabDebt Ledger Entry` captured ON captured.name = ob.debt_ledger_entry
+				WHERE (
+					ob.debt_ledger_entry = %s
+					OR (%s IS NOT NULL AND (
+						(captured.entry_type = 'Monthly Fee' AND captured.reference_doctype = 'Monthly Bill' AND captured.reference_name = %s)
+						OR (captured.entry_type = 'Regularization Adjustment' AND COALESCE(captured.is_independent_charge, 0) = 0 AND captured.monthly_bill = %s)
+					))
+				)
 				  AND ssc.docstatus = 1
 				  AND ssc.status IN ('Reconnection Scheduled', 'Completed')
 				LIMIT 1
 				FOR UPDATE
 				""",
-				(dle.name,),
+				(dle.name, item.monthly_bill_group or None, item.monthly_bill_group, item.monthly_bill_group),
 				as_dict=True,
 			)
 			if captured_reconn:
@@ -790,13 +1095,14 @@ class PaymentReceipt(Document):
 				continue
 			cash_dec = to_decimal(item.cash_portion, quantum)
 			adv_dec = to_decimal(item.advance_portion, quantum)
+			credit_dec = to_decimal(item.available_credit_portion, quantum)
 			# Legacy compatibility if cash_portion/advance_portion were not populated on historical receipts
-			if cash_dec == 0 and adv_dec == 0:
+			if not any((cash_dec, adv_dec, credit_dec)):
 				cash_dec = to_decimal(item.amount, quantum) - to_decimal(item.balance, quantum)
-			if cash_dec > 0 or adv_dec > 0:
+			if any((cash_dec, adv_dec, credit_dec)):
 				apply_dle_settlement(
 					item.debt_ledger_entry,
-					paid_delta=-cash_dec,
+					paid_delta=-(cash_dec + credit_dec),
 					advance_delta=-adv_dec,
 				)
 
@@ -878,28 +1184,8 @@ def _monthly_advance_projection(contract_name, *, qty=12, ignore_existing=False,
 			order_by="start_date asc, name asc",
 		)
 	}
-	billed = set()
-	if not ignore_existing:
-		if cint(contract.docstatus) != 1 or contract.status in ("Closed", "Cancelled"):
-			return {"periods": [], "status": "no_periods"}
-		billed = set(frappe.get_all(
-			"Debt Ledger Entry",
-			filters={"service_contract": contract_name, "entry_type": "Monthly Fee", "docstatus": ["!=", 2]},
-			pluck="billing_period",
-		))
-		years_by_name = {year.name: int(year.year_name) for year in dated_years}
-		billed_invoices = frappe.get_all(
-			"Monthly Bill",
-			filters={
-				"service_contract": contract_name, "docstatus": 1, "fiscal_year": ["in", list(years_by_name)],
-			},
-			fields=["fiscal_year", "fiscal_month"],
-		)
-		months = {name: index for index, name in enumerate(month_name) if index}
-		billed.update(
-			f"{months[row.fiscal_month]:02d}-{years_by_name[row.fiscal_year]:04d}"
-			for row in billed_invoices if row.fiscal_month in months
-		)
+	if not ignore_existing and (cint(contract.docstatus) != 1 or contract.status in ("Closed", "Cancelled")):
+		return {"periods": [], "status": "no_periods"}
 
 	start_day = cint(frappe.db.get_single_value("Billing Settings", "cycle_start_day")) or 1
 	contract_start = getdate(contract.start_date)
@@ -914,13 +1200,16 @@ def _monthly_advance_projection(contract_name, *, qty=12, ignore_existing=False,
 			start = getdate(cycle.start_date) if cycle else date(year_number, number, start_day)
 			end = getdate(cycle.end_date) if cycle else add_days(add_months(start, 1), -1)
 			if not ignore_existing and (
-				start <= as_of or period in billed or end < contract_start or (contract_end and start > contract_end)
+				start <= as_of or end < contract_start or (contract_end and start > contract_end)
 				or (year.start_date and start < getdate(year.start_date))
 				or (year.end_date and start > getdate(year.end_date))
 			):
 				continue
 			candidates.append((start, end, month, period, year.name, cycle.name if cycle else None))
 
+	if candidates and not ignore_existing:
+		pending = get_pending_billing_periods(contract_name, candidates)
+		candidates = [period for period in candidates if period[3] in pending]
 	if not candidates:
 		return {"periods": [], "status": "no_periods"}
 	if not ignore_existing and not frappe.db.exists("Contract Service", {"service_contract": contract_name}):
@@ -985,42 +1274,63 @@ def get_pending_balances(contract: str, evaluation_date: str | None = None) -> d
 	):
 		frappe.throw(_("Not permitted to view contract balances."), frappe.PermissionError)
 
+	return _read_pending_balances(contract, evaluation_date)
+
+
+def _read_pending_balances(contract: str, evaluation_date=None, *, lock: bool = False, project_late: bool = True) -> dict:
 	eval_dt = getdate(evaluation_date or local_today())
 	now_ts = local_now()
 	quantum, _prec = get_currency_quantum()
 
-	debts = frappe.get_all(
-		"Debt Ledger Entry",
-		filters={
-			"service_contract": contract,
-			"outstanding_amount": [">", 0],
-			"docstatus": ["!=", 2],
-		},
-		or_filters=[["is_reserved", "=", 0], ["reserved_until", "<", now_ts]],
-		fields=[
-			"name as debt_id",
-			"entry_type as payment_concept",
-			"outstanding_amount as amount",
-			"due_date",
-			"description",
-			"billing_period",
-		],
-		order_by="due_date asc, creation asc, name asc",
+	index_hint = "FORCE INDEX (debt_contract_chronology)" if lock else ""
+	lock_clause = "FOR UPDATE" if lock else ""
+	debts = frappe.db.sql(
+		f"""
+		SELECT name AS debt_id, entry_type AS payment_concept, entry_type, outstanding_amount,
+			due_date, creation, description, billing_period, reference_doctype, reference_name, monthly_bill,
+			is_independent_charge, adjustment_credit_amount, waived_amount
+		FROM `tabDebt Ledger Entry` {index_hint}
+		WHERE service_contract = %s AND outstanding_amount > 0 AND docstatus != 2
+		  AND (COALESCE(is_reserved, 0) = 0 OR reserved_until < %s)
+		ORDER BY due_date ASC, creation ASC, name ASC
+		{lock_clause}
+		""",
+		(contract, now_ts), as_dict=True,
 	)
 
+	debts.sort(
+		key=lambda debt: (
+			getdate(debt.due_date) if debt.due_date else date.max,
+			period_sort_key(debt.billing_period) if debt.entry_type == "Regularization Adjustment" else (0, 0),
+			str(debt.creation or ""),
+			debt.debt_id,
+		)
+	)
 	surcharges_by_dle: dict[str, float] = {}
-	for d in debts:
-		d["days_diff"] = frappe.utils.date_diff(d["due_date"], eval_dt) if d["due_date"] else 0
-		if d["payment_concept"] == "Monthly Fee":
-			projs = project_monthly_bill_late_surcharges(d["debt_id"], eval_dt)
-			if projs:
-				s_total = sum((to_decimal(p["amount"], quantum) for p in projs), Decimal("0").quantize(quantum))
-				d["projected_late_surcharge"] = float(s_total)
-				surcharges_by_dle[d["debt_id"]] = float(s_total)
-			else:
-				d["projected_late_surcharge"] = 0.0
-		else:
-			d["projected_late_surcharge"] = 0.0
+	for debt in debts:
+		debt.amount = debt.outstanding_amount
+		bill = get_operative_monthly_bill(debt)
+		debt["monthly_bill_group"] = bill
+		debt["regularization_group"] = (
+			debt.reference_name
+			if debt.payment_concept == "Regularization Adjustment"
+			and not bill
+			and debt.reference_doctype == "Billing Regularization"
+			and debt.reference_name
+			else None
+		)
+		debt["days_diff"] = frappe.utils.date_diff(debt.due_date, eval_dt) if debt.due_date else 0
+		debt["projected_late_surcharge"] = 0.0
+		if not bill or not project_late:
+			continue
+		source = debt.debt_id if debt.payment_concept == "Monthly Fee" else _late_charge_debt(bill)
+		if not source or source in surcharges_by_dle:
+			continue
+		projections = project_monthly_bill_late_surcharges(source, eval_dt)
+		amount = sum((to_decimal(part["amount"], quantum) for part in projections), Decimal(0))
+		debt.projected_late_surcharge = float(amount)
+		surcharges_by_dle[source] = float(amount)
+	surcharges_by_dle = {name: amount for name, amount in surcharges_by_dle.items() if amount}
 
 	pending_ref = _find_receipt_refinancing(
 		contract,
@@ -1033,12 +1343,15 @@ def get_pending_balances(contract: str, evaluation_date: str | None = None) -> d
 		["name", "unissued_principal", "interest_modality", "annual_interest_rate"],
 	)
 
+	balances = get_contract_balance_breakdown(contract)
 	return {
 		"debts": debts,
 		"current_debt": float(
 			sum((to_decimal(d["amount"], quantum) for d in debts), Decimal("0").quantize(quantum))
 		),
-		"available_advance_balance": float(get_contract_advance_balance(contract, lock=False)),
+		"available_advance_balance": float(balances[MONTHLY_ADVANCE]),
+		"available_credit_balance": float(balances[AVAILABLE_CREDIT]),
+		"unclassified_balance": float(balances[None]),
 		"projected_late_surcharges": surcharges_by_dle,
 		"pending_down_payment_refinancing": pending_ref,
 		"active_refinancing": active_ref,
@@ -1051,7 +1364,7 @@ def get_receipt_context(contract: str, evaluation_date: str | None = None) -> di
 	"""Return the current collection choices for a contract without expiring or reserving debt."""
 	data = get_pending_balances(contract, evaluation_date)
 	quantum, _precision = get_currency_quantum()
-	amounts = {row.debt_id: to_decimal(row.amount, quantum) for row in data["debts"]}
+	amounts = {_obligation_key(row): to_decimal(row.amount, quantum) for row in data["debts"]}
 	debts = []
 	blocked_reconnection = False
 	for row in data["debts"]:
@@ -1063,7 +1376,10 @@ def get_receipt_context(contract: str, evaluation_date: str | None = None) -> di
 				blocked_reconnection = True
 				continue
 		debts.append(row)
+	charge_mode = get_regularization_charge_mode()
 	data["debts"] = debts
+	data["regularization_charge_mode"] = charge_mode
+	data["payment_lines"] = _group_receipt_debts(debts, quantum, charge_mode)
 
 	contract_info = frappe.db.get_value(
 		"Service Contract", contract, ["subscriber", "full_name", "premises"], as_dict=True
@@ -1071,7 +1387,9 @@ def get_receipt_context(contract: str, evaluation_date: str | None = None) -> di
 	if contract_info:
 		contract_info["location"] = _premises_location(contract_info.premises)
 	data["contract"] = contract_info
-	data["allow_partial_payments"] = cint(get_collections_settings().allow_partial_payments)
+	settings = get_collections_settings()
+	data["allow_partial_payments"] = cint(settings.allow_partial_payments)
+	data["available_credit_application"] = settings.available_credit_application
 	data["future_installments"] = []
 	data["settlement_quote"] = None
 	active = data["active_refinancing"]
@@ -1178,6 +1496,7 @@ def preview_payment_receipt(receipt: str | dict, for_submission: bool = False) -
 		"advance_authorized_destination", "advance_eligible_concepts", "advance_estimated_periods",
 		"refinancing_operation_type", "debt_refinancing", "refinancing_operation_amount",
 		"capital_recalculation_mode", "early_installments", "advance_to_apply_amount", "use_available_advance",
+		"requested_available_credit",
 	)
 	for field in draft_fields:
 		if field in values:
@@ -1194,10 +1513,12 @@ def preview_payment_receipt(receipt: str | dict, for_submission: bool = False) -
 		"total_to_pay", "current_debt", "total_pending", "net_cash_retained", "advance_applied_total",
 		"projected_late_surcharges_total",
 		"new_advance_total", "remaining_advance_balance", "refinancing_operation_amount",
-		"selected_obligations_total",
+		"selected_obligations_total", "available_credit_balance", "available_credit_applied",
+		"remaining_available_credit", "total_settled", "requested_available_credit", "unclassified_balance",
 	)
 	return {
 		**{key: doc.get(key) for key in keys},
+		"late_surcharge_lines": doc.flags.late_surcharge_lines or [],
 		"quoted_installments": [
 			{"installment_number": row.installment_number, "scheduled_generation_date": row.scheduled_generation_date,
 			 "early_payable_amount": row.early_payable_amount}

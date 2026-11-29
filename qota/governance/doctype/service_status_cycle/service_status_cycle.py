@@ -18,7 +18,13 @@ from qota.billing.doctype.service_charge_rate.service_charge_rate import (
 	resolve_and_validate_charge_amount,
 )
 from qota.billing.doctype.service_charge_type.service_charge_type import get_native_charge_type
-from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import has_live_reservation, make_debt_ledger_entry
+from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import get_eligible_credit_lots
+from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
+	get_captured_debt_obligations,
+	get_operative_monthly_bill,
+	has_live_reservation,
+	make_debt_ledger_entry,
+)
 from qota.collections.doctype.debt_refinancing.debt_refinancing import expire_overdue_proposals
 from qota.common.dates import local_now
 from qota.common.money import get_currency_quantum, to_decimal
@@ -417,6 +423,42 @@ def _is_monthly_bill_covering_service(
 	)
 
 
+
+def _trace_monthly_services(dn, contract_name):
+	mb_end = frappe.db.get_value("Monthly Bill", {"name": dn, "service_contract": contract_name}, "end_date")
+	if not mb_end:
+		frappe.throw(
+			_("Monthly Bill {0} lacks Contract Service attribution.").format(dn),
+			exc=IndeterminateServiceAttribution,
+		)
+	items = frappe.get_all(
+		"Monthly Bill Item",
+		filters={"parent": dn},
+		fields=["contract_service", "gross_amount", "amount", "active_days", "consumption_m3"],
+	)
+	if items:
+		if any(not i.contract_service for i in items):
+			frappe.throw(
+				_("Monthly Bill {0} lacks Contract Service attribution.").format(dn),
+				exc=IndeterminateServiceAttribution,
+			)
+		return {
+			i.contract_service
+			for i in items
+			if flt(i.active_days or 0) > 0
+			or flt(i.gross_amount or 0) > 0
+			or flt(i.amount or 0) > 0
+			or flt(i.consumption_m3 or 0) > 0
+		}
+	candidates = _get_contract_active_history_services(contract_name, getdate(mb_end))
+	if len(candidates) == 1:
+		return {candidates[0].name}
+	frappe.throw(
+		_("Monthly Bill {0} in refinancing has ambiguous service attribution.").format(dn),
+		exc=IndeterminateServiceAttribution,
+	)
+
+
 def _trace_dle_covered_services(
 	dle_name: str,
 	contract_name: str,
@@ -425,7 +467,7 @@ def _trace_dle_covered_services(
 	dle = frappe.db.get_value(
 		"Debt Ledger Entry",
 		dle_name,
-		["entry_type", "reference_doctype", "reference_name", "service_contract"],
+		["entry_type", "reference_doctype", "reference_name", "service_contract", "monthly_bill", "is_independent_charge"],
 		as_dict=True,
 	)
 	if not dle or dle.service_contract != contract_name:
@@ -436,40 +478,9 @@ def _trace_dle_covered_services(
 	dt = dle.reference_doctype
 	dn = dle.reference_name
 
-	if dt == "Monthly Bill":
-		mb_end = frappe.db.get_value("Monthly Bill", {"name": dn, "service_contract": contract_name}, "end_date")
-		if not mb_end:
-			frappe.throw(
-				_("Monthly Bill {0} lacks Contract Service attribution.").format(dn),
-				exc=IndeterminateServiceAttribution,
-			)
-		items = frappe.get_all(
-			"Monthly Bill Item",
-			filters={"parent": dn},
-			fields=["contract_service", "gross_amount", "amount", "active_days", "consumption_m3"],
-		)
-		if items:
-			if any(not i.contract_service for i in items):
-				frappe.throw(
-					_("Monthly Bill {0} lacks Contract Service attribution.").format(dn),
-					exc=IndeterminateServiceAttribution,
-				)
-			return {
-				i.contract_service
-				for i in items
-				if flt(i.active_days or 0) > 0
-				or flt(i.gross_amount or 0) > 0
-				or flt(i.amount or 0) > 0
-				or flt(i.consumption_m3 or 0) > 0
-			}
-		candidates = _get_contract_active_history_services(contract_name, getdate(mb_end))
-		if len(candidates) == 1:
-			return {candidates[0].name}
-		frappe.throw(
-			_("Monthly Bill {0} in refinancing has ambiguous service attribution.").format(dn),
-			exc=IndeterminateServiceAttribution,
-		)
-
+	bill = get_operative_monthly_bill(dle) or (dle.monthly_bill if dt == "Billing Regularization" else None)
+	if bill:
+		return _trace_monthly_services(bill, contract_name)
 	if dt in ("Service Charge", "Connection Bill", "Service Status Cycle"):
 		cs = frappe.db.get_value(dt, dn, "contract_service")
 		if cs:
@@ -558,7 +569,7 @@ def evaluate_service_suspension_eligibility(
 	economic_only: bool = False,
 	lock_obligations: bool = False,
 	current_cycle: str | None = None,
-	captured_names: set[str] | None = None,
+	captured_names: set[tuple[str, str | None]] | None = None,
 ) -> dict:
 	"""Evaluate whether a Contract Service satisfies policy & economic rules for suspension."""
 	cs = frappe.db.get_value(
@@ -709,7 +720,7 @@ def evaluate_service_suspension_eligibility(
 		for_update = "FOR UPDATE" if lock_obligations else ""
 		dle_rows = frappe.db.sql(
 			f"""
-			SELECT name, entry_type, billing_period, due_date, reference_doctype, reference_name,
+			SELECT name, entry_type, billing_period, due_date, reference_doctype, reference_name, monthly_bill,
 			       amount, outstanding_amount, is_reserved, reserved_by_refinancing, reserved_until
 			FROM `tabDebt Ledger Entry`
 			WHERE reference_doctype = 'Service Charge'
@@ -783,8 +794,8 @@ def evaluate_service_suspension_eligibility(
 	for_update = "FOR UPDATE" if lock_obligations else ""
 	pending_dles = frappe.db.sql(
 		f"""
-		SELECT name, entry_type, billing_period, due_date, reference_doctype, reference_name,
-		       amount, outstanding_amount, is_reserved, reserved_by_refinancing, reserved_until
+		SELECT name, entry_type, billing_period, due_date, reference_doctype, reference_name, monthly_bill,
+		       is_independent_charge, amount, outstanding_amount, is_reserved, reserved_by_refinancing, reserved_until
 		FROM `tabDebt Ledger Entry`
 		WHERE service_contract = %s
 		  AND docstatus != 2
@@ -806,33 +817,35 @@ def evaluate_service_suspension_eligibility(
 	overdue_cutoff = lambda d: add_days(getdate(d.due_date), grace_days) < as_of
 
 	monthly_candidates: list[dict] = []
-	monthly_count = 0
+	monthly_bills = set()
 	monthly_amount = Decimal("0").quantize(quantum)
 
 	if allow_monthly:
 		for d in pending_dles:
-			if d.entry_type != "Monthly Fee" or not overdue_cutoff(d):
+			monthly_bill = get_operative_monthly_bill(d)
+			if not monthly_bill or not overdue_cutoff(d):
 				continue
 			mb_end = frappe.db.get_value(
 				"Monthly Bill",
-				{"name": d.reference_name, "service_contract": cs.service_contract, "docstatus": 1},
+				{"name": monthly_bill, "service_contract": cs.service_contract, "docstatus": 1},
 				"end_date",
 			)
-			if d.reference_doctype != "Monthly Bill" or not mb_end:
+			if not mb_end:
 				frappe.throw(
 					_("Cannot trace source obligation {0} on this contract.").format(d.name),
 					exc=IndeterminateServiceAttribution,
 				)
 			if not _is_monthly_bill_covering_service(
-				d.reference_name, cs.name, cs.service_contract, mb_end
+				monthly_bill, cs.name, cs.service_contract, mb_end
 			):
 				continue
 			outstanding_dec = to_decimal(d.outstanding_amount, quantum)
 			if outstanding_dec >= quantum:
-				monthly_count += 1
+				monthly_bills.add(monthly_bill)
 				monthly_amount += outstanding_dec
 				monthly_candidates.append(d)
 
+	monthly_count = len(monthly_bills)
 	ref_candidates: list[dict] = []
 	ref_count = 0
 	ref_amount = Decimal("0").quantize(quantum)
@@ -1165,6 +1178,8 @@ def get_eligible_services_for_contract(
 				  AND sc.docstatus = 1
 				  AND sc.charge_category = 'Fine'
 				  AND ct.allows_infraction_suspension = 1
+				  AND dle.docstatus != 2
+				  AND COALESCE(dle.regularization_voided, 0) = 0
 				  AND dle.outstanding_amount > 0
 				ORDER BY sc.posting_date ASC, sc.name ASC
 				""",
@@ -1360,21 +1375,7 @@ def execute_suspension(
 
 	# Lock and verify captured obligations remain completely unsettled and unreserved since capture
 	if doc.captured_obligations:
-		dle_names = sorted(ob.debt_ledger_entry for ob in doc.captured_obligations)
-		locked_dles = {
-			r.name: r
-			for r in frappe.db.sql(
-				"""
-				SELECT name, outstanding_amount, is_reserved, reserved_by_refinancing
-				FROM `tabDebt Ledger Entry`
-				WHERE name IN %s AND docstatus != 2
-				ORDER BY name ASC
-				FOR UPDATE
-				""",
-				(tuple(dle_names),),
-				as_dict=True,
-			)
-		}
+		locked_dles = get_captured_debt_obligations(doc.captured_obligations, quantum, lock=True, include_related=False)
 		for ob in doc.captured_obligations:
 			live = locked_dles.get(ob.debt_ledger_entry)
 			if not live:
@@ -1586,23 +1587,41 @@ def issue_reconnection_order(
 	return doc.as_dict()
 
 
+def _reconnection_obligations(doc, *, lock):
+	quantum, _precision = get_currency_quantum()
+	captures = list(doc.captured_obligations)
+	if doc.reconnection_dle:
+		captures.append(frappe._dict(debt_ledger_entry=doc.reconnection_dle))
+	return get_captured_debt_obligations(captures, quantum, lock=lock)
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def get_reconnection_balances(cycle_name):
+	doc = frappe.get_doc("Service Status Cycle", cycle_name)
+	doc.check_permission("read")
+	frappe.get_doc("Service Contract", doc.service_contract).check_permission("read")
+	for dt in ("Debt Ledger Entry", "Advance Ledger Entry"):
+		frappe.has_permission(dt, "read", throw=True)
+	quantum, _ = get_currency_quantum()
+	obligations = _reconnection_obligations(doc, lock=False)
+	owed = sum((to_decimal(row.outstanding_amount, quantum) for row in obligations.values()), Decimal(0))
+	credit_lots = get_eligible_credit_lots(doc.service_contract, balance_type="Available Credit", lock=False)
+	credit = sum((to_decimal(row.remaining_amount, quantum) for row in credit_lots), Decimal(0))
+	advances = get_eligible_credit_lots(doc.service_contract, balance_type="Monthly Advance", lock=False)
+	return {
+		"outstanding": owed,
+		"monthly_advance": sum((to_decimal(row.remaining_amount, quantum) for row in advances), Decimal(0)),
+		"available_credit": credit,
+		"cash_after_credit": max(Decimal(0), owed - credit),
+		"credit_origins": sorted({row.reference_name for row in credit_lots}),
+	}
+
+
 def _assert_captured_obligations_cleared(doc: ServiceStatusCycle, quantum: Decimal) -> None:
 	if doc.captured_obligations:
-		dle_names = sorted(ob.debt_ledger_entry for ob in doc.captured_obligations)
-		pending_captured = frappe.db.sql(
-			"""
-			SELECT name, outstanding_amount, is_reserved, reserved_by_refinancing
-			FROM `tabDebt Ledger Entry`
-			WHERE name IN %s AND docstatus != 2
-			ORDER BY name ASC
-			FOR UPDATE
-			""",
-			(tuple(dle_names),),
-			as_dict=True,
-		)
-		if len(pending_captured) != len(dle_names):
-			frappe.throw(_("A captured obligation is missing or cancelled."))
-		for row in pending_captured:
+		for row in _reconnection_obligations(doc, lock=True).values():
+			if row.name == doc.reconnection_dle:
+				continue
 			if cint(row.is_reserved):
 				frappe.throw(
 					_(

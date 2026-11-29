@@ -1,0 +1,283 @@
+{
+ "doctype": "DocType",
+ "name": "Billing Regularization Item",
+ "module": "Billing",
+ "engine": "InnoDB",
+ "field_order": [
+  "service_contract",
+  "subscriber",
+  "monthly_bill",
+  "replacement_bill",
+  "billing_year",
+  "fiscal_month",
+  "billing_cycle",
+  "billing_period",
+  "source_debt",
+  "adjustment_debt",
+  "original_gross",
+  "target_gross",
+  "original_discount",
+  "target_discount",
+  "original_amount",
+  "current_amount",
+  "target_amount",
+  "delta",
+  "debt_reduction",
+  "waived_amount",
+  "available_credit",
+  "late_fee_credit",
+  "due_date",
+  "adjustment_kind",
+  "result",
+  "result_message",
+  "executed_at",
+  "details",
+  "execution_references",
+  "fingerprint",
+  "charge_key"
+ ],
+ "fields": [
+  {
+   "fieldname": "service_contract",
+   "fieldtype": "Link",
+   "label": "Service Contract",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Service Contract",
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "subscriber",
+   "fieldtype": "Link",
+   "label": "Subscriber",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Subscriber"
+  },
+  {
+   "fieldname": "monthly_bill",
+   "fieldtype": "Link",
+   "label": "Original Monthly Bill",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Monthly Bill",
+   "search_index": 1
+  },
+  {
+   "fieldname": "replacement_bill",
+   "fieldtype": "Link",
+   "label": "Replacement Monthly Bill",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Monthly Bill"
+  },
+  {
+   "fieldname": "billing_year",
+   "fieldtype": "Link",
+   "label": "Billing Year",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Billing Year"
+  },
+  {
+   "fieldname": "fiscal_month",
+   "fieldtype": "Data",
+   "label": "Billing Month",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "billing_cycle",
+   "fieldtype": "Link",
+   "label": "Billing Cycle",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Billing Cycle",
+   "search_index": 1
+  },
+  {
+   "fieldname": "billing_period",
+   "fieldtype": "Data",
+   "label": "Period",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "source_debt",
+   "fieldtype": "Link",
+   "label": "Original Obligation",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Debt Ledger Entry"
+  },
+  {
+   "fieldname": "adjustment_debt",
+   "fieldtype": "Link",
+   "label": "Adjustment Obligation",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Debt Ledger Entry",
+   "search_index": 1
+  },
+  {
+   "fieldname": "original_gross",
+   "fieldtype": "Currency",
+   "label": "Original Gross Amount",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "target_gross",
+   "fieldtype": "Currency",
+   "label": "Corrected Gross Amount",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "original_discount",
+   "fieldtype": "Currency",
+   "label": "Original Discounts",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "target_discount",
+   "fieldtype": "Currency",
+   "label": "Corrected Discounts",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "original_amount",
+   "fieldtype": "Currency",
+   "label": "Original Net Amount",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "current_amount",
+   "fieldtype": "Currency",
+   "label": "Current Economic Amount",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "target_amount",
+   "fieldtype": "Currency",
+   "label": "Corrected Net Amount",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "delta",
+   "fieldtype": "Currency",
+   "label": "Economic Difference",
+   "read_only": 1,
+   "no_copy": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "debt_reduction",
+   "fieldtype": "Currency",
+   "label": "Debt Reduction",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "waived_amount",
+   "fieldtype": "Currency",
+   "label": "Waived Amount",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "available_credit",
+   "fieldtype": "Currency",
+   "label": "Available Credit",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "late_fee_credit",
+   "fieldtype": "Currency",
+   "label": "Late Payment Surcharge Credit",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "due_date",
+   "fieldtype": "Date",
+   "label": "Due Date",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "adjustment_kind",
+   "fieldtype": "Select",
+   "label": "Adjustment Kind",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "\nOpen Monthly Bill\nIndependent Charge"
+  },
+  {
+   "fieldname": "result",
+   "fieldtype": "Select",
+   "label": "Execution Result",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Ready\nProcessed\nNo Economic Difference\nClosed Contract\nHistorical Inconsistency\nStale Preview\nTechnical Error\nReversed",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "result_message",
+   "fieldtype": "Small Text",
+   "label": "Result Explanation",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "executed_at",
+   "fieldtype": "Datetime",
+   "label": "Executed At",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "details",
+   "fieldtype": "Code",
+   "label": "Supporting Details",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "JSON"
+  },
+  {
+   "fieldname": "execution_references",
+   "fieldtype": "Code",
+   "label": "Execution References",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "JSON",
+   "depends_on": "eval:doc.execution_references"
+  },
+  {
+   "fieldname": "fingerprint",
+   "fieldtype": "Data",
+   "label": "Item Fingerprint",
+   "read_only": 1,
+   "no_copy": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "charge_key",
+   "fieldtype": "Data",
+   "label": "Regularization Charge Key",
+   "read_only": 1,
+   "hidden": 1,
+   "no_copy": 1
+  }
+ ],
+ "istable": 1,
+ "editable_grid": 0,
+ "permissions": []
+}

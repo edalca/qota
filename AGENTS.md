@@ -12,6 +12,57 @@ weaken this contract, and a published clone does not require it.
 
 Do not describe unimplemented behavior as current law.
 
+## Secrets and Credentials Handling
+
+This policy applies permanently to all AI agents operating on this repository,
+regardless of model, provider, tool, or reasoning level. It covers all
+development, auditing, testing, migration, diagnostic, version-control,
+publishing, integration, and reporting work, including credentials for external
+services accessed from this environment.
+
+**Core principle:** local processes may use credentials for authorized
+operations, but sensitive values must never enter the LLM context. This policy
+is a behavioral contract for agents, not a technical access barrier; effective
+enforcement depends on operating-system permissions, isolation, and environment
+controls.
+
+- **Scope across all media:** Protect passwords, tokens, keys, session data,
+  embedded authentication URLs, and other secrets regardless of storage format,
+  location, or mechanism—including files, environment variables, configurations,
+  databases, containers, external services, secret stores, execution logs, and
+  tool responses. Excluding a resource from version control does not make it
+  safe to read.
+- **No direct exposure:** Never read, print, copy, or incorporate sensitive
+  values into prompts, tool outputs, user responses, reports, documentation,
+  commits, screenshots, or command-line arguments where they may leak into logs
+  or process listings.
+- **Safe inspection and local filtering:** When configuration discovery is
+  needed, inspect only variable names, non-sensitive metadata, or availability
+  status (configured vs. missing) without exposing values, fragments, or
+  lengths. Filter or strip sensitive data locally before any output reaches the
+  model; never rely solely on provider-side redaction.
+- **Authorized local authentication:** Local authentication mechanisms, runtime
+  secret retrieval, and environment-backed credentials remain allowed for
+  authorized operations without exposing values to the agent. Do not execute
+  untrusted configuration files directly as shell code, and do not persist or
+  alter authentication settings without authorization.
+- **Safe searches, diagnostics, and temporary state:** Constrain searches and
+  diagnostic commands so they avoid credential stores, unfiltered configuration
+  or environment dumps, and verbose tracing modes that emit secrets. Keep
+  auxiliary temporary files strictly minimal, avoid storing literal secrets in
+  them, apply restrictive permissions, keep them out of version control, and
+  delete them immediately after use.
+- **Exceptional authorization:** If an operation unavoidably requires viewing
+  or displaying a sensitive value, stop, explain why access appears necessary,
+  propose non-exposing alternatives, and wait for explicit user authorization.
+  Authorization to run an operation never implies authorization to expose its
+  credentials.
+- **Accidental exposure:** If a secret is exposed unexpectedly, stop the
+  action, do not repeat or record the value anywhere, notify the user of the
+  affected credential category and context, and recommend rotation or
+  revocation when appropriate. Do not claim compromise without evidence and do
+  not revoke or modify credentials without user authorization.
+
 ## Product identity
 
 Qota is the Frappe app for a community water board (Junta Administradora de
@@ -84,7 +135,8 @@ identidad técnica, sus capacidades, plantillas, proveedores o transporte.
 - `Billing` holds `Billing Settings`,
   `Billing Year`, `Billing Cycle`, `Service Rate`, `Service Charge Type`,
   `Service Charge Rate`, `Meter Reading`, `Discount Rule`, `Benefit Discount`,
-  `Monthly Bill`, `Connection Bill`, and `Service Charge` (operationally replacing
+  `Monthly Bill`, `Billing Regularization` (with `Billing Regularization Item`),
+  `Connection Bill`, and `Service Charge` (operationally replacing
   `Service Fine`).
 - `Collections` is registered in `qota/modules.txt` (`qota/collections/`) as
   the fourth domain module and owns `Collections Settings`, `Debt Ledger Entry`,
@@ -142,11 +194,13 @@ app mark remains the teal drop in `logo.svg` and `favicon.svg`.
   Institutional Settings. File:
   `qota/governance/sidebar/subscribers/subscribers.json`.
 - `Billing` (Facturación), icon `billing-drop-duotone`. Opens on Monthly
-  Bill. The root links are Monthly Bill, Connection Bill, Meter Reading and
+  Bill. The root links are Monthly Bill, Billing Regularization, Connection Bill, Meter Reading and
   Service Charge. Rates and Charges has Service Rate, Service Charge Type and
   Service Charge Rate. Discounts has Discount Rule and Benefit Discount. Reports
-  has Billing and Collections. Settings has Billing Year, Billing Cycle and
-  Billing Settings.
+  has Billing and Collections, Billing Regularizations and Billing Continuity
+  Monitor. The monitor opens the Billing workspace at `/desk/billing` and uses
+  the common contract-period resolver for missing bills. Settings has Billing
+  Year, Billing Cycle and Billing Settings.
 - `Expenditures` (Gastos), icon `expenditures-coin-duotone`. Opens on
   Expense Voucher. Items: Expense Voucher, Expense Category.
 
@@ -193,7 +247,7 @@ Remainder reconciliation across sub-segments), using the same currency precision
   reading must satisfy `0 <= reading < meter_max_reading`.
 - `Service Rate` (`Standard` | `Individual`, `Individual > Standard`) supports historical
   lookup independent of current `status`, `Flat Rate` + `Metered` coexistence (`Progressive Tiered`
-  | `Block Reached`), strictly ascending ordinary `effective_from` without altering billed periods,
+  | `Block Reached`), strictly ascending ordinary `effective_from`, explicit confirmation of a validity date affecting submitted bills,
   and controlled `end_individual_rate`. `cistern_fee` and `additional_fees` are retired from
   engine calculation.
 - `Discount Rule` (`General` | `Service` × `Percentage` | `Fixed Amount`) follows the seven-step
@@ -224,12 +278,62 @@ using Largest Remainder reconciliation without fragmenting the bill into multipl
 `Billing Settings` retains billing due-date parameters (`days_until_due`, `connection_debt_deadline_days`)
 and keeps `apply_late_fee` retired.
 
+`Billing Regularization` (`BREG-.YY.-.#####`) owns period exclusions, bill
+replacements, economic adjustments and debt waivers. The child records identify
+each contract, historical bill or obligation, the authorized distribution and
+execution outcome. A tariff confirmation prepares a draft. Economic execution
+requires a reviewed submission and revalidation against the contract's current
+financial state. Adjustments use the original net plus effective signed price
+changes as their base. A waiver affects settlement. It preserves the invoice price.
+A closed contract is excluded. An open contract can receive a current economic
+adjustment to a bill from a closed year. Formalized refinancing agreements
+retain their schedules and interest. A pending proposal requires review after
+changes to its captured bill or related obligations.
+
+Every positive regularized period generates its own independent
+`Debt Ledger Entry` (`Regularization Adjustment`) carrying its own amount,
+outstanding balance, due date, settlement components, `billing_period`,
+`monthly_bill`, `is_independent_charge` flag, and idempotent
+`regularization_charge_key`. `Billing Settings.regularization_charge_mode`
+(`Per Period` | `Consolidated`, default `Per Period`) stays exclusively in
+`Billing Settings` and controls only how independent regularization charges are
+presented and selected in `Payment Receipt`, never altering existing ledger
+entries or their economic independence. Open monthly bill adjustments
+(`is_independent_charge = 0`) remain grouped onto their bill's monthly line with
+the original due date while keeping late surcharges on a separate line.
+Independent charges (`is_independent_charge = 1`) use the authorized due date:
+`Per Period` presents each period individually, whereas `Consolidated` groups
+the contract's pending independent charges from the same `Billing Regularization`
+into one operational receipt line whose balance is the dynamic sum of its
+individual ledger entries, distributing applied payments or credit strictly by
+origin-period seniority (`billing_period` oldest first, deterministic tie-break).
+Subsequent corrections, waivers, aging, arrears, surcharges, refinancing, and
+reversals operate directly on each individual `Debt Ledger Entry`. The original
+invoice and its receipts retain their amounts.
+
+An authorized decrease first reduces outstanding obligations. Previously
+settled eligible amounts in excess of that reduction generate available
+credit, including refinanced principal. Historical waivers do not generate
+credit. An overpaid late surcharge is valued using its recorded days, balances
+and rates. A paid invoice's tariff increase creates an independent charge.
+
+The billing engine, manual invoice sequence, gap monitor and contract closure
+read the same contract-period evidence. An executed exclusion resolves the
+period until its authorized reversal. Confirmed advances or receipts, fictitious
+suspensions and artificial bills have no role in representing an exclusion.
+
 ## Collections
 
-`Collections Settings` (Single with `Payments` and `Refinancing` tabs) governs partial payment authorization (`allow_partial_payments`, default `0`),
+`Collections Settings` (Single with `Payments` and `Refinancing` tabs) governs partial cash payment authorization (`allow_partial_payments`, default `0`),
 optional cash change calculation on submit (`enable_change_calculation`, default `0`),
 and refinancing policies (`installment_due_days`,
 down payment requirement/minimum percentage/validity days, and interest/capitalization policies).
+`allow_partial_payments` restricts cash partial payments only and never blocks
+partial application of `Available Credit` without cash on eligible obligations.
+When `allow_partial_payments` is disabled and any cash is applied toward
+obligations, every selected operational unit (including individual obligations,
+open monthly bill groups, and `Consolidated` regularization groups) must be
+settled in full.
 
 Charges are `Debt Ledger Entry` documents in `Collections`, carrying explicit
 settlement decomposition (`paid_amount`, `advance_applied_amount`,
@@ -244,7 +348,7 @@ of a submitted source. Settlement components are nonnegative and their sum canno
 Operational orders retain their `Executed` status.
 
 `Advance Ledger Entry` (`ALE-.YY.-.######`, append-only) is the single FIFO source of truth
-for available contract monthly advance balances (`Credit` and `Debit` movements, `remaining_amount >= 0`,
+for contractual monthly advances and available credit (`Credit` and `Debit` movements, `remaining_amount >= 0`,
 `pool_balance_after >= 0`, `authorized_destination`, eligible concepts, and origin receipt
 traceability). New ordinary deposits require a consecutive selection of eligible future
 monthly periods, with an amount equal to the server estimates. The estimates never freeze
@@ -253,10 +357,14 @@ Upon issuance, an eligible Monthly Bill consumes available FIFO advances against
 ledger balance, including partial coverage independently of ordinary payment settings.
 Chronological settlement, the active-service exception, and reservations apply.
 Automatic application is exclusive to Monthly Bill. Overdue settlement materializes any
-applicable independent surcharge. A surcharge requires cash settlement or an authorized
-Advance Operation. `Advance Operation` (`ADV-.YY.-.#####`) executes controlled
-`Application` upon recorded subscriber authorization for other eligible obligations, `Transfer` (atomic between valid contracts, including different subscribers,
-without settling destination debts), `Refund`, and `Renunciation` operations.
+applicable independent surcharge. Payment Receipt settles issued obligations using money, available credit, or both.
+In automatic mode the receipt uses available credit first. Manual mode accepts an
+explicit amount up to the available balance and the selected obligations. An entirely credit-funded settlement records zero cash.
+`Advance Operation` (`ADV-.YY.-.#####`) converts monthly advances into available
+credit, transfers authorized balances as available credit at the destination,
+refunds money or records voluntary renunciation. The institution explicitly
+enables transfers, recipient classes and partial transfers. Historical manual
+applications remain available for audit.
 
 `Payment Receipt` enforces chronological order per concept, with the exception
 that newer `Monthly Fee` bills covering `Active` services may be paid even when older
@@ -339,8 +447,7 @@ are rejected; insecure `update_contract_property` has been removed and contract
 closure is executed only through `close_contract` (`qota/governance/contract_closure.py`)
 after verifying all six `REQ-GOV-08` conditions at `0.01` currency precision under
 row locks (integrating Collections obligations, active/pending refinancing agreements,
-and `Advance Ledger Entry` balances, while `indeterminate` blocks closure until
-future sources for billing regularization are integrated).
+and both available balance types, while unresolved or indeterminate accrued periods block closure).
 
 `Service Type` (`ST-.####`) defines configurable operational, billing, and automatic
 late-payment surcharge policies without hardcoded potable-water assumptions, backed by
@@ -391,7 +498,7 @@ and outstanding amounts and the effective policy revision. Execution must be on 
 the scheduled date and cannot be future-dated. Reconnection requires all captured obligations of the cycle to
 have zero outstanding balance and generates a `Reconnection Fee` charge only after
 execution (`reconnection_charge_on_*`, `Service Charge Rate`), which must be paid in full
-(not refinanced) through ledger payments or authorized advance applications before
+(not refinanced) through Payment Receipt settlement (including available credit) or historical authorized applications before
 scheduling or executing reconnection (same-day allowed).
 
 `Service Suspension`, `Service Reconnection`, and `Service Fine` are operationally

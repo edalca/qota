@@ -154,12 +154,12 @@
    "read_only": 1
   },
   {
-   "default": "Monthly Fee Only",
-   "depends_on": "eval:doc.adjustment_direction=='Overpayment'",
+   "depends_on": "eval:doc.docstatus && doc.adjustment_direction=='Overpayment' && doc.authorized_destination",
    "fieldname": "authorized_destination",
    "fieldtype": "Select",
    "label": "Overpayment Advance Destination",
-   "options": "Monthly Fee Only\nAny Authorized Concept"
+   "options": "Monthly Fee Only\nAny Authorized Concept",
+   "read_only": 1
   },
   {
    "fieldname": "effects_sb",

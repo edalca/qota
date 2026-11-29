@@ -1,9 +1,17 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
+from decimal import Decimal
+
 import frappe
 from frappe import _
 from frappe.utils import flt
+
+from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
+	get_monthly_bill_obligations,
+	get_operative_monthly_bill,
+)
+from qota.common.money import get_currency_quantum, to_decimal
 
 OPERATIONAL_STATUSES = (
 	"Suspension Scheduled",
@@ -188,19 +196,32 @@ def get_data(filters):
 			premises_map[p.name] = p
 
 	cycle_names = [c.name for c in cycles]
+	quantum, _prec = get_currency_quantum()
+	zero = Decimal("0").quantize(quantum)
 	captured_rows = frappe.db.sql(
 		"""
-		SELECT ob.parent AS cycle, COALESCE(SUM(dle.outstanding_amount), 0) AS total_out
+		SELECT DISTINCT ob.parent AS cycle, dle.name, dle.entry_type, dle.reference_doctype,
+		                dle.reference_name, dle.monthly_bill, dle.is_independent_charge, dle.outstanding_amount
 		FROM `tabService Status Cycle Obligation` ob
 		INNER JOIN `tabDebt Ledger Entry` dle ON dle.name = ob.debt_ledger_entry
 		WHERE ob.parent IN %s
 		  AND dle.docstatus != 2
-		GROUP BY ob.parent
 		""",
 		(tuple(cycle_names),),
 		as_dict=True,
 	)
-	captured_out_map = {r.cycle: flt(r.total_out) for r in captured_rows}
+	captured_by_cycle: dict[str, dict[str, dict]] = {}
+	for row in captured_rows:
+		captured_by_cycle.setdefault(row.cycle, {})[row.name] = row
+
+	captured_out_map: dict[str, float] = {}
+	for cycle_name, obligations in captured_by_cycle.items():
+		all_obs = dict(obligations)
+		for bill in sorted({bill for row in list(all_obs.values()) if (bill := get_operative_monthly_bill(row))}):
+			for rel in get_monthly_bill_obligations(bill, operative_only=True):
+				all_obs[rel.name] = rel
+		total_out = sum((to_decimal(d.outstanding_amount, quantum) for d in all_obs.values()), zero).quantize(quantum)
+		captured_out_map[cycle_name] = float(total_out)
 
 	reconn_dles = [c.reconnection_dle for c in cycles if c.reconnection_dle]
 	reconn_out_map = {}

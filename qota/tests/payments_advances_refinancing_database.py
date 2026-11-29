@@ -8,6 +8,7 @@ from __future__ import annotations
 from contextlib import ExitStack
 from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP, localcontext
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 import uuid
@@ -24,7 +25,9 @@ from qota.billing.doctype.service_charge_type.service_charge_type import (
 	get_native_charge_type,
 )
 from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import (
+	get_contract_balance_breakdown,
 	get_contract_advance_balance,
+	get_contract_available_credit_balance,
 	record_advance_credit,
 )
 from qota.collections.doctype.debt_refinancing.debt_refinancing import (
@@ -43,6 +46,7 @@ from qota.collections.doctype.payment_receipt.payment_receipt import (
 	get_receipt_context,
 	preview_payment_receipt,
 )
+from qota.collections.report.daily_collection.daily_collection import get_data as daily_collection
 from qota.common.dates import add_months_anchored
 from qota.common.events import (
 	queue_domain_event,
@@ -93,6 +97,8 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		self._set_collections_settings(
 			allow_partial_payments=0,
 			enable_change_calculation=0,
+			available_credit_application="Automatic",
+			allow_balance_transfer=0,
 			installment_due_days=15,
 			require_down_payment=0,
 			minimum_down_payment_percentage=0,
@@ -527,6 +533,13 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 			**self._advance_selection(contract, payment_date),
 		}).insert().submit()
 
+	def _balance_operation(self, contract, operation, amount, **values):
+		return frappe.get_doc({
+			"doctype": "Advance Operation", "service_contract": contract, "operation_type": operation,
+			"amount": amount, "authorization_reference": "Subscriber verified in person",
+			"reason": "Authorized balance operation", **values,
+		}).insert()
+
 	def _make_bill(self, contract_name, year_int, month_name, start_dt, end_dt, due_date=None):
 		year_str = str(year_int)
 		if not frappe.db.exists("Billing Year", year_str):
@@ -732,7 +745,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 	# ------------------------------------------------------------------
 	# §3: Advances (FIFO, auto & manual, tariff change, transfer, refund, renunciation)
 	# ------------------------------------------------------------------
-	def test_03_advances_fifo_auto_manual_tariff_change_transfer_refund_renunciation(self):
+	def test_03_monthly_advance_fifo_conversion_transfer_refund_and_renunciation(self):
 		st = self._make_service_type("Adv")
 		cat = self._make_category("Adv", st.name)
 		self._make_recurring_rate(st.name, cat.name, 100, effective_from="2026-01-01")
@@ -785,22 +798,47 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 				frappe.get_doc({
 					"doctype": "Payment Receipt", "service_contract": c1.name, "mode_of_payment": "Cash", **request,
 				}).insert()
+		authorized = {**operation, "authorization_reference": "Subscriber requested in person"}
+		with self.assertRaisesRegex(frappe.ValidationError, "Convert monthly advances"):
+			frappe.get_doc(authorized).insert()
+		conversion = frappe.get_doc({
+			"doctype": "Advance Operation", "operation_type": "Conversion", "service_contract": c1.name,
+			"authorization_reference": "Subscriber requested in person", "reason": "Prepare payment of the fine",
+			"amount": 50,
+		}).insert().submit()
+		self.assertEqual(get_contract_advance_balance(c1.name), 90)
+		self.assertEqual(get_contract_available_credit_balance(c1.name), 50)
+		self.assertEqual(frappe.db.get_value("Debt Ledger Entry", dle_fine, "outstanding_amount"), 50)
+		payment = {
+			"doctype": "Payment Receipt", "service_contract": c1.name, "payment_date": "2026-03-03",
+			"mode_of_payment": "Cash", "payment_items": [{"debt_ledger_entry": dle_fine, "amount": 50}],
+		}
 		frappe.db.set_value("Debt Ledger Entry", dle_fine, "is_reserved", 1)
 		with self.assertRaisesRegex(frappe.ValidationError, "reserved"):
-			frappe.get_doc({**operation, "authorization_reference": "Subscriber requested in person"}).insert()
+			frappe.get_doc(payment).insert()
 		frappe.db.set_value("Debt Ledger Entry", dle_fine, "is_reserved", 0)
-		count = frappe.db.count("Payment Receipt", {"service_contract": c1.name})
-		authorized = {**operation, "authorization_reference": "Subscriber requested in person"}
-		for amount, before, after in ((20, 140, 30), (30, 120, 0)):
-			applied = frappe.get_doc({
-				**authorized, "allocations": [{"debt_ledger_entry": dle_fine, "applied_amount": amount}],
-			}).insert().submit()
-			self.assertEqual((applied.available_balance_snapshot, applied.remaining_advance_balance),
-				(before, before - amount))
-			self.assertEqual(applied.allocations[0].outstanding_after, after)
-		self.assertEqual(frappe.db.count("Payment Receipt", {"service_contract": c1.name}), count)
+		apply_receipt = frappe.get_doc(payment).insert().submit().reload()
+		self.assertEqual((apply_receipt.total_settled, apply_receipt.available_credit_applied,
+			apply_receipt.net_cash_retained, apply_receipt.cash_received_amount), (50, 50, 0, 0))
 		self.assertEqual(frappe.db.get_value("Debt Ledger Entry", dle_fine,
-			["paid_amount", "advance_applied_amount", "outstanding_amount"]), (0, 50, 0))
+			["paid_amount", "advance_applied_amount", "outstanding_amount"]), (50, 0, 0))
+		frappe.db.savepoint("cancel_consumed_conversion")
+		with self.assertRaisesRegex(frappe.ValidationError, "consumed"):
+			conversion.cancel()
+		frappe.db.rollback(save_point="cancel_consumed_conversion")
+		cancel_payment_receipt_with_reason(apply_receipt.name, "Restore the lot")
+		self.assertEqual(get_contract_available_credit_balance(c1.name), 50)
+		frappe.get_doc("Advance Operation", conversion.name).cancel()
+		self.assertEqual(get_contract_advance_balance(c1.name), 140)
+		conversion = frappe.get_doc({
+			"doctype": "Advance Operation", "operation_type": "Conversion", "service_contract": c1.name,
+			"authorization_reference": "Subscriber requested in person", "reason": "Prepare payment of the fine",
+			"amount": 50,
+		}).insert().submit()
+		frappe.get_doc(payment).insert().submit()
+		self._set_collections_settings(
+			allow_balance_transfer=1, allow_third_party_transfer=1, allow_partial_balance_transfer=1,
+		)
 
 		# Transfer 40 to c2 (different subscriber!) -> atomic, NEVER auto-settles c2's existing debt!
 		op_tr = frappe.get_doc(
@@ -817,7 +855,8 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		).insert()
 		op_tr.submit()
 		self.assertEqual(get_contract_advance_balance(c1.name), Decimal("50.00"))
-		self.assertEqual(get_contract_advance_balance(c2.name), Decimal("40.00"))
+		self.assertEqual(get_contract_advance_balance(c2.name), 0)
+		self.assertEqual(get_contract_available_credit_balance(c2.name), Decimal("40.00"))
 		self.assertEqual(flt(frappe.db.get_value("Debt Ledger Entry", c2_dle, "outstanding_amount")), 100.0)
 
 		# Refund 30 with treasury_reference and Renunciation 20 with no_cash_outflow_acknowledged
@@ -865,6 +904,145 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 					"reason": "Overdraw",
 				}
 			).insert()
+
+	def test_credit_payment_preview_manual_split_and_new_monthly_advance(self):
+		service_type = self._make_service_type("ManualCredit")
+		category = self._make_category("ManualCredit", service_type.name)
+		self._make_recurring_rate(service_type.name, category.name, 100)
+		contract = self._make_contract()
+		self._make_contract_service(contract.name, service_type.name, category.name)
+		_, first = self._make_bill(contract.name, 2026, "January", "2026-01-01", "2026-01-31")
+		deposit = self._deposit_advance(contract.name, "2026-02-01")
+		self._balance_operation(contract.name, "Conversion", 100).submit()
+		_, second = self._make_bill(contract.name, 2026, "February", "2026-02-01", "2026-02-28")
+		self.assertEqual(frappe.db.get_value("Debt Ledger Entry", second,
+			["outstanding_amount", "advance_applied_amount"]), (100, 0))
+		self.assertEqual(get_contract_available_credit_balance(contract.name), 100)
+		values = {
+			"doctype": "Payment Receipt", "service_contract": contract.name,
+			"payment_date": "2026-03-15", "mode_of_payment": "Cash",
+		}
+		with self.assertRaisesRegex(frappe.ValidationError, "Add at least one"):
+			frappe.get_doc(values).insert()
+		payment = {
+			**values, "payment_items": [{"debt_ledger_entry": first, "amount": 100}],
+			**self._advance_selection(contract.name, "2026-03-15"),
+		}
+		quote = preview_payment_receipt({**payment, "requested_available_credit": 1})
+		self.assertEqual((quote["available_credit_applied"], quote["net_cash_retained"]), (100, 100))
+		self._set_collections_settings(available_credit_application="Manual")
+		with self.assertRaisesRegex(frappe.ValidationError, "between zero and"):
+			preview_payment_receipt({**payment, "requested_available_credit": 101})
+		quote = preview_payment_receipt({**payment, "requested_available_credit": 35})
+		self.assertEqual((quote["available_credit_applied"], quote["net_cash_retained"],
+			quote["remaining_available_credit"], quote["new_advance_total"]), (35, 165, 65, 100))
+		self.assertEqual(get_contract_available_credit_balance(contract.name), 100)
+		self.assertEqual(frappe.db.get_value("Debt Ledger Entry", first, "outstanding_amount"), 100)
+		receipt = frappe.get_doc({**payment, "requested_available_credit": 35}).insert().submit().reload()
+		self.assertEqual((receipt.total_settled, receipt.total_to_pay, receipt.cash_received_amount), (100, 200, 165))
+		self.assertEqual(get_contract_advance_balance(contract.name), 100)
+		debit = frappe.db.get_value("Advance Ledger Entry",
+			{"reference_name": receipt.name, "movement_type": "Credit Application"},
+			["origin_payment_receipt", "amount", "debt_ledger_entry"])
+		self.assertEqual(debit, (deposit.name, 35, first))
+		report_row = next(row for row in daily_collection({"from_date": "2026-03-15", "to_date": "2026-03-15"})
+			if row["name"] == receipt.name)
+		self.assertEqual((report_row["net_cash_received"], report_row["available_credit_applied"],
+			report_row["total_settled"], report_row["new_advances_received"]), (165, 35, 100, 100))
+		cancel_payment_receipt_with_reason(receipt.name, "Restore the submitted split")
+		self.assertEqual((get_contract_advance_balance(contract.name),
+			get_contract_available_credit_balance(contract.name)), (0, 100))
+
+	def test_transfer_policy_staleness_mixed_lots_and_refund_reversal(self):
+		service_type = self._make_service_type("BalanceTransfers")
+		category = self._make_category("BalanceTransfers", service_type.name)
+		self._make_recurring_rate(service_type.name, category.name, 100)
+		subscriber = self._make_subscriber()
+		source = self._make_contract(subscriber=subscriber)
+		same_owner = self._make_contract(subscriber=subscriber)
+		other_owner = self._make_contract()
+		self._make_contract_service(source.name, service_type.name, category.name)
+		deposit = self._deposit_advance(source.name, "2026-01-04")
+		self._balance_operation(source.name, "Conversion", 40).submit()
+		with self.assertRaisesRegex(frappe.ValidationError, "transfers are disabled"):
+			self._balance_operation(source.name, "Transfer", 100, destination_contract=same_owner.name)
+		with self.assertRaisesRegex(frappe.ValidationError, "at least one allowed destination"):
+			self._set_collections_settings(allow_balance_transfer=1)
+		self._set_collections_settings(allow_balance_transfer=1, allow_own_contract_transfer=1)
+		with self.assertRaisesRegex(frappe.ValidationError, "not authorized"):
+			self._balance_operation(source.name, "Transfer", 100, destination_contract=other_owner.name)
+		with self.assertRaisesRegex(frappe.ValidationError, "Partial transfers are disabled"):
+			self._balance_operation(source.name, "Transfer", 80, destination_contract=same_owner.name)
+
+		draft = self._balance_operation(source.name, "Transfer", 100, destination_contract=same_owner.name)
+		self._balance_operation(source.name, "Conversion", 10).submit()
+		with self.assertRaisesRegex(frappe.ValidationError, "Available balances changed"):
+			draft.submit()
+		draft.reload().save().submit()
+		self.assertEqual((get_contract_advance_balance(same_owner.name),
+			get_contract_available_credit_balance(same_owner.name)), (0, 100))
+		received = frappe.get_all("Advance Ledger Entry", filters={
+			"reference_name": draft.name, "movement_type": "Transfer In",
+		}, fields=["amount", "origin_payment_receipt", "source_credit_entry"])
+		self.assertEqual(sorted(lot.amount for lot in received), [10, 40, 50])
+		self.assertTrue(all(lot.origin_payment_receipt == deposit.name and lot.source_credit_entry for lot in received))
+
+		refund = self._balance_operation(same_owner.name, "Refund", 15, source_balance_type="Available Credit").submit()
+		self.assertEqual(refund.cash_outflow, 15)
+		frappe.db.savepoint("cancel_consumed_transfer")
+		with self.assertRaisesRegex(frappe.ValidationError, "consumed"):
+			draft.cancel()
+		frappe.db.rollback(save_point="cancel_consumed_transfer")
+		refund.cancel()
+		draft.reload().cancel()
+		self.assertEqual((get_contract_advance_balance(source.name),
+			get_contract_available_credit_balance(source.name), get_contract_available_credit_balance(same_owner.name)),
+			(50, 50, 0))
+		settings = self._set_collections_settings(allow_balance_transfer=0, allow_partial_balance_transfer=1)
+		self.assertFalse(any((settings.allow_own_contract_transfer,
+			settings.allow_third_party_transfer, settings.allow_partial_balance_transfer)))
+
+	def test_historical_manual_application_can_reverse_without_reclassifying_older_lots(self):
+		from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import apply_dle_settlement
+
+		service_type = self._make_service_type("HistoricalApplication")
+		category = self._make_category("HistoricalApplication", service_type.name)
+		self._make_recurring_rate(service_type.name, category.name, 100)
+		contract = self._make_contract()
+		service = self._make_contract_service(contract.name, service_type.name, category.name)
+		deposit = self._deposit_advance(contract.name, "2026-01-05")
+		_, debt = self._make_fine(contract.name, service.name, 30)
+		lot = frappe.db.get_value("Advance Ledger Entry", {"reference_name": deposit.name}, "name")
+		frappe.db.set_value("Advance Ledger Entry", lot, {"balance_type": "", "remaining_amount": 70})
+		legacy = frappe.get_doc({
+			"doctype": "Advance Operation", "name": f"OLD-APPLICATION-{self.tag}",
+			"docstatus": 1, "operation_type": "Application", "service_contract": contract.name,
+			"status": "Executed", "amount": 30, "reason": "Previously authorized application",
+			"authorization_reference": "Archived authorization",
+			"allocations": [{"debt_ledger_entry": debt, "applied_amount": 30}],
+		})
+		legacy.db_insert()
+		legacy.allocations[0].db_insert()
+		frappe.get_doc({
+			"doctype": "Advance Ledger Entry", "name": f"OLD-DEBIT-{self.tag}",
+			"service_contract": contract.name, "subscriber": contract.subscriber,
+			"entry_kind": "Debit", "movement_type": "Manual Application",
+			"reference_doctype": "Advance Operation", "reference_name": legacy.name, "source_credit_entry": lot,
+			"origin_payment_receipt": deposit.name, "debt_ledger_entry": debt, "amount": 30,
+			"pool_balance_after": 70, "posting_datetime": "2026-02-05", "posting_date": "2026-02-05",
+			"period": "02-2026", "actor_user": "Administrator", "authorized_destination": "Monthly Fee Only",
+		}).db_insert()
+		apply_dle_settlement(debt, advance_delta=Decimal(30))
+		record_advance_credit(contract.name, 10, "Surplus Retained", "Payment Receipt", deposit.name)
+		self.assertEqual(get_contract_balance_breakdown(contract.name), {
+			"Monthly Advance": Decimal(70), "Available Credit": Decimal(0), None: Decimal(10),
+		})
+		legacy.reload().cancel()
+		self.assertEqual(frappe.db.get_value("Advance Ledger Entry", lot, ["balance_type", "remaining_amount"]),
+			("", 100))
+		self.assertEqual(get_contract_advance_balance(contract.name), 100)
+		self.assertEqual(get_contract_available_credit_balance(contract.name), 0)
+		self.assertEqual(frappe.db.get_value("Debt Ledger Entry", debt, "outstanding_amount"), 30)
 
 	# ------------------------------------------------------------------
 	# §4: Down payment, reservations, no debt duplication, expiry, atomic rollback
@@ -954,7 +1132,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 				}
 			).insert()
 
-		# Cannot formalize down payment with available advances (must be new cash)
+		# Monthly advances require an explicit conversion before financing settlement.
 		self._deposit_advance(c.name, "2026-04-02")
 		with self.assertRaises(frappe.ValidationError):
 			frappe.get_doc(
@@ -1094,6 +1272,9 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		c = self._make_contract()
 		self._make_contract_service(c.name, st.name, cat.name)
 		_mb, dle1 = self._make_bill(c.name, 2026, "January", "2026-01-01", "2026-01-31")
+		self._deposit_advance(c.name, "2026-02-01")
+		self._deposit_advance(c.name, "2026-02-02")
+		self._balance_operation(c.name, "Conversion", 1500).submit()
 
 		ref = frappe.get_doc(
 			{
@@ -1124,6 +1305,8 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 			}
 		).insert()
 		pr_early.submit()
+		self.assertEqual((pr_early.refinancing_credit_applied, pr_early.net_cash_retained),
+			(pr_early.refinancing_operation_amount, 0))
 		ref.reload()
 		self.assertEqual(ref.amortization_schedule[0].status, "Paid")
 		self.assertEqual(ref.amortization_schedule[0].is_early_generated, 1)
@@ -1147,6 +1330,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 			}
 		).insert()
 		pr_cap.submit()
+		self.assertEqual((pr_cap.refinancing_credit_applied, pr_cap.net_cash_retained), (300, 0))
 		ref.reload()
 		self.assertEqual(Decimal(str(ref.unissued_principal)), (unissued_before_cap - Decimal("300.00")).quantize(Decimal("0.01")))
 		pending_rows = [r for r in ref.amortization_schedule if r.status == "Pending Generation"]
@@ -1183,6 +1367,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 			}
 		).insert()
 		pr_i2.submit()
+		self.assertEqual((pr_i2.available_credit_applied, pr_i2.net_cash_retained), (inst2_amt, 0))
 		ref.reload()
 
 		unissued_p_pre = Decimal(str(ref.unissued_principal))
@@ -1204,6 +1389,9 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 			}
 		).insert()
 		pr_settle.submit()
+		self.assertEqual((pr_settle.refinancing_credit_applied, pr_settle.net_cash_retained),
+			(pr_settle.refinancing_operation_amount, 0))
+		before_reversal = get_contract_available_credit_balance(c.name)
 		ref.reload()
 		self.assertEqual(ref.status, "Completed")
 		self.assertEqual(flt(ref.unissued_principal), 0.0)
@@ -1211,6 +1399,8 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 
 		# Reversing early settlement restores Active status & unissued principal!
 		cancel_payment_receipt_with_reason(pr_settle.name, "Subscriber reversed settlement")
+		self.assertEqual(get_contract_available_credit_balance(c.name),
+			before_reversal + Decimal(str(pr_settle.refinancing_credit_applied)))
 		ref.reload()
 		self.assertEqual(ref.status, "Active")
 		self.assertEqual(Decimal(str(ref.unissued_principal)), unissued_p_pre)
@@ -1394,6 +1584,8 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		self.assertEqual(cycle.status, "Suspension Scheduled")
 
 		# Formalizing refinancing settles dle1 -> automatically cancels Suspension Scheduled cycle!
+		self._deposit_advance(c.name, "2026-02-16")
+		self._balance_operation(c.name, "Conversion", 20).submit()
 		pr_dp = frappe.get_doc(
 			{
 				"doctype": "Payment Receipt",
@@ -1406,6 +1598,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 			}
 		).insert()
 		pr_dp.submit()
+		self.assertEqual((pr_dp.refinancing_credit_applied, pr_dp.net_cash_retained), (20, 0))
 		cycle.reload()
 		self.assertEqual(cycle.status, "Cancelled")
 
@@ -1498,6 +1691,8 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 
 		# Partial payment on day 6 (materializes days 1..6 = 18.00), then paying remaining on day 12 only charges days 7..10 = 12.00 (no duplicate days!)
 		self._set_collections_settings(allow_partial_payments=1)
+		self._deposit_advance(c.name, "2026-02-14")
+		self._balance_operation(c.name, "Conversion", 168).submit()
 		pr_p1 = frappe.get_doc(
 			{
 				"doctype": "Payment Receipt",
@@ -1509,6 +1704,17 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		).insert()
 		self.assertEqual(flt(pr_p1.projected_late_surcharges_total), 18.0)
 		pr_p1.submit()
+		self.assertEqual((pr_p1.available_credit_applied, pr_p1.surcharge_credit_applied, pr_p1.net_cash_retained),
+			(168, 18, 0))
+		credit_rows = daily_collection({"from_date": "2026-02-16", "to_date": "2026-02-16",
+			"mode_of_payment": "Available Credit"})
+		report = next(row for row in credit_rows if row["name"] == pr_p1.name)
+		self.assertEqual((report["net_cash_received"], report["available_credit_applied"]), (0, 168))
+		template = Path(frappe.get_app_path("qota", "collections", "print_format", "payment_receipt",
+			"payment_receipt.html")).read_text()
+		rendered = frappe.render_template(template, {"doc": pr_p1})
+		self.assertIn("Late Payment Surcharge", rendered)
+		self.assertIn("Available Credit Applied", rendered)
 
 		p_rem = project_monthly_bill_late_surcharges(dle_mb, date(2026, 2, 22))
 		self.assertEqual(len(p_rem), 1)
@@ -1618,7 +1824,8 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 			}
 		).insert()
 		adj_over.submit()
-		self.assertEqual(get_contract_advance_balance(c.name), Decimal("20.00"))
+		self.assertEqual(get_contract_advance_balance(c.name), 0)
+		self.assertEqual(get_contract_available_credit_balance(c.name), Decimal("20.00"))
 
 		# 4. Historical Collections migration synthetic verification + idempotency
 		# Simulate historical cancelled receipt stuck in status='Paid' and historical item balance=45
@@ -1645,10 +1852,95 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		self.assertEqual(s1["advances_migrated_count"], 1)
 		self.assertEqual(Decimal(s1["advances_migrated_total"]), Decimal("45.00"))
 		self.assertEqual(frappe.db.get_value("Payment Receipt", pr_hist.name, "status"), "Cancelled")
-		self.assertEqual(get_contract_advance_balance(c.name), Decimal("75.00"))  # 20 adj_over + 10 pr_hist ALE + 45 migrated
+		self.assertEqual(get_contract_advance_balance(c.name), Decimal("55.00"))
+		self.assertEqual(get_contract_available_credit_balance(c.name), Decimal("20.00"))
 
 		# Idempotent second run changes 0 rows
 		s2 = collections_migration.execute()
 		self.assertEqual(s2["cancelled_receipts_fixed"], 0)
 		self.assertEqual(s2["advances_migrated_count"], 0)
 		self.assertEqual(Decimal(s2["advances_migrated_total"]), Decimal("0.00"))
+
+	# ------------------------------------------------------------------
+	def test_11_available_credit_partial_application_independent_of_partial_cash_policy(self):
+		st = self._make_service_type("CredPart")
+		cat = self._make_category("CredPart", st.name)
+		self._make_recurring_rate(st.name, cat.name, 200)
+		c = self._make_contract()
+		cs = self._make_contract_service(c.name, st.name, cat.name)
+
+		_mb1, dle_bill = self._make_bill(c.name, 2026, "January", "2026-01-01", "2026-01-31", due_date="2026-02-15")
+		_sc, dle_fine = self._make_fine(c.name, cs.name, 100)
+
+		# Seed 60 Available Credit via Advance Operation conversion
+		adv_pr = frappe.get_doc({
+			"doctype": "Payment Receipt", "service_contract": c.name, "payment_date": "2026-02-01",
+			"mode_of_payment": "Cash", **self._advance_selection(c.name, "2026-02-01"),
+		}).insert()
+		adv_pr.submit()
+		conv = frappe.get_doc({
+			"doctype": "Advance Operation", "operation_type": "Conversion",
+			"service_contract": c.name, "source_balance_type": "Monthly Advance",
+			"amount": 60, "posting_date": "2026-02-02", "reason": "Convert partial advance for credit test",
+			"authorization_reference": "Subscriber request",
+		}).insert()
+		conv.submit()
+		self.assertEqual(get_contract_available_credit_balance(c.name), Decimal("60.00"))
+
+		# allow_partial_payments = 0: partial cash rejected, partial credit-only allowed on Fine & Monthly Fee
+		self._set_collections_settings(allow_partial_payments=0, available_credit_application="Automatic")
+		with self.assertRaises(frappe.ValidationError):
+			frappe.get_doc({
+				"doctype": "Payment Receipt", "service_contract": c.name, "payment_date": "2026-02-05",
+				"mode_of_payment": "Cash", "payment_items": [{"debt_ledger_entry": dle_fine, "amount": 80}],
+			}).insert()
+
+		# 60 credit + 0 cash on 100 fine -> ALLOWED, even alongside a separate Monthly Advance deposit in cash
+		pr_fine = frappe.get_doc({
+			"doctype": "Payment Receipt", "service_contract": c.name, "payment_date": "2026-02-05",
+			"mode_of_payment": "Cash",
+			"payment_items": [{"debt_ledger_entry": dle_fine, "amount": 60}],
+			**self._advance_selection(c.name, "2026-02-05"),
+		}).insert()
+		pr_fine.submit()
+		pr_fine.reload()
+		self.assertEqual(flt(pr_fine.available_credit_applied), 60.0)
+		self.assertEqual(flt(pr_fine.net_cash_retained), 200.0)  # cash is strictly for the advance deposit
+		self.assertEqual(flt(frappe.db.get_value("Debt Ledger Entry", dle_fine, "outstanding_amount")), 40.0)
+
+		# Reversing restores 60 credit and 100 fine
+		cancel_payment_receipt_with_reason(pr_fine.name, "Restore credit for monthly bill check")
+		self.assertEqual(get_contract_available_credit_balance(c.name), Decimal("60.00"))
+		self.assertEqual(flt(frappe.db.get_value("Debt Ledger Entry", dle_fine, "outstanding_amount")), 100.0)
+
+		# Manual mode: 40 credit + 0 cash on 200 Monthly Fee -> ALLOWED when allow_partial_payments == 0
+		self._set_collections_settings(allow_partial_payments=0, available_credit_application="Manual")
+		pr_bill = frappe.get_doc({
+			"doctype": "Payment Receipt", "service_contract": c.name, "payment_date": "2026-02-06",
+			"mode_of_payment": "Cash", "requested_available_credit": 40,
+			"payment_items": [{"debt_ledger_entry": dle_bill, "amount": 40}],
+		}).insert()
+		pr_bill.submit()
+		self.assertEqual(flt(pr_bill.available_credit_applied), 40.0)
+		self.assertEqual(flt(pr_bill.net_cash_retained), 0.0)
+		self.assertEqual(flt(frappe.db.get_value("Debt Ledger Entry", dle_bill, "outstanding_amount")), 160.0)
+		self.assertEqual(get_contract_available_credit_balance(c.name), Decimal("20.00"))
+
+		# Remaining 20 credit + 30 cash = 50 < 160 -> REJECTED
+		with self.assertRaises(frappe.ValidationError):
+			frappe.get_doc({
+				"doctype": "Payment Receipt", "service_contract": c.name, "payment_date": "2026-02-07",
+				"mode_of_payment": "Cash", "requested_available_credit": 20,
+				"payment_items": [{"debt_ledger_entry": dle_bill, "amount": 50}],
+			}).insert()
+
+		# Full remaining 160 (20 credit + 140 cash) -> ALLOWED
+		pr_bill_rest = frappe.get_doc({
+			"doctype": "Payment Receipt", "service_contract": c.name, "payment_date": "2026-02-07",
+			"mode_of_payment": "Cash", "requested_available_credit": 20,
+			"payment_items": [{"debt_ledger_entry": dle_bill, "amount": 160}],
+		}).insert()
+		pr_bill_rest.submit()
+		self.assertEqual(flt(pr_bill_rest.available_credit_applied), 20.0)
+		self.assertEqual(flt(pr_bill_rest.net_cash_retained), 140.0)
+		self.assertEqual(flt(frappe.db.get_value("Debt Ledger Entry", dle_bill, "outstanding_amount")), 0.0)

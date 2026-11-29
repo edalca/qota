@@ -46,6 +46,34 @@ frappe.ui.form.on("Service Contract", {
 
 		const terminal_statuses = ["Closed", "Cancelled"];
 		if (frm.doc.docstatus === 1 && !terminal_statuses.includes(frm.doc.status)) {
+			if (frappe.model.can_create("Billing Regularization")) {
+				if (
+					frappe.user.has_role("System Manager") ||
+					frappe.user.has_role("Billing Manager")
+				) {
+					frm.add_custom_button(
+						__("Exclude Billing Periods"),
+						() => frappe.new_doc("Billing Regularization", {
+							mode: "Period Exclusion",
+							service_contract: frm.doc.name,
+						}),
+						__("Actions"),
+					);
+				}
+				if (
+					frappe.user.has_role("System Manager") ||
+					frappe.user.has_role("Collections Manager")
+				) {
+					frm.add_custom_button(
+						__("Waive Debt"),
+						() => frappe.new_doc("Billing Regularization", {
+							mode: "Debt Waiver",
+							service_contract: frm.doc.name,
+						}),
+						__("Actions"),
+					);
+				}
+			}
 			if (frappe.model.can_create("Contract Service")) {
 				frm.add_custom_button(
 					__("Add Service"),
@@ -193,16 +221,6 @@ frappe.ui.form.on("Service Contract", {
 			title: __("Close Contract"),
 			fields: [
 				{
-					fieldname: "closing_date",
-					fieldtype: "Date",
-					label: __("Closing Date"),
-					default: frappe.datetime.nowdate(),
-					reqd: 1,
-					onchange() {
-						frm.events.refresh_closure_preview(frm, d);
-					},
-				},
-				{
 					fieldname: "eligibility_preview",
 					fieldtype: "HTML",
 				},
@@ -219,7 +237,6 @@ frappe.ui.form.on("Service Contract", {
 					method: "qota.governance.doctype.service_contract.service_contract.close_contract",
 					args: {
 						service_contract: frm.doc.name,
-						closing_date: values.closing_date,
 						reason: values.reason,
 					},
 					freeze: true,
@@ -243,11 +260,10 @@ frappe.ui.form.on("Service Contract", {
 	refresh_closure_preview(frm, dialog) {
 		const wrapper = dialog.fields_dict.eligibility_preview?.$wrapper?.get(0);
 		if (!wrapper) return;
-		const closing_date = dialog.get_value("closing_date") || frappe.datetime.nowdate();
 
 		frappe.call({
 			method: "qota.governance.doctype.service_contract.service_contract.check_contract_closure_eligibility",
-			args: { service_contract: frm.doc.name, closing_date },
+			args: { service_contract: frm.doc.name },
 			callback(r) {
 				const data = r.message;
 				if (!data || !data.conditions) return;

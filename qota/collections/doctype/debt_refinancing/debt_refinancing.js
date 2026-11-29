@@ -161,8 +161,9 @@ function load_eligible_obligations_dialog(frm) {
 				[
 					ob.name,
 					__(ob.entry_type || ""),
-					ob.billing_period || "—",
-					ob.due_date ? frappe.datetime.str_to_user(ob.due_date) : "—",
+					ob.billing_allocations?.map((part) => part.billing_period).join(", ") || ob.billing_period || "—",
+					ob.billing_allocations?.map((part) => frappe.datetime.str_to_user(part.due_date)).join(", ")
+						|| (ob.due_date ? frappe.datetime.str_to_user(ob.due_date) : "—"),
 					format_currency(ob.outstanding_amount),
 				].forEach((text) => {
 					const td = document.createElement("td");

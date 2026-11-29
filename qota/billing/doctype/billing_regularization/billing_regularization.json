@@ -1,0 +1,271 @@
+{
+ "doctype": "DocType",
+ "name": "Billing Regularization",
+ "module": "Billing",
+ "engine": "InnoDB",
+ "field_order": [
+  "mode",
+  "status",
+  "service_contract",
+  "service_rate",
+  "monthly_bill",
+  "first_billing_cycle",
+  "last_billing_cycle",
+  "debt_ledger_entry",
+  "waiver_amount",
+  "recalculate_bill",
+  "target_amount",
+  "corrected_service_amounts",
+  "independent_due_date",
+  "reason",
+  "evidence",
+  "operation_section",
+  "authorized_by",
+  "authorized_at",
+  "executed_at",
+  "items",
+  "preview_fingerprint",
+  "reversal_reason",
+  "reversed_by",
+  "reversed_at",
+  "reversal_references"
+ ],
+ "fields": [
+  {
+   "fieldname": "mode",
+   "fieldtype": "Select",
+   "label": "Regularization Mode",
+   "options": "\nPeriod Exclusion\nBill Replacement\nBilling Adjustment\nDebt Waiver",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Draft\nQueued\nExecuted\nPartially Executed\nRequires Review\nReversed",
+   "default": "Draft",
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "service_contract",
+   "fieldtype": "Link",
+   "label": "Service Contract",
+   "options": "Service Contract",
+   "depends_on": "eval:!doc.service_rate || doc.service_contract",
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "service_rate",
+   "fieldtype": "Link",
+   "label": "Service Rate",
+   "options": "Service Rate",
+   "depends_on": "eval:doc.mode=='Billing Adjustment' && doc.service_rate",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "monthly_bill",
+   "fieldtype": "Link",
+   "label": "Original Monthly Bill",
+   "options": "Monthly Bill",
+   "depends_on": "eval:doc.mode=='Bill Replacement' || (doc.mode=='Billing Adjustment' && !doc.service_rate)"
+  },
+  {
+   "fieldname": "first_billing_cycle",
+   "fieldtype": "Link",
+   "label": "First Billing Cycle",
+   "options": "Billing Cycle",
+   "depends_on": "eval:doc.mode=='Period Exclusion'"
+  },
+  {
+   "fieldname": "last_billing_cycle",
+   "fieldtype": "Link",
+   "label": "Last Billing Cycle",
+   "options": "Billing Cycle",
+   "depends_on": "eval:doc.mode=='Period Exclusion'"
+  },
+  {
+   "fieldname": "debt_ledger_entry",
+   "fieldtype": "Link",
+   "label": "Debt Ledger Entry",
+   "options": "Debt Ledger Entry",
+   "depends_on": "eval:doc.mode=='Debt Waiver'"
+  },
+  {
+   "fieldname": "waiver_amount",
+   "fieldtype": "Currency",
+   "label": "Waiver Amount",
+   "depends_on": "eval:doc.mode=='Debt Waiver'"
+  },
+  {
+   "fieldname": "recalculate_bill",
+   "fieldtype": "Check",
+   "label": "Recalculate from Historical Evidence",
+   "depends_on": "eval:doc.mode=='Billing Adjustment' && !doc.service_rate",
+   "default": "1"
+  },
+  {
+   "fieldname": "target_amount",
+   "fieldtype": "Currency",
+   "label": "Corrected Net Amount",
+   "depends_on": "eval:doc.mode=='Billing Adjustment' && !doc.service_rate && !doc.recalculate_bill"
+  },
+  {
+   "fieldname": "corrected_service_amounts",
+   "fieldtype": "Code",
+   "label": "Corrected Service Amounts",
+   "options": "JSON",
+   "description": "Enter each historical Contract Service identifier and its corrected net amount in JSON format.",
+   "depends_on": "eval:doc.mode=='Billing Adjustment' && !doc.service_rate && !doc.recalculate_bill"
+  },
+  {
+   "fieldname": "independent_due_date",
+   "fieldtype": "Date",
+   "label": "Due Date for Independent Adjustments",
+   "depends_on": "eval:doc.mode=='Billing Adjustment'"
+  },
+  {
+   "fieldname": "reason",
+   "fieldtype": "Small Text",
+   "label": "Reason",
+   "reqd": 1
+  },
+  {
+   "fieldname": "evidence",
+   "fieldtype": "Small Text",
+   "label": "Supporting Evidence",
+   "reqd": 1
+  },
+  {
+   "fieldname": "operation_section",
+   "fieldtype": "Section Break",
+   "label": "Authorization and Execution"
+  },
+  {
+   "fieldname": "authorized_by",
+   "fieldtype": "Link",
+   "label": "Authorized By",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "User"
+  },
+  {
+   "fieldname": "authorized_at",
+   "fieldtype": "Datetime",
+   "label": "Authorized At",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "executed_at",
+   "fieldtype": "Datetime",
+   "label": "Executed At",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "items",
+   "fieldtype": "Table",
+   "label": "Regularization Items",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Billing Regularization Item"
+  },
+  {
+   "fieldname": "preview_fingerprint",
+   "fieldtype": "Data",
+   "label": "Preview Fingerprint",
+   "read_only": 1,
+   "no_copy": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "reversal_reason",
+   "fieldtype": "Small Text",
+   "label": "Reversal Reason",
+   "read_only": 1,
+   "allow_on_submit": 1,
+   "no_copy": 1,
+   "depends_on": "eval:doc.reversal_reason"
+  },
+  {
+   "fieldname": "reversed_by",
+   "fieldtype": "Link",
+   "label": "Reversed By",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "User",
+   "depends_on": "eval:doc.reversed_by"
+  },
+  {
+   "fieldname": "reversed_at",
+   "fieldtype": "Datetime",
+   "label": "Reversed At",
+   "read_only": 1,
+   "no_copy": 1,
+   "depends_on": "eval:doc.reversed_at"
+  },
+  {
+   "fieldname": "reversal_references",
+   "fieldtype": "Code",
+   "label": "Reversal References",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "JSON",
+   "depends_on": "eval:doc.reversal_references"
+  }
+ ],
+ "autoname": "BREG-.YY.-.#####",
+ "is_submittable": 1,
+ "allow_rename": 0,
+ "track_changes": 1,
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "submit": 1,
+   "cancel": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  },
+  {
+   "role": "Billing Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "submit": 1,
+   "cancel": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  },
+  {
+   "role": "Collections Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "submit": 1,
+   "cancel": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  },
+  {
+   "role": "Auditor",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  }
+ ]
+}

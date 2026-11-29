@@ -145,6 +145,12 @@ after_migrate = "qota.install.after_migrate"
 # Hook on document methods and events
 
 doc_events = {
+	"Service Rate": {
+		"on_submit": "qota.billing.doctype.billing_regularization.billing_regularization.on_service_rate_submit",
+	},
+	"Monthly Bill": {
+		"before_cancel": "qota.billing.regularization_workflow.validate_bill_cancellation",
+	},
 	"Debt Ledger Entry": {
 		"before_automatic_advance_settlement": [
 			"qota.billing.doctype.service_charge.service_charge.on_automatic_monthly_advance_settlement",

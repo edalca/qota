@@ -1,7 +1,7 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
-"""Immutable FIFO advance pool ledger per Service Contract in Collections."""
+"""Immutable FIFO ledger for both available balance types on a Service Contract."""
 
 from __future__ import annotations
 
@@ -19,26 +19,43 @@ from qota.common.dates import format_period_mm_yyyy, local_now
 from qota.common.money import get_currency_quantum, to_decimal
 
 
-EXCEPTIONAL_ADVANCE_CONCEPTS = (
+ALLOWED_ADVANCE_CONCEPTS = (
+	"Monthly Fee",
 	"Connection Fee",
 	"Reconnection Fee",
 	"Service Fine",
 	"Surcharge",
 	"Refinancing Installment",
 	"Payment Difference",
+	"Regularization Adjustment",
 )
-ALLOWED_ADVANCE_CONCEPTS = ("Monthly Fee",) + EXCEPTIONAL_ADVANCE_CONCEPTS
+MONTHLY_ADVANCE = "Monthly Advance"
+AVAILABLE_CREDIT = "Available Credit"
+BALANCE_TYPES = (MONTHLY_ADVANCE, AVAILABLE_CREDIT)
+
+AVAILABLE_CREDIT_ORIGINS = {
+	"Billing Regularization Credit": "Billing Regularization",
+	"Late Fee Credit": "Billing Regularization",
+	"Receipt Overpayment Adjustment": "Payment Receipt Adjustment",
+	"Conversion In": "Advance Operation",
+	"Transfer In": "Advance Operation",
+}
 
 CREDIT_MOVEMENT_TYPES: tuple[str, ...] = (
 	"Receipt Deposit",
 	"Surplus Retained",
 	"Receipt Overpayment Adjustment",
 	"Transfer In",
+	"Conversion In",
+	"Billing Regularization Credit",
+	"Late Fee Credit",
 )
 
 DEBIT_MOVEMENT_TYPES: tuple[str, ...] = (
 	"Automatic Application",
 	"Manual Application",
+	"Credit Application",
+	"Conversion Out",
 	"Transfer Out",
 	"Refund",
 	"Renunciation",
@@ -56,6 +73,7 @@ _IMMUTABLE_ADVANCE_FIELDS: tuple[str, ...] = (
 	"service_contract",
 	"subscriber",
 	"entry_kind",
+	"balance_type",
 	"movement_type",
 	"posting_datetime",
 	"posting_date",
@@ -67,6 +85,8 @@ _IMMUTABLE_ADVANCE_FIELDS: tuple[str, ...] = (
 	"eligible_concepts_summary",
 	"estimated_periods_summary",
 	"source_credit_entry",
+	"origin_item",
+	"reverses_entry",
 	"origin_payment_receipt",
 	"debt_ledger_entry",
 	"counterparty_contract",
@@ -143,13 +163,6 @@ def _parse_lot_concepts(lot: dict) -> set[str]:
 	except (TypeError, ValueError):
 		return set()
 	return {c for c in parsed if c in ALLOWED_ADVANCE_CONCEPTS}
-
-
-def _lot_matches_concept(lot: dict, concept: str, *, exceptional: bool = False) -> bool:
-	if exceptional and concept in EXCEPTIONAL_ADVANCE_CONCEPTS:
-		if (lot.get("authorized_destination") or "Monthly Fee Only") == "Monthly Fee Only":
-			return True  # The submitted Advance Operation records this specific authorization.
-	return concept in _parse_lot_concepts(lot)
 
 
 def _lock_contracts(contract_names: list[str] | tuple[str, ...] | set[str]) -> None:
@@ -286,6 +299,8 @@ class AdvanceLedgerEntry(Document):
 			self._validate_immutability(quantum)
 
 	def _validate_new_entry(self) -> None:
+		if self.balance_type not in (*BALANCE_TYPES, None, ""):
+			frappe.throw(_("Invalid available balance type."))
 		if self.entry_kind == "Credit":
 			if self.movement_type not in CREDIT_MOVEMENT_TYPES and self.movement_type != "Reversal":
 				frappe.throw(_("Invalid movement type '{0}' for Credit entry.").format(self.movement_type))
@@ -354,6 +369,9 @@ def record_advance_credit(
 	estimated_periods: list[str] | tuple[str, ...] | None = None,
 	origin_payment_receipt: str | None = None,
 	counterparty_contract: str | None = None,
+	source_credit_entry: str | None = None,
+	origin_item: str | None = None,
+	balance_type: str | None = None,
 	posting_datetime=None,
 	actor_user: str | None = None,
 	reason: str | None = None,
@@ -362,6 +380,17 @@ def record_advance_credit(
 	"""Create an immutable Credit lot in Advance Ledger Entry under Service Contract lock."""
 	if movement_type not in CREDIT_MOVEMENT_TYPES:
 		frappe.throw(_("Invalid advance credit movement type '{0}'.").format(movement_type))
+	if balance_type == AVAILABLE_CREDIT:
+		if AVAILABLE_CREDIT_ORIGINS.get(movement_type) != reference_doctype:
+			frappe.throw(_("An authorized origin is required to create available credit."))
+		authorized_destination, eligible_concepts = "Any Authorized Concept", None
+		if movement_type in ("Conversion In", "Transfer In") and not source_credit_entry:
+			frappe.throw(_("A source lot is required for converted or transferred credit."))
+	elif movement_type == "Receipt Deposit" and balance_type in (None, MONTHLY_ADVANCE):
+		balance_type = MONTHLY_ADVANCE
+		authorized_destination, eligible_concepts = "Monthly Fee Only", None
+	elif movement_type != "Surplus Retained" or balance_type is not None:
+		frappe.throw(_("An authorized origin is required to create a monthly advance."))
 
 	quantum, _prec = get_currency_quantum()
 	amount_dec = to_decimal(amount, quantum)
@@ -390,6 +419,7 @@ def record_advance_credit(
 			"doctype": "Advance Ledger Entry",
 			"service_contract": service_contract,
 			"entry_kind": "Credit",
+			"balance_type": balance_type,
 			"movement_type": movement_type,
 			"posting_datetime": posting_dt,
 			"posting_date": posting_d,
@@ -402,6 +432,8 @@ def record_advance_credit(
 			"eligible_concepts_summary": concepts_summary,
 			"estimated_periods_summary": periods_summary,
 			"origin_payment_receipt": resolved_origin,
+			"source_credit_entry": source_credit_entry,
+			"origin_item": origin_item,
 			"counterparty_contract": counterparty_contract,
 			"reference_doctype": reference_doctype,
 			"reference_name": reference_name,
@@ -415,12 +447,22 @@ def record_advance_credit(
 	return doc
 
 
+def record_available_credit(
+	service_contract: str, amount, movement_type: str, reference_doctype: str, reference_name: str, **details
+) -> AdvanceLedgerEntry:
+	"""Create a free-credit lot with its documented non-deposit origin."""
+	return record_advance_credit(
+		service_contract, amount, movement_type, reference_doctype, reference_name,
+		balance_type=AVAILABLE_CREDIT, **details,
+	)
+
+
 def get_eligible_credit_lots(
 	service_contract: str,
 	concept: str | None = None,
 	lock: bool = True,
 	*,
-	exceptional: bool = False,
+	balance_type: str | None = MONTHLY_ADVANCE,
 ) -> list[dict]:
 	"""Return active Credit lots in strict FIFO order (posting_datetime ASC, name ASC)."""
 	if not service_contract:
@@ -435,7 +477,7 @@ def get_eligible_credit_lots(
 	lots = frappe.db.sql(
 		f"""
 		SELECT
-			name, service_contract, subscriber, posting_datetime, posting_date,
+			name, service_contract, subscriber, posting_datetime, posting_date, balance_type, movement_type,
 			amount, remaining_amount, authorized_destination, eligible_concepts_json,
 			eligible_concepts_summary, estimated_periods_summary, origin_payment_receipt,
 			reference_doctype, reference_name
@@ -452,9 +494,17 @@ def get_eligible_credit_lots(
 		as_dict=True,
 	)
 
-	if concept is None:
-		return lots
-	return [lot for lot in lots if _lot_matches_concept(lot, concept, exceptional=exceptional)]
+	return [
+		lot for lot in lots
+		if (balance_type is None or get_ledger_balance_type(lot) == balance_type)
+		and (concept is None or concept in _parse_lot_concepts(lot))
+	]
+
+
+def get_ledger_balance_type(lot) -> str | None:
+	# The historical Receipt Deposit event identifies a documented deposit.
+	# Former surplus and transfer events do not establish the new classification.
+	return lot.balance_type or (MONTHLY_ADVANCE if lot.movement_type == "Receipt Deposit" else None)
 
 
 def get_contract_advance_balance(
@@ -462,37 +512,34 @@ def get_contract_advance_balance(
 	concept: str | None = None,
 	lock: bool = False,
 ) -> Decimal:
-	"""Return the available advance balance for service_contract (optionally filtered by concept)."""
+	"""Return the balance of classified monthly advances and documented older deposits."""
+	return _get_balance(service_contract, MONTHLY_ADVANCE, concept=concept, lock=lock)
+
+
+def get_contract_available_credit_balance(service_contract: str, lock: bool = False) -> Decimal:
+	return _get_balance(service_contract, AVAILABLE_CREDIT, lock=lock)
+
+
+def get_contract_balance(service_contract: str, lock: bool = False) -> Decimal:
+	return _get_balance(service_contract, None, lock=lock)
+
+
+def get_contract_balance_breakdown(service_contract: str, *, lock: bool = False) -> dict:
+	quantum, _precision = get_currency_quantum()
+	zero = Decimal("0").quantize(quantum)
+	balances = dict.fromkeys((*BALANCE_TYPES, None), zero)
+	for lot in get_eligible_credit_lots(service_contract, balance_type=None, lock=lock):
+		balances[get_ledger_balance_type(lot)] += to_decimal(lot.remaining_amount, quantum)
+	return balances
+
+
+def _get_balance(service_contract, balance_type, *, concept=None, lock=False):
 	quantum, _prec = get_currency_quantum()
 	zero = Decimal("0").quantize(quantum)
 	if not service_contract:
 		return zero
-	lots = get_eligible_credit_lots(service_contract, concept=concept, lock=lock)
+	lots = get_eligible_credit_lots(service_contract, concept=concept, lock=lock, balance_type=balance_type)
 	return sum((to_decimal(lot.remaining_amount, quantum) for lot in lots), zero).quantize(quantum)
-
-
-def plan_advance_allocations(service_contract, requests, *, lock=False) -> tuple[dict, Decimal]:
-	"""Simulate the same eligible FIFO consumption across all requests without writing lots."""
-	quantum, _precision = get_currency_quantum()
-	zero = Decimal("0").quantize(quantum)
-	lots = get_eligible_credit_lots(service_contract, lock=lock)
-	remaining = {lot.name: to_decimal(lot.remaining_amount, quantum) for lot in lots}
-	pool = sum(remaining.values(), zero)
-	allocated = {}
-	for key, concept, requested in requests:
-		needed = to_decimal(requested, quantum)
-		amount = zero
-		for lot in lots:
-			if needed <= zero:
-				break
-			if not _lot_matches_concept(lot, concept, exceptional=True):
-				continue
-			take = min(remaining[lot.name], needed)
-			remaining[lot.name] -= take
-			needed -= take
-			amount += take
-		allocated[key] = amount
-	return allocated, pool
 
 
 def consume_advance_fifo(
@@ -503,7 +550,9 @@ def consume_advance_fifo(
 	reference_name: str,
 	*,
 	concept: str | None = None,
+	balance_type: str | None = None,
 	debt_ledger_entry: str | None = None,
+	origin_item: str | None = None,
 	counterparty_contract: str | None = None,
 	posting_datetime=None,
 	actor_user: str | None = None,
@@ -516,7 +565,7 @@ def consume_advance_fifo(
 	Advance Ledger Entry per lot with exact pool_balance_after, and returns detailed
 	consumption rows.
 	"""
-	if movement_type not in DEBIT_MOVEMENT_TYPES:
+	if movement_type not in DEBIT_MOVEMENT_TYPES or movement_type == "Manual Application":
 		frappe.throw(_("Invalid advance debit movement type '{0}'.").format(movement_type))
 
 	quantum, _prec = get_currency_quantum()
@@ -526,7 +575,8 @@ def consume_advance_fifo(
 		return []
 
 	_lock_contracts([service_contract])
-	if movement_type in ("Automatic Application", "Manual Application"):
+	if movement_type == "Automatic Application":
+		balance_type = MONTHLY_ADVANCE
 		debt = frappe.db.get_value(
 			"Debt Ledger Entry", debt_ledger_entry,
 			["docstatus", "service_contract", "entry_type", "reference_doctype", "outstanding_amount", "is_reserved"],
@@ -538,27 +588,27 @@ def consume_advance_fifo(
 			or requested > to_decimal(debt.outstanding_amount, quantum)
 		):
 			frappe.throw(_("Select an eligible obligation for this advance application."))
-		if movement_type == "Automatic Application" and (
+		if (
 			concept != "Monthly Fee" or debt.reference_doctype != "Monthly Bill"
 			or reference_doctype != "Debt Ledger Entry" or reference_name != debt_ledger_entry
 		):
 			frappe.throw(_("Automatic advances apply only to monthly bills."))
-		if movement_type == "Manual Application":
-			operation = frappe.db.get_value(
-				"Advance Operation", reference_name,
-				["docstatus", "operation_type", "service_contract", "authorization_reference"], as_dict=True,
-			) if reference_doctype == "Advance Operation" else None
-			if (
-				not operation or cint(operation.docstatus) != 1 or operation.operation_type != "Application"
-				or operation.service_contract != service_contract or not (operation.authorization_reference or "").strip()
-				or concept not in EXCEPTIONAL_ADVANCE_CONCEPTS
-			):
-				frappe.throw(_("An authorized Advance Operation is required to apply advances to other charges."))
+	elif movement_type == "Credit Application":
+		balance_type = AVAILABLE_CREDIT
+		receipt = frappe.db.get_value(
+			"Payment Receipt", reference_name, ["docstatus", "service_contract"], as_dict=True
+		) if reference_doctype == "Payment Receipt" else None
+		if not receipt or cint(receipt.docstatus) != 1 or receipt.service_contract != service_contract:
+			frappe.throw(_("Available credit can only settle obligations through a submitted Payment Receipt."))
+	elif movement_type == "Conversion Out":
+		balance_type = MONTHLY_ADVANCE
 
 	current_pool = _query_pool_balance_locked(service_contract, quantum)
 	lots = get_eligible_credit_lots(
-		service_contract, concept=concept, lock=True, exceptional=movement_type == "Manual Application"
+		service_contract, concept=concept, lock=True, balance_type=balance_type
 	)
+	if balance_type is None:
+		lots = [lot for lot in lots if get_ledger_balance_type(lot) in BALANCE_TYPES]
 	eligible_available = sum((to_decimal(l.remaining_amount, quantum) for l in lots), zero).quantize(quantum)
 
 	if not allow_partial and eligible_available < requested:
@@ -598,6 +648,7 @@ def consume_advance_fifo(
 				"doctype": "Advance Ledger Entry",
 				"service_contract": service_contract,
 				"entry_kind": "Debit",
+				"balance_type": get_ledger_balance_type(lot),
 				"movement_type": movement_type,
 				"posting_datetime": posting_dt,
 				"posting_date": posting_d,
@@ -610,6 +661,7 @@ def consume_advance_fifo(
 				"eligible_concepts_summary": lot.eligible_concepts_summary,
 				"estimated_periods_summary": lot.estimated_periods_summary,
 				"source_credit_entry": lot.name,
+				"origin_item": origin_item,
 				"origin_payment_receipt": lot.origin_payment_receipt,
 				"debt_ledger_entry": debt_ledger_entry,
 				"counterparty_contract": counterparty_contract,
@@ -627,6 +679,7 @@ def consume_advance_fifo(
 			{
 				"debit_entry": debit_doc.name,
 				"source_credit_entry": lot.name,
+				"balance_type": get_ledger_balance_type(lot),
 				"origin_payment_receipt": lot.origin_payment_receipt,
 				"amount": take,
 				"remaining_on_lot": new_lot_rem,
@@ -681,7 +734,7 @@ def reverse_advance_movements_for_reference(
 	entries = frappe.db.sql(
 		"""
 		SELECT
-			name, service_contract, entry_kind, movement_type, amount, remaining_amount,
+			name, service_contract, entry_kind, movement_type, amount, remaining_amount, balance_type, origin_item,
 			authorized_destination, eligible_concepts_json, eligible_concepts_summary,
 			estimated_periods_summary, source_credit_entry, origin_payment_receipt,
 			debt_ledger_entry, counterparty_contract, is_reversed
@@ -744,6 +797,7 @@ def reverse_advance_movements_for_reference(
 				"doctype": "Advance Ledger Entry",
 				"service_contract": entry.service_contract,
 				"entry_kind": "Debit",
+				"balance_type": entry.balance_type,
 				"movement_type": "Reversal",
 				"posting_datetime": posting_dt,
 				"posting_date": posting_d,
@@ -756,6 +810,8 @@ def reverse_advance_movements_for_reference(
 				"eligible_concepts_summary": entry.eligible_concepts_summary,
 				"estimated_periods_summary": entry.estimated_periods_summary,
 				"source_credit_entry": entry.name,
+				"reverses_entry": entry.name,
+				"origin_item": entry.origin_item,
 				"origin_payment_receipt": entry.origin_payment_receipt,
 				"debt_ledger_entry": entry.debt_ledger_entry,
 				"counterparty_contract": entry.counterparty_contract,
@@ -809,6 +865,7 @@ def reverse_advance_movements_for_reference(
 				"doctype": "Advance Ledger Entry",
 				"service_contract": entry.service_contract,
 				"entry_kind": "Credit",
+				"balance_type": entry.balance_type,
 				"movement_type": "Reversal",
 				"posting_datetime": posting_dt,
 				"posting_date": posting_d,
@@ -821,6 +878,8 @@ def reverse_advance_movements_for_reference(
 				"eligible_concepts_summary": entry.eligible_concepts_summary,
 				"estimated_periods_summary": entry.estimated_periods_summary,
 				"source_credit_entry": entry.source_credit_entry,
+				"reverses_entry": entry.name,
+				"origin_item": entry.origin_item,
 				"origin_payment_receipt": entry.origin_payment_receipt,
 				"debt_ledger_entry": entry.debt_ledger_entry,
 				"counterparty_contract": entry.counterparty_contract,

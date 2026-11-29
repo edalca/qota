@@ -23,6 +23,25 @@ frappe.ui.form.on("Service Status Cycle", {
 	},
 
 	refresh(frm) {
+		if (["Suspension Executed", "Pending Reconnection Payment", "Reconnection Scheduled"].includes(frm.doc.status)
+			&& frappe.model.can_read("Advance Ledger Entry") && frappe.model.can_read("Debt Ledger Entry")) {
+			frm.add_custom_button(__("Settlement Balances"), async () => {
+				const { message: amounts } = await frappe.call({
+					method: "qota.governance.doctype.service_status_cycle.service_status_cycle.get_reconnection_balances",
+					args: { cycle_name: frm.doc.name },
+				});
+				frappe.msgprint({
+					title: __("Settlement Balances"),
+					message: [
+						[__("Outstanding Amount"), format_currency(amounts.outstanding)],
+						[__("Monthly Advance"), format_currency(amounts.monthly_advance)],
+						[__("Available Credit"), format_currency(amounts.available_credit)],
+						[__("Cash Required After Available Credit"), format_currency(amounts.cash_after_credit)],
+						[__("Credit Origins"), amounts.credit_origins.map(frappe.utils.escape_html).join(", ")],
+					].map(([label, value]) => label + ": " + value).join("<br>"),
+				});
+			});
+		}
 		const canWrite = frm.perm && frm.perm[0] && frm.perm[0].write;
 		if (!canWrite || frm.doc.docstatus !== 1) {
 			return;

@@ -16,6 +16,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import add_days, cint, flt, get_datetime, getdate
 
+from qota.billing.doctype.billing_regularization.billing_regularization import get_effective_bill_adjustments
 from qota.billing.doctype.service_charge.service_charge import (
 	materialize_monthly_bill_late_surcharges,
 	project_monthly_bill_late_surcharges,
@@ -25,6 +26,8 @@ from qota.collections.doctype.collections_settings.collections_settings import g
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
 	apply_dle_settlement,
 	clear_and_delete_debt,
+	get_monthly_bill_obligations,
+	get_operative_monthly_bill,
 	make_debt_ledger_entry,
 	release_dles_reservation,
 	reserve_dles_for_refinancing,
@@ -342,6 +345,66 @@ def _compute_capture_fingerprint(
 	return hashlib.sha256(json.dumps(canonical, sort_keys=True).encode("utf-8")).hexdigest()[:32]
 
 
+def _obligation_revision(selected, *, lock=False):
+	"""Identify the economic state reviewed for each selected obligation and bill."""
+	if not selected:
+		return ""
+	rows = frappe.db.sql(
+		"""
+		SELECT name, amount, outstanding_amount, paid_amount, advance_applied_amount,
+		       adjustment_credit_amount, waived_amount, refinanced_amount, reference_doctype,
+		       reference_name, entry_type, monthly_bill, is_independent_charge, due_date, docstatus
+		FROM `tabDebt Ledger Entry` WHERE name IN %s ORDER BY name
+		""" + (" FOR UPDATE" if lock else ""),
+		(tuple(sorted(selected)),), as_dict=True,
+	)
+	bills = sorted({bill for row in rows if (bill := row.get("monthly_bill") or get_operative_monthly_bill(row))})
+	related = []
+	for bill in bills:
+		fields = ("name", "amount", "outstanding_amount", "paid_amount",
+			"advance_applied_amount", "adjustment_credit_amount", "waived_amount", "refinanced_amount", "due_date")
+		related.extend(tuple(row.get(field) for field in fields)
+		               for row in get_monthly_bill_obligations(bill, for_update=lock))
+		related.extend((row.name, row.delta) for row in get_effective_bill_adjustments(bill, for_update=lock))
+	payload = json.dumps([rows, related], sort_keys=True, default=str)
+	return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _surcharge_sources_for_debts(debt_names, quantum):
+	names = sorted({name for name in debt_names if name})
+	if not names:
+		return []
+	entries = frappe.get_all(
+		"Debt Ledger Entry", filters={"name": ["in", names]},
+		fields=["name", "entry_type", "reference_doctype", "reference_name", "monthly_bill", "is_independent_charge"],
+	)
+	bills = sorted({
+		bill for entry in entries if (bill := get_operative_monthly_bill(entry))
+	})
+	if not bills:
+		return []
+	return frappe.get_all(
+		"Debt Ledger Entry", filters={
+			"entry_type": "Monthly Fee", "reference_doctype": "Monthly Bill",
+			"reference_name": ["in", bills], "docstatus": ["!=", 2],
+		}, order_by="name", pluck="name",
+	)
+
+
+def _reverse_captured_settlement(row, quantum):
+	apply_dle_settlement(
+		row.debt_ledger_entry, paid_delta=-to_decimal(row.down_payment_applied, quantum),
+		refinanced_delta=-to_decimal(row.refinanced_portion, quantum),
+	)
+
+
+def _check_obligation_revision(doc):
+	selected = [row.debt_ledger_entry for row in doc.settled_debts]
+	if _obligation_revision(selected, lock=True) != (doc.obligation_revision or ""):
+		frappe.throw(_("The selected obligations have changed. Review the refinancing proposal."),
+		             exc=StaleRefinancingProposalError)
+
+
 def _append_revision(
 	doc: Document,
 	*,
@@ -649,10 +712,10 @@ class DebtRefinancing(Document):
 		self.projected_surcharges = []
 		surcharges_total = zero
 		if cint(self.include_late_payment_surcharges):
-			for row in self.settled_debts or []:
-				if row.entry_type != "Monthly Fee":
-					continue
-				projs = project_monthly_bill_late_surcharges(row.debt_ledger_entry, eval_dt)
+			for source in _surcharge_sources_for_debts(
+				(row.debt_ledger_entry for row in self.settled_debts or []), quantum
+			):
+				projs = project_monthly_bill_late_surcharges(source, eval_dt)
 				for proj in projs:
 					proj_amt = to_decimal(proj["amount"], quantum)
 					if proj_amt < quantum:
@@ -709,6 +772,7 @@ class DebtRefinancing(Document):
 		self.down_payment_validity_days_applied = cint(cfg.down_payment_validity_days or 0)
 		self.captured_at = local_now()
 		self.captured_by = frappe.session.user
+		self.obligation_revision = _obligation_revision(seen_dles)
 		self.capture_fingerprint = _compute_capture_fingerprint(
 			fingerprint_dles, surcharges_total, prior_unissued_p, total_accrued_interest
 		)
@@ -816,6 +880,7 @@ class DebtRefinancing(Document):
 		if contract_status in ("Closed", "Cancelled"):
 			frappe.throw(_("Service Contract {0} must be open to submit a refinancing.").format(self.service_contract))
 		expire_overdue_proposals(self.service_contract)
+		_check_obligation_revision(self)
 
 		# Enforce uniqueness: max 1 Active (except previous_refinancing if restructuring) & max 1 Pending Down Payment
 		other_pending = frappe.db.sql(
@@ -954,7 +1019,7 @@ class DebtRefinancing(Document):
 			for row in self.settled_debts or []:
 				ref_part = to_decimal(row.refinanced_portion, quantum)
 				if row.debt_ledger_entry and ref_part >= quantum:
-					apply_dle_settlement(row.debt_ledger_entry, refinanced_delta=-ref_part)
+					_reverse_captured_settlement(row, quantum)
 			reverse_triggered_late_surcharges("Debt Refinancing", self.name)
 
 		self.db_set("status", "Cancelled")
@@ -984,11 +1049,12 @@ def _formalize_refinancing_internal(
 	quantum, _prec = get_currency_quantum()
 	zero = Decimal("0").quantize(quantum)
 	pay_dt = getdate(payment_date or local_today())
+	_check_obligation_revision(ref_doc)
 	expected_dp = to_decimal(ref_doc.down_payment or 0, quantum)
 
 	if cash_amount != expected_dp:
 		frappe.throw(
-			_("Down payment cash amount ({0}) must match the agreed down payment ({1}) exactly.").format(
+			_("Down payment settlement ({0}) must match the agreed down payment ({1}) exactly.").format(
 				cash_amount, expected_dp
 			)
 		)
@@ -1125,10 +1191,11 @@ def _formalize_refinancing_internal(
 	materialized_surcharge_dles: list[dict] = []
 	if cint(ref_doc.include_late_payment_surcharges):
 		live_proj_total = zero
-		for row in ref_doc.settled_debts or []:
-			if row.entry_type != "Monthly Fee":
-				continue
-			for proj in project_monthly_bill_late_surcharges(row.debt_ledger_entry, pay_dt):
+		surcharge_sources = _surcharge_sources_for_debts(
+			(row.debt_ledger_entry for row in ref_doc.settled_debts or []), quantum
+		)
+		for source in surcharge_sources:
+			for proj in project_monthly_bill_late_surcharges(source, pay_dt):
 				live_proj_total = (live_proj_total + to_decimal(proj["amount"], quantum)).quantize(quantum)
 
 		if abs(live_proj_total - to_decimal(ref_doc.projected_surcharges_total, quantum)) >= quantum:
@@ -1142,11 +1209,9 @@ def _formalize_refinancing_internal(
 		proj_map = {
 			(p.source_dle, p.contract_service): p for p in (ref_doc.projected_surcharges or [])
 		}
-		for row in ref_doc.settled_debts or []:
-			if row.entry_type != "Monthly Fee":
-				continue
+		for source in surcharge_sources:
 			created_list = materialize_monthly_bill_late_surcharges(
-				row.debt_ledger_entry, pay_dt, "Debt Refinancing", ref_doc.name
+				source, pay_dt, "Debt Refinancing", ref_doc.name
 			)
 			for item in created_list:
 				p_row = proj_map.get((item["source_dle"], item["contract_service"]))
@@ -1160,42 +1225,25 @@ def _formalize_refinancing_internal(
 	release_dles_reservation(ref_doc.name)
 
 	# Deterministically allocate down_payment (paid_amount) then settle remainder via refinanced_amount
-	ordered_settlement_targets: list[tuple[date, str, str, Decimal, object | None]] = []
-	for row in ref_doc.settled_debts or []:
+	ordered_settlement_targets = []
+	targets = [(row.debt_ledger_entry, row) for row in ref_doc.settled_debts or []]
+	targets.extend((item["debt_ledger_entry"], None) for item in materialized_surcharge_dles)
+	for debt_name, settled_row in targets:
 		live_row = frappe.db.get_value(
-			"Debt Ledger Entry",
-			row.debt_ledger_entry,
-			["due_date", "creation", "outstanding_amount"],
-			as_dict=True,
+			"Debt Ledger Entry", debt_name,
+			["name", "entry_type", "due_date", "creation", "outstanding_amount"], as_dict=True,
+			for_update=True,
 		)
-		ordered_settlement_targets.append(
-			(
-				getdate(live_row.due_date or pay_dt),
-				str(live_row.creation),
-				row.debt_ledger_entry,
-				to_decimal(live_row.outstanding_amount, quantum),
-				row,
-			)
-		)
-	for item in materialized_surcharge_dles:
-		s_dle = item["debt_ledger_entry"]
-		live_row = frappe.db.get_value(
-			"Debt Ledger Entry",
-			s_dle,
-			["due_date", "creation", "outstanding_amount"],
-			as_dict=True,
-		)
-		ordered_settlement_targets.append(
-			(
-				getdate(live_row.due_date or pay_dt),
-				str(live_row.creation),
-				s_dle,
-				to_decimal(live_row.outstanding_amount, quantum),
-				None,
-			)
-		)
+		if live_row:
+			ordered_settlement_targets.append((
+				getdate(live_row.due_date or pay_dt), str(live_row.creation), debt_name,
+				to_decimal(live_row.outstanding_amount, quantum), settled_row,
+			))
 
-	ordered_settlement_targets.sort(key=lambda t: (t[0], t[1], t[2]))
+	ordered_settlement_targets.sort(key=lambda target: target[:3])
+	for row in ref_doc.settled_debts or []:
+		row.down_payment_applied = 0
+		row.refinanced_portion = 0
 
 	dp_remaining = cash_amount
 	trigger = (
@@ -1220,8 +1268,8 @@ def _formalize_refinancing_internal(
 				trigger=trigger,
 			)
 			if settled_row is not None:
-				settled_row.down_payment_applied = float(paid_part)
-				settled_row.refinanced_portion = float(ref_part)
+				settled_row.down_payment_applied = float(to_decimal(settled_row.down_payment_applied, quantum) + paid_part)
+				settled_row.refinanced_portion = float(to_decimal(settled_row.refinanced_portion, quantum) + ref_part)
 
 	# Transition previous_refinancing to Restructured atomically (docstatus stays 1)
 	if prev_doc is not None:
@@ -1394,7 +1442,7 @@ def formalize_refinancing_from_receipt(
 	cash_amount: Decimal | float | int | str,
 	payment_date: date | str,
 ) -> dict:
-	"""Formalize a Pending Down Payment Debt Refinancing upon full cash down payment in Payment Receipt."""
+	"""Formalize a Pending Down Payment Debt Refinancing upon full settlement of its down payment in Payment Receipt."""
 	quantum, _prec = get_currency_quantum()
 	sc = frappe.db.get_value("Debt Refinancing", refinancing_name, "service_contract")
 	if not sc:
@@ -1470,11 +1518,7 @@ def reverse_refinancing_formalization(
 			paid_part = to_decimal(row.down_payment_applied, quantum)
 			ref_part = to_decimal(row.refinanced_portion, quantum)
 			if row.debt_ledger_entry and (paid_part > 0 or ref_part > 0):
-				apply_dle_settlement(
-					row.debt_ledger_entry,
-					paid_delta=-paid_part,
-					refinanced_delta=-ref_part,
-				)
+				_reverse_captured_settlement(row, quantum)
 				row.down_payment_applied = 0.0
 				row.refinanced_portion = 0.0
 
@@ -2558,6 +2602,9 @@ def revalidate_proposal(refinancing_name: str, evaluation_date: str | None = Non
 		frappe.throw(_("Only Draft or Pending Down Payment proposals can be revalidated."))
 
 	frappe.db.sql("SELECT name FROM `tabService Contract` WHERE name = %s FOR UPDATE", (doc.service_contract,))
+	doc.reload()
+	if doc.status != "Pending Down Payment" or not doc.down_payment_expires_at or get_datetime(doc.down_payment_expires_at) < local_now():
+		frappe.throw(_("The down payment proposal is no longer valid."))
 	prev_sched = _serialize_schedule(doc.amortization_schedule)
 	doc._capture_and_build_proposal(evaluation_date=eval_dt)
 	dle_names = [r.debt_ledger_entry for r in (doc.settled_debts or []) if r.debt_ledger_entry]
@@ -2621,12 +2668,12 @@ def get_eligible_obligations_for_refinancing(
 		order_by="due_date asc, creation asc, name asc",
 	)
 
+	by_debt = {row.name: row for row in dles}
 	surcharges = []
 	if cint(include_late_surcharges):
-		for d in dles:
-			if d.entry_type == "Monthly Fee":
-				for p in project_monthly_bill_late_surcharges(d.name, eval_dt):
-					surcharges.append({**p, "amount": float(to_decimal(p["amount"], quantum))})
+		for source in _surcharge_sources_for_debts(by_debt, quantum):
+			for part in project_monthly_bill_late_surcharges(source, eval_dt):
+				surcharges.append({**part, "amount": float(to_decimal(part["amount"], quantum))})
 
 	active_ref = frappe.db.get_value(
 		"Debt Refinancing",

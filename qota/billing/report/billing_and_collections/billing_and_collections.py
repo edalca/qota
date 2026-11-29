@@ -26,6 +26,10 @@ def get_columns():
 	return [
 		{"label": _("Period"), "fieldname": "period", "fieldtype": "Data", "width": 105},
 		{"label": _("Billed Amount"), "fieldname": "billed", "fieldtype": "Currency", "width": 125},
+		{"label": _("Regularization Adjustment"), "fieldname": "adjustments", "fieldtype": "Currency", "width": 130},
+		{"label": _("Adjustment Credit"), "fieldname": "reductions", "fieldtype": "Currency", "width": 130},
+		{"label": _("Waiver"), "fieldname": "waived", "fieldtype": "Currency", "width": 115},
+		{"label": _("Available Credit Applied"), "fieldname": "credit_paid", "fieldtype": "Currency", "width": 130},
 		{"label": _("Surcharges"), "fieldname": "surcharges", "fieldtype": "Currency", "width": 115},
 		{"label": _("Direct Payments"), "fieldname": "regular_paid", "fieldtype": "Currency", "width": 130},
 		{"label": _("Applied Advances"), "fieldname": "advances_paid", "fieldtype": "Currency", "width": 130},
@@ -50,7 +54,7 @@ def get_data(filters):
 	zero = Decimal("0").quantize(quantum)
 	year_str = _parse_year(filters.get("fiscal_year"))
 
-	where_parts = ["docstatus != 2", "entry_type IN ('Monthly Fee', 'Surcharge')", "billing_period IS NOT NULL", "billing_period != ''"]
+	where_parts = ["docstatus != 2", "entry_type IN ('Monthly Fee', 'Regularization Adjustment', 'Surcharge')", "billing_period IS NOT NULL", "billing_period != ''"]
 	params = []
 	if year_str:
 		where_parts.append("billing_period LIKE %s")
@@ -68,13 +72,22 @@ def get_data(filters):
 		as_dict=True,
 	)
 
+	credit_by_debt = dict(frappe.db.sql(
+		"""
+		SELECT entry.debt_ledger_entry, SUM(entry.amount)
+		FROM `tabAdvance Ledger Entry` entry
+		WHERE entry.entry_kind = 'Debit' AND entry.movement_type = 'Credit Application' AND entry.is_reversed = 0
+		  AND entry.debt_ledger_entry IS NOT NULL
+		GROUP BY entry.debt_ledger_entry
+		"""
+	))
 	report_map: dict[str, dict] = {}
 	for dle in ledgers:
 		period = (dle.billing_period or "").strip()
 		if "-" not in period:
 			continue
 		parts = period.split("-")
-		if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit()):
+		if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit()) or (year_str and parts[1] != year_str):
 			continue
 
 		if period not in report_map:
@@ -85,6 +98,7 @@ def get_data(filters):
 				"regular_paid": zero,
 				"advances_paid": zero,
 				"refinanced": zero,
+				"credit_paid": zero, "waived": zero, "reductions": zero, "adjustments": zero,
 				"total_collected": zero,
 				"pending": zero,
 				"efficiency": 0.0,
@@ -101,10 +115,16 @@ def get_data(filters):
 
 		if dle.entry_type == "Monthly Fee":
 			row["billed"] = (row["billed"] + amt).quantize(quantum)
+		elif dle.entry_type == "Regularization Adjustment":
+			row["adjustments"] += amt
 		else:
 			row["surcharges"] = (row["surcharges"] + amt).quantize(quantum)
 
-		row["regular_paid"] = (row["regular_paid"] + paid).quantize(quantum)
+		credit = to_decimal(credit_by_debt.get(dle.name), quantum)
+		row["regular_paid"] += paid - credit
+		row["credit_paid"] += credit
+		row["waived"] += waived
+		row["reductions"] += adj
 		row["advances_paid"] = (row["advances_paid"] + adv).quantize(quantum)
 		row["refinanced"] = (row["refinanced"] + ref).quantize(quantum)
 		row["total_collected"] = (row["total_collected"] + paid + adv + ref + waived + adj).quantize(quantum)
@@ -115,7 +135,7 @@ def get_data(filters):
 	final_data = []
 	for p in sorted_periods:
 		row = report_map[p]
-		total_emitted = (row["billed"] + row["surcharges"]).quantize(quantum)
+		total_emitted = (row["billed"] + row["surcharges"] + row["adjustments"]).quantize(quantum)
 		eff = float((row["total_collected"] / total_emitted) * Decimal("100")) if total_emitted > zero else 0.0
 		mm, yyyy = p.split("-")
 		final_data.append(
@@ -123,6 +143,10 @@ def get_data(filters):
 				"period": f"{yyyy}-{mm}",
 				"billed": float(row["billed"]),
 				"surcharges": float(row["surcharges"]),
+				"adjustments": float(row["adjustments"]),
+				"credit_paid": float(row["credit_paid"]),
+				"waived": float(row["waived"]),
+				"reductions": float(row["reductions"]),
 				"regular_paid": float(row["regular_paid"]),
 				"advances_paid": float(row["advances_paid"]),
 				"refinanced": float(row["refinanced"]),
@@ -138,7 +162,7 @@ def get_data(filters):
 def get_report_summary(data):
 	if not data:
 		return []
-	billed = sum(flt(r["billed"]) + flt(r["surcharges"]) for r in data)
+	billed = sum(flt(r["billed"]) + flt(r["surcharges"]) + flt(r["adjustments"]) for r in data)
 	settled = sum(flt(r["total_collected"]) for r in data)
 	pending = sum(flt(r["pending"]) for r in data)
 	return [

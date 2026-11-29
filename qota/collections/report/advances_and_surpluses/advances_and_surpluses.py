@@ -9,8 +9,13 @@ from decimal import Decimal
 
 import frappe
 from frappe import _
-from frappe.utils import flt, getdate
+from frappe.utils import cint, flt, getdate
 
+from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import (
+	AVAILABLE_CREDIT,
+	MONTHLY_ADVANCE,
+	get_ledger_balance_type,
+)
 from qota.common.money import get_currency_quantum, to_decimal
 
 
@@ -44,6 +49,7 @@ def get_columns():
 		},
 		{"label": _("Subscriber"), "fieldname": "subscriber_name", "fieldtype": "Data", "width": 175},
 		{"label": _("Authorized Destination"), "fieldname": "authorized_destination", "fieldtype": "Data", "width": 155},
+		{"label": _("Balance Type"), "fieldname": "balance_type", "fieldtype": "Data", "width": 160},
 		{"label": _("Amount"), "fieldname": "amount", "fieldtype": "Currency", "width": 120},
 		{"label": _("Available Balance"), "fieldname": "balance", "fieldtype": "Currency", "width": 130},
 	]
@@ -54,7 +60,12 @@ def get_data(filters):
 	quantum, _prec = get_currency_quantum()
 	sc_filter = filters.get("service_contract")
 	movement_filter = filters.get("movement_type")
-	only_available = bool(filters.get("only_available"))
+	movement_filter = {
+		"Receipt Adjustment Overpayment": "Receipt Overpayment Adjustment",
+		"Auto Application": "Automatic Application",
+	}.get(movement_filter, movement_filter)
+	balance_filter = filters.get("balance_type")
+	only_available = bool(cint(filters.get("only_available")))
 
 	rows: list[dict] = []
 	contract_ids: set[str] = set()
@@ -69,6 +80,7 @@ def get_data(filters):
 		if only_available:
 			ale_filters["entry_kind"] = "Credit"
 			ale_filters["remaining_amount"] = [">", 0]
+			ale_filters["is_reversed"] = 0
 
 		ales = frappe.get_all(
 			"Advance Ledger Entry",
@@ -79,6 +91,7 @@ def get_data(filters):
 				"service_contract",
 				"entry_kind",
 				"movement_type",
+				"balance_type",
 				"reference_doctype",
 				"reference_name",
 				"authorized_destination",
@@ -88,6 +101,10 @@ def get_data(filters):
 			order_by="posting_datetime asc, name asc",
 		)
 		for a in ales:
+			balance_type = get_ledger_balance_type(a)
+			raw_balance_type = balance_type or "Unclassified Historical Balance"
+			if balance_filter and balance_filter != raw_balance_type:
+				continue
 			contract_ids.add(a.service_contract)
 			rows.append(
 				{
@@ -95,6 +112,8 @@ def get_data(filters):
 					"movement_type": _(a.movement_type),
 					"entry_kind": _(a.entry_kind),
 					"raw_kind": a.entry_kind,
+					"raw_balance_type": raw_balance_type,
+					"balance_type": _(raw_balance_type),
 					"reference_doctype": a.reference_doctype or "Advance Ledger Entry",
 					"reference_name": a.reference_name or a.name,
 					"service_contract": a.service_contract,
@@ -105,7 +124,7 @@ def get_data(filters):
 			)
 
 	# 2. Pre-migration historical Payment Receipt Items with remaining balance > 0
-	if not movement_filter or movement_filter == "Receipt Deposit":
+	if (not movement_filter or movement_filter == "Receipt Deposit") and balance_filter not in (MONTHLY_ADVANCE, AVAILABLE_CREDIT):
 		where_sc = " AND pr.service_contract = %s" if sc_filter else ""
 		params = (sc_filter,) if sc_filter else ()
 		legacy = frappe.db.sql(
@@ -130,6 +149,8 @@ def get_data(filters):
 					"movement_type": _("Receipt Deposit"),
 					"entry_kind": _("Credit"),
 					"raw_kind": "Credit",
+					"raw_balance_type": "Unclassified Historical Balance",
+					"balance_type": _("Unclassified Historical Balance"),
 					"reference_doctype": "Payment Receipt",
 					"reference_name": item.receipt,
 					"service_contract": item.service_contract,
@@ -160,11 +181,14 @@ def get_data(filters):
 def get_report_summary(data):
 	if not data:
 		return []
-	credits = sum(flt(r["amount"]) for r in data if r.get("raw_kind") == "Credit")
-	debits = sum(flt(r["amount"]) for r in data if r.get("raw_kind") == "Debit")
-	available = sum(flt(r["balance"]) for r in data if r.get("raw_kind") == "Credit")
 	return [
-		{"value": credits, "label": _("Total Advance Credits"), "datatype": "Currency", "indicator": "Blue"},
-		{"value": debits, "label": _("Total Advance Applications / Outflows"), "datatype": "Currency", "indicator": "Orange"},
-		{"value": available, "label": _("Total Available Balance"), "datatype": "Currency", "indicator": "Green"},
+		{
+			"value": sum(flt(r["balance"]) for r in data if r["raw_balance_type"] == balance_type),
+			"label": label, "datatype": "Currency", "indicator": indicator,
+		}
+		for balance_type, label, indicator in (
+			(MONTHLY_ADVANCE, _("Available Monthly Advance"), "Green"),
+			(AVAILABLE_CREDIT, _("Available Credit"), "Blue"),
+			("Unclassified Historical Balance", _("Unclassified Historical Balance"), "Orange"),
+		)
 	]

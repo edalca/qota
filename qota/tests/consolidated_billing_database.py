@@ -57,6 +57,15 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		self.seq += 1
 		return self.seq
 
+	def _isolate_cycle_timeline(self):
+		if not frappe.local.site.startswith("test-"):
+			self.skipTest("Billing Cycle timeline tests require a disposable test site.")
+		frappe.db.set_value("Billing Cycle", {"docstatus": ["!=", 2]}, "docstatus", 2, update_modified=False)
+		frappe.db.set_single_value("Billing Settings", {
+			"cycle_start_day": 1, "reading_window_days": 5, "default_currency": "HNL",
+			"company_name": "Billing Fixture", "water_service_label": "Water Fixture",
+		})
+
 	def _make_subscriber(self, name: str | None = None, birth_date: str | None = "1990-01-01", sub_type: str = "Natural Person"):
 		idx = self._next_num()
 		doc = frappe.get_doc(
@@ -296,7 +305,8 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		with self.assertRaises(frappe.ValidationError):
 			dle.delete()
 
-		# Partial receipt payment syncs DLE & Service Fine status via bidirectional sync
+		# Partial receipts follow the configured collections policy.
+		frappe.db.set_single_value("Collections Settings", "allow_partial_payments", 1)
 		receipt = frappe.get_doc(
 			{
 				"doctype": "Payment Receipt",
@@ -324,7 +334,21 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 			clear_and_delete_debt("Service Charge", fine.name)
 
 	def test_02_cycle_lock_transition_and_reading_window_zero_guard(self):
-		# Ensure settings locked because Billing Cycles already exist on qota.localhost
+		self._isolate_cycle_timeline()
+		cycle = frappe.get_doc({
+			"doctype": "Billing Cycle",
+			"fiscal_year": self._ensure_billing_year(2026),
+			"fiscal_month": "October",
+			"billing_basis": "All",
+			"start_date": "2026-10-01",
+			"end_date": "2026-10-31",
+			"posting_date": "2026-11-10",
+		}).insert()
+		with patch.object(frappe, "enqueue"):
+			cycle.submit()
+		cycle.db_set("status", "Completed")
+
+		# Ensure ordinary edits cannot change the start day once a cycle exists.
 		settings = frappe.get_single("Billing Settings")
 		orig_day = settings.cycle_start_day
 		settings.cycle_start_day = 2 if orig_day != 2 else 3
@@ -386,6 +410,7 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 				t_cycle.submit()
 
 	def test_03_late_reading_replacement_and_a3_rollover(self):
+		self._isolate_cycle_timeline()
 		sub = self._make_subscriber()
 		prem = self._make_premises()
 		contract = self._make_contract(sub, prem, "2026-11-01")
@@ -536,6 +561,7 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 			late_read.cancel()
 
 	def test_04_service_rate_priority_ascending_block_and_a1_a2_cycle_execution(self):
+		self._isolate_cycle_timeline()
 		# Isolate synthetic Discount Rules inside this rolled-back test transaction
 		frappe.db.sql("UPDATE `tabDiscount Rule` SET is_active = 0")
 		# Setup Subscriber with 2 contracts competing for max_discounts_per_subscriber = 1 (A2)
@@ -696,7 +722,10 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		self.assertEqual(b1.grand_total, 310.0)
 		self.assertEqual(b2.grand_total, 360.0)
 		self.assertEqual(res_pending["count"], 2)
-		self.assertEqual(res_pending["total_contracts"], 3)
+		self.assertEqual(frappe.db.count("Monthly Bill", {
+			"billing_cycle": cycle.name, "docstatus": 1,
+			"service_contract": ["in", [c1.name, c2.name, c_other.name]],
+		}), 3)
 		cycle.reload()
 		synthetic_issues = [
 			i for i in (cycle.issues or []) if i.service_contract in (c1.name, c2.name, c_other.name)
@@ -957,8 +986,11 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		with self.assertRaises(frappe.ValidationError):
 			debt.save()
 		ref = frappe.get_doc(dict(doctype="Debt Refinancing", service_contract=contract.name, posting_date=today(),
-		                          down_payment=0, installments=3, start_payment_date="2026-12-01")).insert()
+		                          down_payment=0, installments=3, start_payment_date="2026-12-01",
+		                          settled_debts=[{"debt_ledger_entry": debt.name}])).insert()
 		ref.submit()
+		from qota.collections.doctype.debt_refinancing.debt_refinancing import generate_due_installments
+		generate_due_installments(as_of_date="2027-03-01", refinancing_name=ref.name)
 		installments = frappe.get_all("Debt Ledger Entry", filters={"reference_doctype":ref.doctype,
 		                              "reference_name":ref.name}, fields=["amount","due_date"], order_by="due_date")
 		self.assertEqual([i.amount for i in installments], [33.33,33.33,33.34])
