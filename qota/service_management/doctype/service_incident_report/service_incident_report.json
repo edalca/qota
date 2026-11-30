@@ -1,0 +1,90 @@
+{
+ "doctype": "DocType",
+ "name": "Service Incident Report",
+ "module": "Service Management",
+ "engine": "InnoDB",
+ "autoname": "hash",
+ "allow_rename": 0,
+ "track_changes": 1,
+ "fields": [
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "Pending\nSeen",
+   "default": "Pending",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "service_contract",
+   "fieldtype": "Link",
+   "label": "Service Contract",
+   "options": "Service Contract",
+   "read_only": 1,
+   "reqd": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "contract_service",
+   "fieldtype": "Link",
+   "label": "Contract Service",
+   "options": "Contract Service",
+   "read_only": 1,
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "reported_at",
+   "fieldtype": "Datetime",
+   "label": "Reported At",
+   "read_only": 1,
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "description",
+   "fieldtype": "Long Text",
+   "label": "Incident Description",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "seen_by",
+   "fieldtype": "Link",
+   "options": "User",
+   "label": "Seen By",
+   "read_only": 1
+  },
+  {
+   "fieldname": "seen_at",
+   "fieldtype": "Datetime",
+   "label": "Seen At",
+   "read_only": 1
+  }
+ ],
+ "field_order": [
+  "status",
+  "service_contract",
+  "contract_service",
+  "reported_at",
+  "description",
+  "seen_by",
+  "seen_at"
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "report": 1
+  }
+ ],
+ "sort_field": "reported_at",
+ "sort_order": "DESC",
+ "title_field": "contract_service",
+ "search_fields": "service_contract,contract_service",
+ "states": []
+}

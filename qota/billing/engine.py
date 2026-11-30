@@ -30,7 +30,7 @@ from qota.billing.periods import (
 	iter_dates as _iter_dates,
 )
 from qota.common.money import get_currency_quantum
-from qota.governance.doctype.service_type.service_type import (
+from qota.service_management.doctype.service_type.service_type import (
 	MissingPolicyRevision,
 	get_effective_policy_revision,
 )

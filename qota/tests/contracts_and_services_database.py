@@ -18,25 +18,25 @@ from frappe.utils import add_days, today
 
 from qota.setup import DOMAIN_ROLES
 
-from qota.governance.contract_closure import evaluate_contract_closure
-from qota.governance.doctype.contract_service.contract_service import (
+from qota.service_management.contract_closure import evaluate_contract_closure
+from qota.service_management.doctype.contract_service.contract_service import (
 	activate_service,
 	change_service_plan,
 	reconnect_service,
 	suspend_service,
-	terminate_service,
 	update_pending_service,
 )
-from qota.governance.doctype.premises.premises import premises_search
-from qota.governance.doctype.service_contract import service_contract as sc_module
-from qota.governance.doctype.service_contract.service_contract import (
+from qota.service_management.doctype.premises.premises import premises_search
+from qota.service_management.doctype.service_contract import service_contract as sc_module
+from qota.service_management.doctype.service_contract.service_contract import (
+	terminate_service,
 	check_contract_closure_eligibility,
 	close_contract,
 	get_contract_services_overview,
 	service_contract_data,
 	service_contract_query,
 )
-from qota.governance.doctype.service_type.service_type import (
+from qota.service_management.doctype.service_type.service_type import (
 	get_effective_policy_revision,
 	get_policy_revisions,
 	record_controlled_historical_policy_revision,
@@ -473,6 +473,7 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 			cs.delete()
 
 	def test_scn19_premises_exclusivity_and_six_closure_conditions(self):
+		self._ensure_billing_year(2026)
 		sub1 = self._make_subscriber()
 		sub2 = self._make_subscriber()
 		prem = self._make_premises()
@@ -809,7 +810,7 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 		self.assertEqual(list(sqli_prem), [])
 
 	def test_policy_history_and_future_effective_date(self):
-		from qota.governance.doctype.service_type.service_type import MissingPolicyRevision
+		from qota.service_management.doctype.service_type.service_type import MissingPolicyRevision
 
 		now = today()
 		future = str(add_days(now, 7))
@@ -843,8 +844,9 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 		record_policy_revision(later, later_future, 0, "Proportional", 0, "Later change")
 		with self.assertRaises(MissingPolicyRevision):
 			get_effective_policy_revision(later, now)
-		with self.assertRaises(MissingPolicyRevision):
-			self._make_category(later)
+		with patch("qota.service_management.doctype.service_category.service_category.today", return_value=now):
+			with self.assertRaises(MissingPolicyRevision):
+				self._make_category(later)
 		self.assertEqual(frappe.db.get_value("Service Type", later, "incomplete_period_policy"), "Full Charge")
 
 	def test_contract_submission_as_domain_users(self):
@@ -1056,6 +1058,98 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 		)
 		self.assertEqual(res2["contract_services_created"], 0)
 		self.assertEqual(res2["skipped_existing"], 3)
+
+	def test_terminate_service_correspondence_and_atomic_rollback(self):
+		frappe.db.set_single_value("Billing Settings", "reading_window_days", 5)
+		st = self._make_service_type("TermGuard", allowed_billing_modalities="Both")
+		cat = self._make_category(st)
+		sub = self._make_subscriber()
+		c1 = self._make_contract(sub, self._make_premises())
+		c2 = self._make_contract(sub, self._make_premises())
+		cs = frappe.get_doc(
+			{
+				"doctype": "Contract Service",
+				"service_contract": c1.name,
+				"service_type": st,
+				"service_category": cat,
+				"billing_basis": "Metered",
+				"start_date": "2026-01-01",
+				"meter_id": f"MTR-TG-{self.tag}",
+				"initial_reading": 10,
+				"meter_max_reading": 1000,
+			}
+		).insert()
+		activate_service(cs.name, "2026-01-01")
+		cs.reload()
+
+		with self.assertRaisesRegex(frappe.ValidationError, "does not belong to Service Contract"):
+			terminate_service(
+				cs.name,
+				"2026-02-10",
+				"Wrong contract check",
+				final_reading=20,
+				service_contract=c2.name,
+			)
+		with self.assertRaisesRegex(frappe.ValidationError, "does not belong to Service Contract"):
+			terminate_service(
+				cs.name,
+				"2026-02-10",
+				"Empty contract check",
+				final_reading=20,
+				service_contract="",
+			)
+		self.assertEqual(frappe.db.get_value("Contract Service", cs.name, "status"), "Active")
+		self.assertEqual(
+			frappe.db.count("Meter Reading", {"contract_service": cs.name, "reading_type": "Termination Final"}),
+			0,
+		)
+
+		# Rollback integrity when closing meter reading fails validation
+		frappe.db.savepoint("before_bad_termination_reading")
+		with self.assertRaises(frappe.ValidationError):
+			terminate_service(
+				cs.name,
+				"2026-02-10",
+				"Invalid negative reading",
+				final_reading=-5,
+				service_contract=c1.name,
+			)
+		frappe.db.rollback(save_point="before_bad_termination_reading")
+		self.assertEqual(frappe.db.get_value("Contract Service", cs.name, "status"), "Active")
+		self.assertEqual(
+			frappe.db.count("Contract Service History", {"parent": cs.name, "event_type": "Termination"}),
+			0,
+		)
+		self.assertEqual(
+			frappe.db.count("Meter Reading", {"contract_service": cs.name, "reading_type": "Termination Final"}),
+			0,
+		)
+
+		# Valid termination with matching service_contract succeeds once and rejects replay
+		res = terminate_service(
+			cs.name,
+			"2026-02-10",
+			"Verified termination",
+			final_reading=25,
+			service_contract=c1.name,
+		)
+		self.assertEqual(res["status"], "Terminated")
+		self.assertEqual(
+			frappe.db.count("Meter Reading", {"contract_service": cs.name, "reading_type": "Termination Final", "docstatus": 1}),
+			1,
+		)
+		self.assertEqual(
+			frappe.db.count("Contract Service History", {"parent": cs.name, "event_type": "Termination"}),
+			1,
+		)
+		with self.assertRaisesRegex(frappe.ValidationError, "already Terminated"):
+			terminate_service(
+				cs.name,
+				"2026-02-11",
+				"Duplicate termination",
+				final_reading=30,
+				service_contract=c1.name,
+			)
 
 
 def run_local_tests():

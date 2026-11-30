@@ -7,11 +7,11 @@ const context = {
 	frappe: {
 		ui: { form: { on() {} } }, provide() {},
 		throw(message) { throw new Error(message); },
-	}, qota: { governance: {} }, __: (text) => text,
+	}, qota: { service_management: {} }, __: (text) => text,
 };
 vm.createContext(context);
-vm.runInContext(fs.readFileSync("qota/governance/doctype/institutional_settings/institutional_settings.js", "utf8"), context);
-const Editor = context.qota.governance.OfficeCalendarEditor;
+vm.runInContext(fs.readFileSync("qota/service_management/doctype/institutional_settings/institutional_settings.js", "utf8"), context);
+const Editor = context.qota.service_management.OfficeCalendarEditor;
 const normalize = (kind, values) => JSON.parse(JSON.stringify(Editor.normalize(kind, values)));
 
 test("holiday needs only a date and clears all reasons and intervals", () => {

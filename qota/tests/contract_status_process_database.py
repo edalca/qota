@@ -10,10 +10,10 @@ from unittest.mock import patch
 
 import frappe
 
-from qota.governance.service_policy_weekdays import WEEKDAY_NAMES
-from qota.billing.doctype.service_charge_type.service_charge_type import get_native_charge_type
-from qota.governance.doctype.contract_service.contract_service import activate_service
-from qota.governance.doctype.service_status_cycle.service_status_cycle import (
+from qota.service_management.service_policy_weekdays import WEEKDAY_NAMES
+from qota.service_management.doctype.service_charge_type.service_charge_type import get_native_charge_type
+from qota.service_management.doctype.contract_service.contract_service import activate_service
+from qota.service_management.doctype.service_status_cycle.service_status_cycle import (
 	cancel_scheduled_suspension,
 	execute_reconnection,
 	execute_suspension,
@@ -296,8 +296,13 @@ class ContractProcessTests(unittest.TestCase):
 
 	def test_fee_payment_composition_reversal_and_dates(self):
 		from qota.billing.doctype.service_charge_rate.service_charge_rate import MissingServiceChargeRate
-		from qota.governance.doctype.contract_service.contract_service import terminate_service
+		from qota.collections.doctype.payment_receipt.payment_receipt import cancel_payment_receipt_with_reason
+		from qota.service_management.doctype.service_contract.service_contract import terminate_service
 
+		frappe.db.set_single_value("Collections Settings", {
+			"allow_partial_payments": 1,
+			"enable_change_calculation": 0,
+		})
 		frappe.db.set_single_value("Billing Settings", "allow_reconnection_charge_modification", 0)
 
 		frappe.db.set_value("Service Type", self.st.name, "reconnection_charge_on_request", 1)
@@ -351,18 +356,22 @@ class ContractProcessTests(unittest.TestCase):
 		with self.assertRaises(frappe.ValidationError):
 			schedule_reconnection(c.name, str(self.day))
 		final, _ = self.pay(c, 45)
+		cancel_payment_receipt_with_reason(final.name, "Reverse synthetic reconnection settlement")
+		self.assertEqual(c.reload().reconnection_payment_status, "Partially Paid")
+		with self.assertRaises(frappe.ValidationError):
+			schedule_reconnection(c.name, str(self.day))
+		self.assertEqual(cs.reload().status, "Suspended")
+		final, _ = self.pay(c, 45)
 		tomorrow = str(self.day + timedelta(days=1))
 		schedule_reconnection(c.name, tomorrow)
 		with self.assertRaises(frappe.ValidationError):
 			execute_reconnection(c.name, str(self.day), evidence="Early")
-		final.cancel()
-		with self.assertRaises(frappe.ValidationError):
-			execute_reconnection(c.name, tomorrow,evidence="Unpaid")
-		self.assertEqual(cs.reload().status,"Suspended")
-		self.pay(c, 45)
-		execute_reconnection(c.name, tomorrow,evidence="Reopened")
-		partial.cancel()
-		self.assertEqual((c.reload().status, c.reconnection_payment_status),("Completed", "Partially Paid"))
+		with self.assertRaisesRegex(frappe.ValidationError, "Reconnection Scheduled"):
+			cancel_payment_receipt_with_reason(final.name, "Reverse scheduled reconnection settlement")
+		execute_reconnection(c.name, tomorrow, evidence="Reopened")
+		with self.assertRaisesRegex(frappe.ValidationError, "Completed"):
+			cancel_payment_receipt_with_reason(partial.name, "Reverse completed reconnection settlement")
+		self.assertEqual((c.reload().status, c.reconnection_payment_status), ("Completed", "Paid"))
 
 	def test_metered_reconnection_rollback_and_repeated_execution(self):
 		c, cs = self.cycle(metered=True, execute=True)

@@ -6,12 +6,12 @@
 import frappe
 
 
-# Same properties as the Operations link in subscribers.json.
-WATER_ISSUE_REPORT_LINK = dict(
+# Same properties as the Operations link in service_management.json.
+SERVICE_INCIDENT_REPORT_LINK = dict(
 	type='Link',
-	label='Water Issue Report',
+	label='Service Incident Report',
 	link_type='DocType',
-	link_to='Water Issue Report',
+	link_to='Service Incident Report',
 	child=1,
 	indent=0,
 	icon='clipboard',
@@ -44,7 +44,7 @@ def after_install():
 
 def ensure_native_charge_types():
 	"""Ensure unique native Connection and Reconnection Service Charge Type concepts exist."""
-	from qota.billing.doctype.service_charge_type.service_charge_type import (
+	from qota.service_management.doctype.service_charge_type.service_charge_type import (
 		ensure_native_charge_types as _ensure_native_charge_types,
 	)
 
@@ -53,7 +53,7 @@ def ensure_native_charge_types():
 
 def ensure_weekdays():
 	"""Seed the fixed Monday–Sunday catalog."""
-	from qota.governance.service_policy_weekdays import WEEKDAY_NAMES
+	from qota.service_management.service_policy_weekdays import WEEKDAY_NAMES
 
 	for weekday in WEEKDAY_NAMES:
 		if not frappe.db.exists("Weekday", weekday):
@@ -77,8 +77,8 @@ def ensure_roles():
 			).insert(ignore_permissions=True)
 
 
-def _is_water_issue_report_link(row):
-	return row.link_type == 'DocType' and row.link_to == 'Water Issue Report'
+def _is_service_incident_report_link(row):
+	return row.link_type == 'DocType' and row.link_to == 'Service Incident Report'
 
 
 def _operations_child_end(items):
@@ -92,8 +92,8 @@ def _operations_child_end(items):
 	return section, end
 
 
-def _water_issue_link_matches(row):
-	for field, value in WATER_ISSUE_REPORT_LINK.items():
+def _incident_link_matches(row):
+	for field, value in SERVICE_INCIDENT_REPORT_LINK.items():
 		current = row.get(field)
 		if field in _LINK_CHECK_FIELDS:
 			current = int(current or 0)
@@ -102,15 +102,15 @@ def _water_issue_link_matches(row):
 	return True
 
 
-def _ensure_water_issue_report_link(doc):
-	"""Keep one Water Issue Report link inside Operations. Return True when changed."""
+def _ensure_service_incident_report_link(doc):
+	"""Keep one Service Incident Report link inside Operations. Return True when changed."""
 	bounds = _operations_child_end(doc.items)
 	if bounds is None:
 		return False
 	section, end = bounds
-	links = [row for row in doc.items if _is_water_issue_report_link(row)]
+	links = [row for row in doc.items if _is_service_incident_report_link(row)]
 	inside = [row for row in links if section < doc.items.index(row) < end]
-	if len(links) == 1 and inside and _water_issue_link_matches(links[0]):
+	if len(links) == 1 and inside and _incident_link_matches(links[0]):
 		return False
 	for row in links:
 		doc.remove(row)
@@ -118,13 +118,13 @@ def _ensure_water_issue_report_link(doc):
 	if bounds is None:
 		return False
 	_section, end = bounds
-	doc.append('items', dict(WATER_ISSUE_REPORT_LINK), position=end)
+	doc.append('items', dict(SERVICE_INCIDENT_REPORT_LINK), position=end)
 	return True
 
 
 def ensure_navigation():
-	if frappe.db.exists('Sidebar', 'Subscribers'):
-		doc = frappe.get_doc('Sidebar', 'Subscribers')
+	if frappe.db.exists('Sidebar', 'Service Management'):
+		doc = frappe.get_doc('Sidebar', 'Service Management')
 		changed = False
 		legacy_rows = [
 			r
@@ -145,7 +145,7 @@ def ensure_navigation():
 					(
 						i
 						for i, r in enumerate(doc.items)
-						if _is_water_issue_report_link(r)
+						if _is_service_incident_report_link(r)
 					),
 					end,
 				)
@@ -165,7 +165,7 @@ def ensure_navigation():
 					position=insert_pos,
 				)
 				changed = True
-		if _ensure_water_issue_report_link(doc):
+		if _ensure_service_incident_report_link(doc):
 			changed = True
 		settings = next(
 			(row for row in doc.items if row.type == 'Section Break' and row.label == 'Settings'), None
@@ -192,8 +192,8 @@ def ensure_navigation():
 		doc = frappe.get_doc('Dock', 'qota')
 		changed = False
 		for row in doc.items:
-			if row.link_type == 'Sidebar' and row.link_to == 'Subscribers' and row.title == 'Subscribers':
-				row.title = 'Governance'
+			if row.link_type == 'Sidebar' and row.link_to == 'Service Management' and row.title == 'Subscribers':
+				row.title = 'Service Management'
 				changed = True
 		if changed:
 			_save_navigation(doc)

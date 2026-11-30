@@ -7,8 +7,8 @@ import unittest
 
 import frappe
 
-from qota.governance.doctype.service_type.service_type import validate_service_operation_policy_values
-from qota.governance.service_policy_weekdays import is_weekday_allowed, weekday_names, weekday_rows
+from qota.service_management.doctype.service_type.service_type import validate_service_operation_policy_values
+from qota.service_management.service_policy_weekdays import is_weekday_allowed, weekday_names, weekday_rows
 
 
 class ServiceOperationsUnitTests(unittest.TestCase):

@@ -65,9 +65,9 @@ controls.
 
 ## Product identity
 
-Qota is the Frappe app for a community water board (Junta Administradora de
-Agua). It bills the service, keeps the debt ledger, records payments, and
-suspends and reconnects service.
+Qota is a Frappe app for service providers. It administers contracted
+services, records incidents, bills service, keeps the debt ledger, records
+payments, and coordinates service suspension and reconnection.
 
 The app name is `qota`. The version constant is `__version__` in
 `qota/__init__.py`. Frappe owns the framework. This repository contains the
@@ -75,66 +75,50 @@ Qota app. Select field values and DocType names stay English. Spanish translatio
 are managed exclusively via GNU gettext in `qota/locale/main.pot` and
 `qota/locale/es.po` (`qota/translations/es.csv` is retired).
 
-Qota owns only the business, administrative, and operational domain of the
-water board. Messaging, conversations, channels, notifications, and chatbot
-automation belong to an independent platform and are not dependencies or
-modules of Qota.
+Qota owns the business, administrative and operational domain of service
+providers. It runs with Frappe alone and declares `required_apps = []`. Its
+installation and migration hooks manage its own roles, catalogs and navigation.
 
 ### Frontera de integración empresarial
 
-QOTA no importa Messaging ni la aplicación puente, no registra Processes y no
-implementa Schema v1, pruebas administrativas, autorizaciones del ejecutor ni
-preparación de plantillas. `required_apps=[]`. Sus hooks de instalación y
-migración solo mantienen sus responsabilidades propias.
+Las aplicaciones complementarias se adaptan a las operaciones públicas de Qota
+y gestionan sus propias identidades técnicas y permisos. En Qota no se
+registran procesos, canales, conversaciones, notificaciones ni automatizaciones
+externas. Las operaciones de facturación y cobranza permanecen en los
+controladores, ledgers y reportes empresariales nativos.
 
-Los adaptadores y proyecciones creados exclusivamente para Processes residen en
-`qota_preset`, incluidos reconciliación de lectura de saldo,
-proyección documental de estado y presentación institucional. No se mantienen
-aliases, rutas anteriores ni wrappers sin consumidores de producción en QOTA.
-Las reglas y operaciones de facturación siguen en los controladores, ledger,
-recibos, refinanciaciones y reportes empresariales nativos de esta aplicación.
+`qota.service_management.institutional` conserva `validate_configuration`,
+`local_datetime` y los validadores de semana, excepciones y ubicaciones que
+utiliza Institutional Settings. Cada consumidor es responsable de sus
+proyecciones de lectura.
 
-`qota.governance.institutional` conserva `validate_configuration`, `local_datetime`
-y los validadores de semana, excepciones y ubicaciones que utiliza el formulario
-Institutional Settings. Las proyecciones públicas de lectura pertenecen al
-consumidor; no se inventan horarios, ubicaciones ni información de abonados.
-
-Water Issue Report conserva sus invariantes empresariales: contenido y referencias
-inmutables, estado inicial Pending y transición administrativa única a Seen con
-actor/fecha del servidor. `report_text` y `_validate_new` se utilizan localmente en
-su controlador. Todo alta, incluida `db_insert` cuando el marco omite su validación,
-rechaza un reporte que no esté en `Pending`, que traiga `seen_by` o `seen_at`, o que
-omita `description`, `location`, `conversation_session`, `conversation_turn`,
-`process_execution` o `bot_flow`. El nombre del documento sigue siendo
-`process_execution`. System Manager no tiene permiso de creación. Un escritor interno
-que activa `ignore_permissions` sigue sujeto a esas reglas de integridad. La
-aplicación puente añade mediante el hook nativo extend_doctype_class la comprobación
-de su ejecución autorizada y la persistencia idempotente. En el sitio de referencia
-esa clase extendida rechaza el alta sin su contexto de proceso; la transición a
-`Seen` de un reporte ya guardado ejecuta la validación de QOTA. QOTA puede leer y
-reconocer reportes existentes sin ese consumidor. No importa clases del ejecutor ni
-concede permisos técnicos de Messaging.
-
-La aplicación puente es propietaria de sus roles y permisos nativos de lectura,
-concedidos administrativamente al servicio técnico. El rol `Qota Business Reader`
-conserva el alcance de solo lectura preexistente. QOTA no conoce ni provisiona la
-identidad técnica, sus capacidades, plantillas, proveedores o transporte.
+`Service Incident Report` pertenece a `Service Management` y admite cualquier
+tipo de servicio. La operación Python de servidor `create_service_incident_report`
+requiere un actor System Manager y valida que el Contract Service pertenezca
+al Service Contract indicado. El servidor asigna la fecha y hora del reporte
+y el estado inicial Pending. El permiso nativo de System Manager permite
+lectura y reconocimiento, sin creación manual, cambio de nombre ni
+eliminación. El controlador comprueba el origen del alta incluso en
+`db_insert`, protege la descripción, las referencias y la fecha original, y
+serializa el reconocimiento Pending → Seen. El primer reconocimiento registra
+el actor y la fecha del servidor. Los guardados posteriores preservan esos
+valores.
 
 ## Modules
 
 `qota/modules.txt` lists four modules, in this order:
 
-- `Governance` holds subscribers, premises, contracts (`Service Contract`,
+- `Service Management` holds subscribers, premises, contracts (`Service Contract`,
   `Service Contract Log`), service catalog (`Service Type`,
   `Service Category`, `Service Type Policy Revision`, `Weekday`,
   `Service Policy Weekday`), contracted services (`Contract Service`,
   `Contract Service History`), service suspension and reconnection lifecycle
   (`Service Status Cycle`, `Service Status Cycle Obligation`, operationally
-  replacing `Service Suspension` and `Service Reconnection`), water issue reports,
-  and institutional settings.
+  replacing `Service Suspension` and `Service Reconnection`), `Service Charge Type`,
+  contractual `Benefit Discount` assignments, service incident reports, and institutional settings.
 - `Billing` holds `Billing Settings`,
-  `Billing Year`, `Billing Cycle`, `Service Rate`, `Service Charge Type`,
-  `Service Charge Rate`, `Meter Reading`, `Discount Rule`, `Benefit Discount`,
+  `Billing Year`, `Billing Cycle`, `Service Rate`,
+  `Service Charge Rate`, `Meter Reading`, `Discount Rule`,
   `Monthly Bill`, `Billing Regularization` (with `Billing Regularization Item`),
   `Connection Bill`, and `Service Charge` (operationally replacing
   `Service Fine`).
@@ -146,11 +130,18 @@ identidad técnica, sus capacidades, plantillas, proveedores o transporte.
   `Amortization Schedule Item`, `Debt Refinancing Revision`), and the Collections
   reports (`Aging Report`, `Daily Collection`, `Customer Statement`,
   `Advance Payments`, `Advances and Surpluses`).
-- `Expenditures` holds expense vouchers and categories (scheduled to evolve
-  into `Treasury` in a later phase).
+- `Expenditures` holds expense vouchers and categories.
 
 A DocType stays in the module that owns its files under
-`qota/<module>/doctype/`. Menu changes do not move DocTypes between modules.
+`qota/<module>/doctype/`. Menu changes do not move DocTypes between modules:
+technical ownership and visual placement in Desk sidebars are independent
+(for example, `Service Rate`, `Service Charge Rate`, `Discount Rule`, and
+`Meter Reading` are owned by `Billing` while surfaced operationally under
+`Service Management`). Shared cross-module primitives live in `qota/common/`
+(`money.py`, `dates.py`, `events.py`) outside `qota/modules.txt`; module-level
+helper modules remain internal to their owning module, and cross-module
+collaboration runs through DocType controllers and their public operations
+without direct circular dependencies.
 
 ## Desk navigation
 
@@ -161,7 +152,7 @@ Frappe 16.50 and later splits navigation into three steps:
    `qota`. A display title such as `Qota` does not attach the dock.
 2. The dock is the narrow column of sidebar icons. The shipped dock is
    `qota/dock/qota/qota.json`, in this order: Collection, Billing,
-   Governance, Expenditures. Opening the app lands on Collection.
+   Service Management, Expenditures. Opening the app lands on Collection.
 3. A module keeps the sidebar titled with its name, because that is the
    sidebar the desk uses for the module. A module may also own extra
    sidebars. Each sidebar has its own desk URL, so a refresh stays on that
@@ -172,45 +163,52 @@ opened. `Desktop Settings` → `Desktop Page` = `Apps` is the new home. `Desktop
 Icons` is the old grid.
 
 The four operational sidebars use the icons in `qota/public/icons/icons.svg`.
-The drawings stay the ones Qota authored. They paint like the Framework soft
-module icons: `currentColor` strokes, a 10% body and one 50% accent, through
-Frappe's `soft-icon` classes, so a tile's ink carries hover, active and dark
-mode. Hover motion and `prefers-reduced-motion` stay. Symbol ids stay. The
-app mark remains the teal drop in `logo.svg` and `favicon.svg`.
+The drawings are Qota's Soft Duotone vector symbols (`viewBox="0 0 24 24"`, pure
+SVG path geometry compatible with hidden sprite containers): `currentColor`
+strokes, a 10% `soft-body` fill and a 50% `soft-accent` detail through Frappe's
+`soft-icon` classes, so a tile's ink carries hover, active and dark mode. Hover
+microanimations run through `--icon-motion-opacity` and respect
+`prefers-reduced-motion`. The app mark remains the teal drop in `logo.svg` and
+`favicon.svg`.
 
-- `Collection` (Cobro), module Collections, icon `collection-cash-duotone`.
-  The glyph is an old cash register: a square body and a small display.
-  The drawer slides open on hover. Opens on Payment Receipt. Root links:
+- `Collection` (Cobranza), module Collections, icon `collections-wallet-duotone`.
+  The glyph is a rounded horizontal wallet with a lateral clasp, an accent snap
+  button, and a visible banknote tucked into the top opening that rises slightly
+  on hover. Opens on Payment Receipt. Root links:
   Payment Receipt, Debt Refinancing, Debt Ledger Entry, Payment Receipt Adjustment.
   Advances has Advance Operation and Advance Ledger Entry. Reports has
   Daily Collection, Customer Statement, Aging Report, Advance Payments, and
   Advances and Surpluses. Settings has Collections Settings. File:
   `qota/collections/sidebar/collection/collection.json`.
-- `Governance` (Gobernanza), destination sidebar `Subscribers`, module Governance, icon
-  `subscribers-card-duotone`. Opens on Subscriber. The root links are Subscriber,
-  Premises and Service Contract. Operations has Service Status Cycle and Water
-  Issue Report. Services has Service Type and Service Category. Reports has
-  Delinquent Subscribers and Service Suspensions. Settings links to
-  Institutional Settings. File:
-  `qota/governance/sidebar/subscribers/subscribers.json`.
-- `Billing` (Facturación), icon `billing-drop-duotone`. Opens on Monthly
-  Bill. The root links are Monthly Bill, Billing Regularization, Connection Bill, Meter Reading and
-  Service Charge. Rates and Charges has Service Rate, Service Charge Type and
-  Service Charge Rate. Discounts has Discount Rule and Benefit Discount. Reports
-  has Billing and Collections, Billing Regularizations and Billing Continuity
-  Monitor. The monitor opens the Billing workspace at `/desk/billing` and uses
-  the common contract-period resolver for missing bills. Settings has Billing
-  Year, Billing Cycle and Billing Settings.
-- `Expenditures` (Gastos), icon `expenditures-coin-duotone`. Opens on
-  Expense Voucher. Items: Expense Voucher, Expense Category.
+- `Service Management` (Gestión de servicios), module Service Management, icon
+  `service-management-portfolio-duotone`. The glyph is a horizontal
+  administrative portfolio with a split opening seam, a central accent clasp,
+  and a centered top handle that lifts slightly on hover. Opens on Subscriber.
+  Root links: Subscriber, Premises and Service Contract. Operations has Service
+  Status Cycle, Service Incident Report and Meter Reading. Services has Service Type,
+  Service Category, Service Rate, Service Charge Type and Service Charge Rate.
+  Benefits has Discount Rule and Benefit Discount. Reports has Delinquent
+  Subscribers and Service Suspensions. Settings has Institutional Settings. File:
+  `qota/service_management/sidebar/service_management/service_management.json`.
+- `Billing` (Facturación), module Billing, icon `billing-invoice-duotone`. The
+  glyph is a vertical sawtooth-bottom invoice with interior lines and an
+  overlapping accent coin bearing a vector dollar sign that rises on hover.
+  Opens on Monthly Bill. Root links: Monthly Bill, Billing Regularization,
+  Connection Bill and Service Charge. Reports has Billing and Collections,
+  Billing Regularizations and Billing Continuity Monitor. The monitor opens
+  `/desk/billing` and uses the common contract-period resolver. A minimal
+  Billing workspace supplies that monitor on new installations. Settings has
+  Billing Year, Billing Cycle and Billing Settings. File:
+  `qota/billing/sidebar/billing/billing.json`.
+- `Expenditures` (Egresos), module Expenditures, icon `expenditures-coin-duotone`
+  (overlapping coins whose front coin rises on hover). Opens on
+  Expense Voucher. Items: Expense Voucher, Expense Category. File:
+  `qota/expenditures/sidebar/expenditures/expenditures.json`.
 
-`qota/governance/sidebar/governance/governance.json` stays titled
-Governance and is not on the dock. It keeps one Home link to the Governance
-workspace, so the shell is not empty and the desk does not recompute it
-from the whole module. Contract Service remains accessible from its links on
-Service Contract and other related forms. Its header icon is
-`subscribers-card-duotone`. The
-house symbol `governance-house-duotone` remains in the sprite and is unused.
+The Service Management workspace is available at `/desk/service-management`.
+Contract Service remains accessible from links on Service Contract and related
+forms. The house symbol `governance-house-duotone` remains in the sprite and is
+unused.
 
 Sidebar item labels and dock titles are stored in English. The desk
 translates sidebar labels. `qota/public/js/dock_labels.js` translates the
@@ -429,14 +427,17 @@ Delinquent Subscribers evaluates monthly arrears and refinancing arrears
 policies per `Contract Service` from `Service Type Policy Revision` (with legacy fallback
 only for unmigrated contracts without `Contract Service` rows), using outstanding
 ledger balances for thresholds and capture. Available contract advances are shown separately from outstanding debt.
-Collections and Governance reports read reservation validity without expiring proposals.
-Customer Statement shows the valid pending down payment as an informational amount
-and separates accrued interest from the rest of scheduled interest.
+Collections and Service Management reports read reservation validity without expiring proposals.
+Customer Statement requires an explicit `Service Contract` selection (rejecting
+direct server execution without a contract and holding the Desk report view in a
+clean pending-selection state without residual data when opened or cleared),
+shows the valid pending down payment as an informational amount, and separates
+accrued interest from the rest of scheduled interest.
 
 In Spanish UI translations (`qota/locale/es.po`), `Premises` renders as `Inmueble`
 and `Period` renders as `Período`.
 
-## Governance
+## Service Management
 
 `Service Contract` represents the subscriber–premises legal relationship (`SC-.YY.###`)
 and can be created and submitted without initially having any `Contract Service`.
@@ -444,8 +445,8 @@ Submitting locks `Premises` with `SELECT ... FOR UPDATE` and blocks any other
 submitted contract whose `status` is not `Closed` or `Cancelled` (regardless of
 whether linked services are active or suspended). Direct mutations after submit
 are rejected; insecure `update_contract_property` has been removed and contract
-closure is executed only through `close_contract` (`qota/governance/contract_closure.py`)
-after verifying all six `REQ-GOV-08` conditions at `0.01` currency precision under
+closure is executed only through `close_contract` (`qota/service_management/contract_closure.py`)
+after verifying all six closure conditions at `0.01` currency precision under
 row locks (integrating Collections obligations, active/pending refinancing agreements,
 and both available balance types, while unresolved or indeterminate accrued periods block closure).
 
@@ -457,18 +458,23 @@ Its native Desk tabs are General, Billing, Suspension & Reconnection, Service
 Charges and Policy History. Suspension and reconnection weekdays use separate
 Table MultiSelect fields backed by `Service Policy Weekday` and the fixed Monday–Sunday
 `Weekday` catalog. An empty selection permits every day. Each dated revision owns
-its own child rows. `Service Category` belongs to `Governance`, links to a mandatory
+its own child rows. `Service Category` belongs to `Service Management`, links to a mandatory
 `Service Type` and keeps `allow_discounts` as a hidden read-only policy mirror during
 the transition. Billing retains authorized access and uses the same categories in rates. `Contract Service` (`CS-.YY.-.#####`) models each independent service
 subscription on a contract with an append-only `Contract Service History` child table
 and controlled transitions (`Pending Activation`, `Active`, `Suspended`, `Terminated`)
-via `activate_service`, `change_service_plan`, `suspend_service`, `reconnect_service`,
-and `terminate_service`. Suspension and reconnection are internal transitions reserved for operational orders.
+via `update_pending_service`, `activate_service`, `change_service_plan`, `suspend_service`,
+`reconnect_service`, and the `Service Contract.terminate_service` public coordinator (`POST`).
+Suspension and reconnection are internal transitions reserved for operational orders.
 Direct activation when `requires_connection_charge = 1` requires a submitted and
 confirmed `Paid` `Connection Bill` for that `Contract Service`.
-Termination requires a manager and resolved operational orders. For a suspended
-service the contract/service ledger and refinancing records must establish settlement,
-and any executed open `Service Status Cycle` transitions to `Closed by Termination`.
+The `Service Contract` controller (`terminate_service`) coordinates termination in a
+single transaction under canonical `Service Contract -> Contract Service` `FOR UPDATE`
+locks, validating contract-service correspondence, write permissions, active contract
+state, resolved operational orders, final meter reading (`Termination Final` via `Meter Reading`),
+and settlement verification when suspended; `Service Status Cycle` closes its own open
+executed orders (`Closed by Termination`), and `Contract Service` records its own
+`Terminated` status and history (`prepare_service_termination` / `complete_service_termination`).
 A policy lookup with no revision covering the requested date raises an explicit error.
 Cutting or terminating a service does not suspend or close
 the parent `Service Contract`.
@@ -508,7 +514,7 @@ report queries `Service Status Cycle`.
 ## Institutional Settings and telephone capture
 
 `Institutional Settings` (`Configuración institucional` in Spanish) is the
-administrative Single of Governance,
+administrative Single of Service Management,
 restricted to System Manager with native `Version` change tracking. Its four
 child tables manage weekly hours (`weekly_hours`), date exceptions
 (`calendar_exceptions`), exceptional intervals (`exception_hours`), and
@@ -523,7 +529,7 @@ replacement interval, and mandatory `internal_reason`, `Open`), and
 Extraordinary Closure (date and mandatory `internal_reason`, `Closed`).
 `public_reason` stays empty and any public exception reason is rejected.
 Dialogs mark the document dirty and refresh the section; only saving the
-Single persists changes. `qota.governance.institutional` validates the native settings using
+Single persists changes. `qota.service_management.institutional` validates the native settings using
 `America/Tegucigalpa`; external publishable projections live in the bridge.
 
 `qota/phones.py` provides the ISO region catalog (`phonenumbers` / `pycountry`
@@ -545,7 +551,7 @@ every creation uses the full form and backend validation.
 `default_phone_region` on `Institutional Settings` starts empty and only
 preloads the region on new captures via `qota/public/js/phone_capture.js`. The
 controlled historical region assignment in
-`qota/governance/phone_region_assignment.py` requires System Manager, read and
+`qota/service_management/phone_region_assignment.py` requires System Manager, read and
 write permissions on `Institutional Settings` and `Subscriber`, a saved
 default region, a 10-minute preview token, and explicit confirmation. It
 assigns only missing regions without invoking `Subscriber.save` or altering
@@ -557,8 +563,8 @@ the nine native Qota domain roles without the `QOTA` prefix (`Governance Manager
 `Billing Manager`, `Billing User`, `Collections Manager`, `Collections User`,
 `Treasury Manager`, `Treasury User`, `Auditor`), the unique native `Connection` and
 `Reconnection` `Service Charge Type` records, the `Service Status Cycle` and
-`Water Issue Report` links inside Operations on the `Subscribers` sidebar,
-the Institutional Settings link in Settings, and the `Governance` dock title.
+`Service Incident Report` links inside Operations on the `Service Management` sidebar,
+the Institutional Settings link in Settings, and the `Service Management` dock title.
 A later run leaves already correct roles and sidebars unchanged. Install and
 migrate do not export site layouts to source.
 
@@ -594,10 +600,8 @@ declaring any `VOLUME` instructions. Persistence for `sites` and `logs` is
 configured by the operator in Docker Compose with deployment-chosen volume
 names. Compiled assets are built during image creation and moved from
 `sites/assets` to `/home/frappe/frappe-bench/assets` inside the image. Derived
-images (such as `qota-private`) inherit `ENTRYPOINT` and `CMD` unless
-overridden, and can install Messaging and `qota_preset` across separate or
-combined `RUN` instructions before running `bench build` and replacing
-`/home/frappe/frappe-bench/assets`, leaving no divergent tree in `sites`.
+images inherit `ENTRYPOINT` and `CMD` unless they override them and are
+responsible for their own app integration and assets.
 
 At container startup, `/usr/local/bin/main-entrypoint.sh` inspects
 `sites/assets` for type, mountpoints, and legacy asset safety, refuses
@@ -627,7 +631,10 @@ Spanish translation CSVs are retired.
 - `qota/locale/main.pot` is generated strictly via `bench generate-pot-file --app qota`
   and must never be edited manually; fix unextracted active UI strings in Qota
   source files (`_()`, `__()` or `N_()`).
-- Mandatory Spanish terminology in `qota/locale/es.po`: `Premises` → `Inmueble`
+- Mandatory Spanish terminology in `qota/locale/es.po`: `Service Management` →
+  `Gestión de servicios`, `Billing` → `Facturación`, `Collections` / `Collection` →
+  `Cobranza`, `Expenditures` → `Egresos`, `Services` → `Servicios`, `Operations` →
+  `Operaciones`, `Benefits` → `Beneficios`, `Premises` → `Inmueble`
   (`0` occurrences of `Predio`/`Predios`), `Period` → `Período`, `Billing Period`
   → `Período de facturación`, `Subscriber` → `Abonado`, `Service Contract` →
   `Contrato de servicio`, `Contract Service` → `Servicio contratado`, `Monthly Bill`

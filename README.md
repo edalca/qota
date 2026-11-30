@@ -1,6 +1,6 @@
 ### Qota
 
-Community water board management and billing system
+Service administration and billing system
 
 ### Installation
 
@@ -71,7 +71,7 @@ creation. For a new site, the job requires `DB_HOST`, `DB_ROOT_PASSWORD`, and
 connect with the site database user.
 
 Set `INSTALL_APPS` to a space-separated list in installation order. It defaults
-to `qota`. A derived image can use `INSTALL_APPS="qota messaging qota_preset"`.
+to `qota`. Qota runs with Frappe alone.
 The job checks that the apps are available and passes them to `bench new-site`.
 It selects the new site and enables its scheduler. If creation is interrupted
 and leaves a site directory, the job reports the incomplete provisioning.
@@ -105,23 +105,10 @@ When upgrading from an older deployment:
   Directories containing any unrecognized files or folders, or non-directory
   entries, are left untouched with an error.
 
-Derived images (such as `qota-private`) can extend this image with Messaging
-and `qota_preset`. Because the base image declares no `VOLUME` instructions,
-changes across separate `RUN` instructions persist normally during `docker
-build`, and derived images inherit `ENTRYPOINT` and `CMD` unless they
-explicitly override them. Install the additional apps, build all assets, and
-replace `/home/frappe/frappe-bench/assets` with the newly compiled
-`sites/assets` (leaving no second asset tree under `sites/`):
-
-```dockerfile
-FROM edalca/qota:latest
-
-RUN bench get-app messaging <MESSAGING_REPO> --branch <BRANCH> --skip-assets
-RUN bench get-app qota_preset <QOTA_PRESET_REPO> --branch <BRANCH> --skip-assets
-RUN bench build \
-    && rm -rf /home/frappe/frappe-bench/assets \
-    && mv /home/frappe/frappe-bench/sites/assets /home/frappe/frappe-bench/assets
-```
+Derived images inherit `ENTRYPOINT` and `CMD` unless they override them.
+Additional apps are responsible for compatibility with the Qota interfaces
+they consume. When building derived assets, keep a single asset tree under
+`/home/frappe/frappe-bench/assets`.
 
 ### Contributing
 

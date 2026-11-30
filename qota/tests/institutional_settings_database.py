@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 import frappe
 
-from qota.governance import institutional as office
+from qota.service_management import institutional as office
 from qota.tests.institutional_settings import configuration, exception, location
 
 CHILDREN = {
@@ -70,9 +70,9 @@ class InstitutionalDatabaseTests(unittest.TestCase):
 		meta = frappe.get_meta(office.SETTINGS)
 		self.assertTrue(meta.issingle)
 		self.assertTrue(meta.track_changes)
-		self.assertEqual(meta.module, "Governance")
+		self.assertEqual(meta.module, "Service Management")
 		source = frappe.get_file_json(frappe.get_app_path(
-			"qota", "governance", "doctype", "institutional_settings", "institutional_settings.json"))
+			"qota", "service_management", "doctype", "institutional_settings", "institutional_settings.json"))
 		self.assertEqual([(row["role"], row["read"], row["write"], row["create"]) for row in source["permissions"]],
 			[("System Manager", 1, 1, 1)])
 		self.assertIn(("System Manager", 1, 1, 1), {(p.role, p.read, p.write, p.create) for p in meta.permissions})
@@ -250,7 +250,7 @@ class InstitutionalDatabaseTests(unittest.TestCase):
 
 	def test_calendar_surface_schema_and_server_clock_permissions(self):
 		from datetime import datetime, timezone
-		from qota.governance.doctype.institutional_settings.institutional_settings import calendar_context
+		from qota.service_management.doctype.institutional_settings.institutional_settings import calendar_context
 		meta = frappe.get_meta(office.SETTINGS)
 		self.assertEqual([f.label for f in meta.fields if f.fieldtype == "Tab Break"], ["Office Hours", "Office Location"])
 		self.assertEqual(meta.get_field("calendar_exceptions_html").fieldtype, "HTML")

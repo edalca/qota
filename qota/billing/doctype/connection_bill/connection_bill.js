@@ -4,11 +4,11 @@
 frappe.ui.form.on("Connection Bill", {
 	setup(frm) {
 		frm.set_query("premises", () => ({
-			query: "qota.governance.doctype.premises.premises.premises_search",
+			query: "qota.service_management.doctype.premises.premises.premises_search",
 			filters: { status: "Active", docstatus: 0 },
 		}));
 		frm.set_query("service_contract", () => ({
-			query: "qota.governance.doctype.service_contract.service_contract.service_contract_query",
+			query: "qota.service_management.doctype.service_contract.service_contract.service_contract_query",
 			filters: { status: "Active", docstatus: 1 },
 		}));
 		frm.set_query("contract_service", () => ({

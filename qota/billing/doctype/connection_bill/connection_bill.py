@@ -11,12 +11,12 @@ from frappe.utils import cint, today
 from qota.billing.doctype.service_charge_rate.service_charge_rate import (
 	resolve_and_validate_charge_amount,
 )
-from qota.billing.doctype.service_charge_type.service_charge_type import get_native_charge_type
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
 	clear_and_delete_debt,
 	make_debt_ledger_entry,
 )
-from qota.governance.contract_closure import get_currency_quantum, to_decimal
+from qota.common.money import get_currency_quantum, to_decimal
+from qota.service_management.doctype.service_charge_type.service_charge_type import get_native_charge_type
 
 
 ELIGIBLE_CS_STATUSES = ("Pending Activation", "Active", "Suspended")

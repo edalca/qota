@@ -1,0 +1,24 @@
+{
+ "doctype": "Workspace",
+ "name": "Billing",
+ "label": "Billing",
+ "title": "Billing",
+ "module": "Billing",
+ "app": "qota",
+ "public": 1,
+ "is_hidden": 0,
+ "hide_custom": 0,
+ "content": "[{\"id\":\"billing-continuity-monitor\",\"type\":\"custom_block\",\"data\":{\"custom_block_name\":\"Billing Continuity Monitor\",\"col\":12}}]",
+ "custom_blocks": [
+  {
+   "label": "Billing Continuity Monitor",
+   "custom_block_name": "Billing Continuity Monitor"
+  }
+ ],
+ "charts": [],
+ "number_cards": [],
+ "shortcuts": [],
+ "links": [],
+ "quick_lists": [],
+ "roles": []
+}

@@ -1,7 +1,7 @@
 app_name = "qota"
 app_title = "Qota"
 app_publisher = "Edwin Carrillo"
-app_description = "Community water board management and billing system"
+app_description = "Service administration and billing system"
 app_icon = "fa fa-th"
 app_color = "#00a8b5"
 app_email = "edwinalonso162@hotmail.com"
@@ -156,10 +156,10 @@ doc_events = {
 			"qota.billing.doctype.service_charge.service_charge.on_automatic_monthly_advance_settlement",
 		],
 		"after_insert": [
-			"qota.governance.doctype.service_status_cycle.service_status_cycle.on_debt_ledger_entry_changed",
+			"qota.service_management.doctype.service_status_cycle.service_status_cycle.on_debt_ledger_entry_changed",
 		],
 		"on_update": [
-			"qota.governance.doctype.service_status_cycle.service_status_cycle.on_debt_ledger_entry_changed",
+			"qota.service_management.doctype.service_status_cycle.service_status_cycle.on_debt_ledger_entry_changed",
 			"qota.collections.doctype.debt_refinancing.debt_refinancing.sync_refinancing_on_dle_update",
 		],
 	},

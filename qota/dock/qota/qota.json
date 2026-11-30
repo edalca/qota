@@ -8,7 +8,7 @@
   {
    "added": 1,
    "hidden": 0,
-   "icon": "collection-cash-duotone",
+   "icon": "collections-wallet-duotone",
    "link_to": "Collection",
    "link_type": "Sidebar",
    "title": "Collection"
@@ -16,7 +16,7 @@
   {
    "added": 1,
    "hidden": 0,
-   "icon": "billing-drop-duotone",
+   "icon": "billing-invoice-duotone",
    "link_to": "Billing",
    "link_type": "Sidebar",
    "title": "Billing"
@@ -24,10 +24,10 @@
   {
    "added": 1,
    "hidden": 0,
-   "icon": "subscribers-card-duotone",
-   "link_to": "Subscribers",
+   "icon": "service-management-portfolio-duotone",
+   "link_to": "Service Management",
    "link_type": "Sidebar",
-   "title": "Governance"
+   "title": "Service Management"
   },
   {
    "added": 1,

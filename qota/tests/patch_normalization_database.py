@@ -61,9 +61,9 @@ class MigrationDatabaseTests(unittest.TestCase):
         dock=frappe.get_doc('Dock','qota')
         dock.append('items',dict(added=1,icon='settings',link_type='Sidebar',link_to='Billing',title='Custom title',hidden=1))
         for row in dock.items:
-            if row.link_to=='Subscribers':row.title='Subscribers'
+            if row.link_to=='Service Management':row.title='Subscribers'
         setup._save_navigation(dock)
-        sidebar=frappe.get_doc('Sidebar','Subscribers')
+        sidebar=frappe.get_doc('Sidebar','Service Management')
         sidebar.items=[r for r in sidebar.items if r.link_to!='Institutional Settings']
         sidebar.append('items',dict(type='Link',link_type='DocType',link_to='Subscriber',label='Custom link'))
         setup._save_navigation(sidebar)
@@ -71,11 +71,11 @@ class MigrationDatabaseTests(unittest.TestCase):
         setup.ensure_navigation();setup.ensure_navigation()
         self.assertEqual(frappe.flags.in_import,previous)
         dock=frappe.get_doc('Dock','qota')
-        sub_row=next(r for r in dock.items if r.link_to=='Subscribers')
-        self.assertEqual(sub_row.title,'Governance')
+        sub_row=next(r for r in dock.items if r.link_to=='Service Management')
+        self.assertEqual(sub_row.title,'Service Management')
         self.assertTrue(any(r.title=='Custom title' and r.hidden==1 for r in dock.items))
         self.assertFalse(any(r.link_to in ('Conversations','Communications') for r in dock.items))
-        sidebar=frappe.get_doc('Sidebar','Subscribers')
+        sidebar=frappe.get_doc('Sidebar','Service Management')
         self.assertEqual(sum(r.link_to=='Institutional Settings' for r in sidebar.items),1)
         self.assertTrue(any(r.label=='Custom link' for r in sidebar.items))
 

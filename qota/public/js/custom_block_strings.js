@@ -15,3 +15,4 @@ __("Subscriber");
 __("Period");
 __("Total items:");
 __("Missing debt records for open years.");
+__("Service Management Dashboard");

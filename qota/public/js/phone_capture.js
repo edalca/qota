@@ -3,7 +3,7 @@ frappe.provide("qota.phone_capture");
 qota.phone_capture = {
 	async setup(frm, fields) {
 		const response = await frappe.call({
-			method: "qota.governance.phone_capture.capture_options", type: "POST",
+			method: "qota.service_management.phone_capture.capture_options", type: "POST",
 			args: { doctype: frm.doctype },
 		});
 		const options = response.message;
@@ -32,7 +32,7 @@ qota.phone_capture = {
 	async warning(frm, fields) {
 		if (frm.is_new()) return;
 		const { message } = await frappe.call({
-			method: "qota.governance.phone_capture.inspect_capture", type: "POST",
+			method: "qota.service_management.phone_capture.inspect_capture", type: "POST",
 			args: { doctype: frm.doctype, name: frm.docname },
 		});
 		frm.dashboard.clear_headline();
@@ -56,7 +56,7 @@ qota.phone_capture = {
 		const region = frm.doc[fields.region];
 		if (!national || !region) return;
 		const { message } = await frappe.call({
-			method: "qota.governance.phone_capture.preview_capture", type: "POST",
+			method: "qota.service_management.phone_capture.preview_capture", type: "POST",
 			args: { doctype: frm.doctype, region, national },
 		});
 		if (national !== frm.doc[fields.national] || region !== frm.doc[fields.region]) return;

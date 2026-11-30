@@ -8,7 +8,7 @@ import unittest
 from datetime import date, datetime, time, timedelta, timezone
 from unittest.mock import patch
 
-from qota.governance import institutional as office
+from qota.service_management import institutional as office
 
 DAY = date(2026, 10, 12)
 

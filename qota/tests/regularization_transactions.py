@@ -62,7 +62,7 @@ class RegularizationTransactions(unittest.TestCase):
 		return contract, self.attach_service(contract.name, model)
 
 	def attach_service(self, contract, model):
-		from qota.governance.doctype.contract_service.contract_service import activate_service
+		from qota.service_management.doctype.contract_service.contract_service import activate_service
 
 		service = frappe.get_doc({
 			"doctype": "Contract Service", "service_contract": contract, "service_type": model.service_type,
@@ -130,8 +130,7 @@ class RegularizationTransactions(unittest.TestCase):
 		self.assertEqual(get_contract_available_credit_balance(contract.name), 0)
 
 	def test_regularization_and_closure_serialize_without_reopening_contract(self):
-		from qota.governance.doctype.contract_service.contract_service import terminate_service
-		from qota.governance.doctype.service_contract.service_contract import close_contract
+		from qota.service_management.doctype.service_contract.service_contract import close_contract, terminate_service
 
 		contract, service, _type = self._make_contract_with_service(300)
 		bill, _debt = self._make_monthly_dle(contract.name)
@@ -246,7 +245,7 @@ class RegularizationTransactions(unittest.TestCase):
 		self.assertEqual(frappe.db.get_value("Payment Receipt", receipt, "docstatus"), 1)
 
 	def test_price_reduction_creates_credit_after_advance_or_credit_settlement(self):
-		from qota.governance.doctype.contract_service.contract_service import suspend_service
+		from qota.service_management.doctype.contract_service.contract_service import suspend_service
 
 		contract, service, _type = self._make_contract_with_service(300)
 		self._deposit_advance(contract.name, 300)
@@ -374,7 +373,7 @@ class RegularizationTransactions(unittest.TestCase):
 
 	def test_reduction_updates_open_mora_and_preserves_operational_cycle_status(self):
 		from qota.billing.doctype.service_charge.service_charge import project_monthly_bill_late_surcharges
-		from qota.governance.doctype.service_status_cycle.service_status_cycle import execute_suspension
+		from qota.service_management.doctype.service_status_cycle.service_status_cycle import execute_suspension
 
 		contract, service, _type = self._make_contract_with_service(300, late_surcharge=True)
 		bill, debt = self._make_monthly_dle(contract.name)
@@ -491,9 +490,8 @@ class RegularizationTransactions(unittest.TestCase):
 
 	def test_credit_and_debt_cent_block_closure_until_settled_by_receipt(self):
 		from qota.common.dates import local_today
-		from qota.governance.contract_closure import evaluate_contract_closure
-		from qota.governance.doctype.contract_service.contract_service import terminate_service
-		from qota.governance.doctype.service_contract.service_contract import close_contract
+		from qota.service_management.contract_closure import evaluate_contract_closure
+		from qota.service_management.doctype.service_contract.service_contract import close_contract, terminate_service
 
 		contract, service, _type = self._make_contract_with_service(300)
 		jan_bill, _ = self._make_monthly_dle(contract.name)
@@ -525,9 +523,8 @@ class RegularizationTransactions(unittest.TestCase):
 
 	def test_monthly_advance_cent_blocks_closure_until_authorized_refund(self):
 		from qota.common.dates import local_today
-		from qota.governance.contract_closure import evaluate_contract_closure
-		from qota.governance.doctype.contract_service.contract_service import terminate_service
-		from qota.governance.doctype.service_contract.service_contract import close_contract
+		from qota.service_management.contract_closure import evaluate_contract_closure
+		from qota.service_management.doctype.service_contract.service_contract import close_contract, terminate_service
 
 		contract, service, _type = self._make_contract_with_service(Decimal("0.01"))
 		self._deposit_advance(contract.name, 0.01)
@@ -550,8 +547,7 @@ class RegularizationTransactions(unittest.TestCase):
 		from unittest.mock import patch
 
 		from qota.billing.doctype.billing_regularization import billing_regularization as workflow
-		from qota.governance.doctype.contract_service.contract_service import terminate_service
-		from qota.governance.doctype.service_contract.service_contract import close_contract
+		from qota.service_management.doctype.service_contract.service_contract import close_contract, terminate_service
 
 		valid, model, _type = self._make_contract_with_service(300)
 		ambiguous, _ = self.use_shared_rate(model)
@@ -672,7 +668,7 @@ class RegularizationTransactions(unittest.TestCase):
 		from qota.billing.report.billing_and_collections.billing_and_collections import get_data as billing_report
 		from qota.collections.doctype.payment_receipt.payment_receipt import get_receipt_context
 		from qota.collections.report.aging_report.aging_report import get_data as aging_report
-		from qota.governance.doctype.service_status_cycle.service_status_cycle import evaluate_service_suspension_eligibility
+		from qota.service_management.doctype.service_status_cycle.service_status_cycle import evaluate_service_suspension_eligibility
 
 		contract, service, service_type = self._make_contract_with_service(300, late_surcharge=True)
 		first, _ = self._make_monthly_dle(contract.name)
@@ -776,7 +772,7 @@ class RegularizationTransactions(unittest.TestCase):
 		from uuid import uuid4
 
 		from qota.billing.doctype.billing_regularization.billing_regularization import execute_regularization_contract
-		from qota.governance.doctype.contract_service.contract_service import activate_service
+		from qota.service_management.doctype.contract_service.contract_service import activate_service
 
 		seed_contract, seed_svc, service_type = self._make_contract_with_service(100, late_surcharge=late_surcharge)
 		party = frappe.db.get_value("Service Contract", seed_contract.name, "subscriber")
@@ -1216,7 +1212,7 @@ class RegularizationTransactions(unittest.TestCase):
 		c_notice, _, _ = self._make_contract_with_service(300)
 		bill_notice, _debt_notice = self._make_monthly_dle(c_notice.name)
 		self.prepare(bill_notice, Decimal("0.01")).submit()
-		template = frappe.read_file(frappe.get_app_path("qota", "governance", "print_format", "delinquency_notice", "delinquency_notice.html"))
+		template = frappe.read_file(frappe.get_app_path("qota", "service_management", "print_format", "delinquency_notice", "delinquency_notice.html"))
 		rendered = frappe.render_template(template, {"doc": frappe.get_doc("Service Contract", c_notice.name)})
 		self.assertIn("0.01", rendered)
 		self.assertIn("299.99", rendered)
@@ -1268,3 +1264,33 @@ class RegularizationTransactions(unittest.TestCase):
 		finally:
 			frappe.db.set_single_value("Billing Settings", "regularization_charge_mode", "Per Period")
 			frappe.db.commit()
+
+	def test_customer_statement_requires_service_contract_and_reconciles(self):
+		from frappe.desk.query_report import run as run_query_report
+
+		from qota.collections.report.customer_statement.customer_statement import execute as customer_statement
+
+		prev_lang = getattr(frappe.local, "lang", "en")
+		try:
+			for lang, expected in (
+				("en", "Service Contract is required"),
+				("es", "El contrato de servicio es obligatorio"),
+			):
+				frappe.local.lang = lang
+				for invalid_filters in (None, {}, {"service_contract": ""}, {"service_contract": "   "}):
+					with self.assertRaisesRegex(frappe.ValidationError, expected):
+						customer_statement(invalid_filters)
+				with self.assertRaisesRegex(frappe.ValidationError, expected):
+					run_query_report("Customer Statement", filters={})
+
+			frappe.local.lang = "en"
+			contract, _service, _service_type = self._make_contract_with_service(125)
+			self._make_monthly_dle(contract.name)
+			cols, rows, _msg, _chart, summary = customer_statement({"service_contract": contract.name})
+			self.assertTrue(cols)
+			self.assertEqual(len(rows), 1)
+			self.assertEqual(rows[-1]["balance"], 125.0)
+			emitted = next(item["value"] for item in summary if item["label"] == "Emitted Debt Balance")
+			self.assertEqual(emitted, 125.0)
+		finally:
+			frappe.local.lang = prev_lang

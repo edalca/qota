@@ -1,0 +1,475 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "STPR-.YY.-.#####",
+ "creation": "2026-11-24 12:20:00",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "general_tab",
+  "service_type",
+  "revision_number",
+  "status",
+  "column_break_meta",
+  "effective_from",
+  "effective_to",
+  "billing_tab",
+  "allow_discounts",
+  "column_break_billing",
+  "incomplete_period_policy",
+  "incomplete_period_threshold_days",
+  "operational_tab",
+  "operational_policies_section",
+  "is_suspendable",
+  "arrears_section",
+  "allow_suspension_for_arrears",
+  "min_overdue_monthly_count",
+  "min_overdue_monthly_amount",
+  "column_break_arrears",
+  "allow_suspension_for_refinancing_arrears",
+  "min_overdue_refinancing_count",
+  "min_overdue_refinancing_amount",
+  "other_reasons_section",
+  "allow_suspension_on_request",
+  "column_break_other_reasons",
+  "allow_suspension_for_infraction",
+  "suspension_schedule_section",
+  "grace_period_days",
+  "min_suspension_notice_days",
+  "column_break_suspension_schedule",
+  "allowed_suspension_weekdays",
+  "requires_technical_cut",
+  "reconnection_schedule_section",
+  "allowed_reconnection_weekdays",
+  "column_break_reconnection_schedule",
+  "requires_technical_reconnection",
+  "late_payment_charges_section",
+  "enable_late_payment_charges",
+  "late_payment_grace_days",
+  "late_payment_max_days",
+  "column_break_late_payment",
+  "late_payment_calculation_method",
+  "late_payment_charge_type",
+  "policy_history_tab",
+  "supersedes_revision",
+  "superseded_by",
+  "column_break_audit",
+  "recorded_by",
+  "recorded_at",
+  "change_reason"
+ ],
+ "fields": [
+  {
+   "fieldname": "general_tab",
+   "fieldtype": "Tab Break",
+   "label": "General"
+  },
+  {
+   "fieldname": "service_type",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Service Type",
+   "options": "Service Type",
+   "read_only": 1,
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "revision_number",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Revision Number",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "default": "Active",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Status",
+   "options": "Active\nSuperseded",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_meta",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "effective_from",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Effective From",
+   "read_only": 1,
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "effective_to",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Effective To",
+   "read_only": 1
+  },
+  {
+   "fieldname": "billing_tab",
+   "fieldtype": "Tab Break",
+   "label": "Billing"
+  },
+  {
+   "default": "0",
+   "fieldname": "allow_discounts",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Allow Social/Legal Discounts",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_billing",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "incomplete_period_policy",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Incomplete Period Policy",
+   "options": "Full Charge\nProportional\nMinimum Days Threshold\nProportional With Full Threshold",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "incomplete_period_threshold_days",
+   "fieldtype": "Int",
+   "label": "Minimum Threshold Days",
+   "read_only": 1,
+   "depends_on": "eval:['Minimum Days Threshold', 'Proportional With Full Threshold'].includes(doc.incomplete_period_policy)"
+  },
+  {
+   "fieldname": "operational_tab",
+   "fieldtype": "Tab Break",
+   "label": "Suspension & Reconnection"
+  },
+  {
+   "fieldname": "operational_policies_section",
+   "fieldtype": "Section Break",
+   "label": "Suspension Eligibility"
+  },
+  {
+   "default": "1",
+   "fieldname": "is_suspendable",
+   "fieldtype": "Check",
+   "label": "Is Suspendable",
+   "read_only": 1
+  },
+  {
+   "fieldname": "arrears_section",
+   "fieldtype": "Section Break",
+   "label": "Suspension for Arrears"
+  },
+  {
+   "default": "1",
+   "fieldname": "allow_suspension_for_arrears",
+   "fieldtype": "Check",
+   "label": "Allow Suspension for Monthly Arrears",
+   "read_only": 1
+  },
+  {
+   "default": "2",
+   "fieldname": "min_overdue_monthly_count",
+   "fieldtype": "Int",
+   "label": "Min Overdue Monthly Bills",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "min_overdue_monthly_amount",
+   "fieldtype": "Currency",
+   "label": "Min Overdue Monthly Amount",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_arrears",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "1",
+   "fieldname": "allow_suspension_for_refinancing_arrears",
+   "fieldtype": "Check",
+   "label": "Allow Suspension for Refinancing Arrears",
+   "read_only": 1
+  },
+  {
+   "default": "1",
+   "fieldname": "min_overdue_refinancing_count",
+   "fieldtype": "Int",
+   "label": "Min Overdue Refinancing Installments",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "min_overdue_refinancing_amount",
+   "fieldtype": "Currency",
+   "label": "Min Overdue Refinancing Amount",
+   "read_only": 1
+  },
+  {
+   "fieldname": "other_reasons_section",
+   "fieldtype": "Section Break",
+   "label": "Other Suspension Reasons"
+  },
+  {
+   "default": "1",
+   "fieldname": "allow_suspension_on_request",
+   "fieldtype": "Check",
+   "label": "Allow Suspension on Subscriber Request",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_other_reasons",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "1",
+   "fieldname": "allow_suspension_for_infraction",
+   "fieldtype": "Check",
+   "label": "Allow Suspension for Infraction",
+   "read_only": 1
+  },
+  {
+   "fieldname": "suspension_schedule_section",
+   "fieldtype": "Section Break",
+   "label": "Suspension Scheduling"
+  },
+  {
+   "default": "0",
+   "fieldname": "grace_period_days",
+   "fieldtype": "Int",
+   "label": "Grace Period (Days)",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "min_suspension_notice_days",
+   "fieldtype": "Int",
+   "label": "Min Suspension Notice (Days)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_suspension_schedule",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "allowed_suspension_weekdays",
+   "fieldtype": "Table MultiSelect",
+   "label": "Allowed Suspension Weekdays",
+   "read_only": 1,
+   "options": "Service Policy Weekday",
+   "description": "Leave empty to allow any day of the week."
+  },
+  {
+   "default": "1",
+   "fieldname": "requires_technical_cut",
+   "fieldtype": "Check",
+   "label": "Requires Technical Cut",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reconnection_schedule_section",
+   "fieldtype": "Section Break",
+   "label": "Reconnection Scheduling"
+  },
+  {
+   "fieldname": "allowed_reconnection_weekdays",
+   "fieldtype": "Table MultiSelect",
+   "label": "Allowed Reconnection Weekdays",
+   "read_only": 1,
+   "options": "Service Policy Weekday",
+   "description": "Leave empty to allow any day of the week."
+  },
+  {
+   "fieldname": "column_break_reconnection_schedule",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "1",
+   "fieldname": "requires_technical_reconnection",
+   "fieldtype": "Check",
+   "label": "Requires Technical Reconnection",
+   "read_only": 1
+  },
+  {
+   "fieldname": "late_payment_charges_section",
+   "fieldtype": "Section Break",
+   "label": "Late Payment Charges"
+  },
+  {
+   "default": "0",
+   "fieldname": "enable_late_payment_charges",
+   "fieldtype": "Check",
+   "label": "Enable Late Payment Charges",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "late_payment_grace_days",
+   "fieldtype": "Int",
+   "label": "Late Payment Grace Days",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "late_payment_max_days",
+   "fieldtype": "Int",
+   "label": "Late Payment Max Days",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_late_payment",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "late_payment_calculation_method",
+   "fieldtype": "Select",
+   "label": "Late Payment Calculation Method",
+   "options": "\nDaily Fixed Amount\nDaily Percentage",
+   "read_only": 1
+  },
+  {
+   "fieldname": "late_payment_charge_type",
+   "fieldtype": "Link",
+   "label": "Late Payment Charge Type",
+   "options": "Service Charge Type",
+   "read_only": 1
+  },
+  {
+   "fieldname": "policy_history_tab",
+   "fieldtype": "Tab Break",
+   "label": "Policy History"
+  },
+  {
+   "fieldname": "supersedes_revision",
+   "fieldtype": "Link",
+   "label": "Supersedes Revision",
+   "options": "Service Type Policy Revision",
+   "read_only": 1
+  },
+  {
+   "fieldname": "superseded_by",
+   "fieldtype": "Link",
+   "label": "Superseded By",
+   "options": "Service Type Policy Revision",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_audit",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "recorded_by",
+   "fieldtype": "Link",
+   "label": "Recorded By",
+   "options": "User",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "recorded_at",
+   "fieldtype": "Datetime",
+   "label": "Recorded At",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "change_reason",
+   "fieldtype": "Small Text",
+   "label": "Change Reason",
+   "read_only": 1,
+   "reqd": 1
+  }
+ ],
+ "in_create": 1,
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-11-26 22:50:00.000000",
+ "modified_by": "Administrator",
+ "module": "Service Management",
+ "name": "Service Type Policy Revision",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance Manager"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Governance User"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing Manager"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Billing User"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections Manager"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections User"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Auditor"
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "revision_number",
+ "sort_order": "DESC",
+ "states": [
+  {
+   "color": "Green",
+   "title": "Active"
+  },
+  {
+   "color": "Gray",
+   "title": "Superseded"
+  }
+ ],
+ "track_changes": 1
+}

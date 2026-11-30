@@ -10,8 +10,8 @@ from unittest.mock import patch
 import frappe
 from frappe.client import insert as api_insert, set_value as api_set_value
 
-from qota.governance import phone_capture as capture
-from qota.governance import phone_region_assignment as assignment
+from qota.service_management import phone_capture as capture
+from qota.service_management import phone_region_assignment as assignment
 from qota.phones import validate_phone
 from qota.tests.phones import example
 
@@ -190,7 +190,7 @@ class PhoneDatabaseTests(unittest.TestCase):
 		invalids=[self.historical('123456789'),self.historical('223456789'),self.historical('323456789')]
 		confirmed=self.historical(example('US'),'US')
 		before={name:frappe.get_doc('Subscriber',name).as_dict() for name in [valid,*invalids,confirmed]}
-		with patch.object(assignment,'_pending',self.scoped_pending),patch('qota.governance.doctype.subscriber.subscriber.Subscriber.save',side_effect=AssertionError('No ordinary saves')):
+		with patch.object(assignment,'_pending',self.scoped_pending),patch('qota.service_management.doctype.subscriber.subscriber.Subscriber.save',side_effect=AssertionError('No ordinary saves')):
 			review=assignment.preview_assignment();self.assertEqual((review['eligible'],review['valid'],review['invalid']),(4,1,3))
 			with self.assertRaises(frappe.ValidationError):assignment.apply_assignment(review['token'],False)
 			result=assignment.apply_assignment(review['token'],True)
@@ -247,10 +247,10 @@ class PhoneDatabaseTests(unittest.TestCase):
 			f='primary_phone_'+suffix;meta=frappe.get_meta('Subscriber').get_field(f)
 			self.assertEqual(meta.length,length);self.assertFalse(meta.unique)
 			self.assertTrue(frappe.db.has_column('Subscriber',f))
-		menu=frappe.get_doc('Sidebar','Subscribers')
-		self.assertEqual(menu.items[-1].label,'Institutional Settings');self.assertEqual(menu.items[-1].link_to,'Institutional Settings');self.assertFalse(menu.items[-1].child)
-		dock=frappe.get_doc('Dock','qota');item=next(i for i in dock.items if i.link_to=='Subscribers')
-		self.assertEqual(item.title,'Governance')
+		menu=frappe.get_doc('Sidebar','Service Management')
+		self.assertEqual(menu.items[-1].label,'Institutional Settings');self.assertEqual(menu.items[-1].link_to,'Institutional Settings');self.assertTrue(menu.items[-1].child)
+		dock=frappe.get_doc('Dock','qota');item=next(i for i in dock.items if i.link_to=='Service Management')
+		self.assertEqual(item.title,'Service Management')
 		for lang,expected in [('en','Institutional Settings'),('es','Configuración institucional')]:
 			frappe.local.lang=lang;self.assertEqual(frappe._('Institutional Settings'),expected)
 

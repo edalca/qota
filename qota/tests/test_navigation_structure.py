@@ -1,0 +1,61 @@
+"""Verify the shipped Desk navigation and ownership of its visible entries."""
+import json
+import re
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+def load(path):
+    return json.loads((ROOT / path).read_text())
+
+class NavigationStructureTest(unittest.TestCase):
+    def test_dock_points_to_one_module_sidebar(self):
+        dock = load('dock/qota/qota.json')
+        self.assertEqual([r['link_to'] for r in dock['items']],
+                         ['Collection', 'Billing', 'Service Management', 'Expenditures'])
+        sidebar = load('service_management/sidebar/service_management/service_management.json')
+        self.assertEqual((sidebar['name'], sidebar['module']), ('Service Management', 'Service Management'))
+
+    def test_dock_sidebar_and_sprite_icon_coherence(self):
+        dock = load('dock/qota/qota.json')
+        sprite = (ROOT / 'public/icons/icons.svg').read_text()
+        symbol_ids = set(re.findall(r'<symbol\b[^>]*\bid="icon-([^"]+)"', sprite))
+        sidebars = {
+            load(p)['name']: load(p)
+            for p in sorted(ROOT.glob('*/sidebar/*/*.json'))
+        }
+        for item in dock['items']:
+            self.assertEqual(item['link_type'], 'Sidebar')
+            self.assertIn(item['link_to'], sidebars)
+            sidebar = sidebars[item['link_to']]
+            self.assertEqual(sidebar['header_icon'], item['icon'])
+            self.assertIn(item['icon'], symbol_ids)
+
+    def test_sections_and_operational_ownership(self):
+        doc = load('service_management/sidebar/service_management/service_management.json')
+        sections = {'root': []}
+        current = 'root'
+        for row in doc['items']:
+            if row['type'] == 'Section Break':
+                current = row['label']
+                sections[current] = []
+            elif row['type'] == 'Link':
+                sections[current].append(row['link_to'])
+        self.assertEqual(sections['root'], ['Subscriber', 'Premises', 'Service Contract'])
+        self.assertEqual(sections['Operations'], ['Service Status Cycle', 'Service Incident Report', 'Meter Reading'])
+        self.assertEqual(sections['Services'], ['Service Type', 'Service Category', 'Service Rate', 'Service Charge Type', 'Service Charge Rate'])
+        self.assertEqual(sections['Benefits'], ['Discount Rule', 'Benefit Discount'])
+        self.assertNotIn('Contract Service', sum(sections.values(), []))
+        billing = load('billing/sidebar/billing/billing.json')
+        roots = [r['link_to'] for r in billing['items'] if r['type'] == 'Link' and not r.get('child')]
+        self.assertEqual(roots, ['Monthly Bill', 'Billing Regularization', 'Connection Bill', 'Service Charge'])
+        monitor = next(r for r in billing['items'] if r.get('label') == 'Billing Continuity Monitor')
+        self.assertEqual((monitor['link_type'], monitor['link_to']), ('Workspace', 'Billing'))
+
+    def test_billing_workspace_contains_continuity_block(self):
+        workspace = load('billing/workspace/billing/billing.json')
+        self.assertEqual(workspace['name'], 'Billing')
+        self.assertEqual([r['custom_block_name'] for r in workspace['custom_blocks']], ['Billing Continuity Monitor'])
+        content = json.loads(workspace['content'])
+        self.assertEqual([r['data']['custom_block_name'] for r in content if r['type'] == 'custom_block'], ['Billing Continuity Monitor'])

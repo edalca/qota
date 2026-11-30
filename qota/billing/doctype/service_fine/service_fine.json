@@ -91,7 +91,7 @@
    "read_only": 1
   },
   {
-   "description": "This document only charges the fine. The cut is done from Service Suspension in Governance.",
+   "description": "This document only charges the fine. The cut is done from Service Suspension in Service Management.",
    "fieldname": "section_break_description",
    "fieldtype": "Section Break",
    "label": "Misuse"

@@ -5,7 +5,7 @@ frappe.ui.form.on("Service Fine", {
 	setup(frm) {
 		frm.set_query("service_contract", () => {
 			return {
-				query: "qota.governance.doctype.service_contract.service_contract.service_contract_query",
+				query: "qota.service_management.doctype.service_contract.service_contract.service_contract_query",
 				filters: { docstatus: 1 },
 			};
 		});

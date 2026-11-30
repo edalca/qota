@@ -27,11 +27,12 @@ from qota.common.money import get_currency_quantum, to_decimal
 
 def execute(filters=None):
 	filters = filters or {}
-	if not filters.get("service_contract"):
-		return get_columns(), []
+	service_contract = (filters.get("service_contract") or "").strip()
+	if not service_contract:
+		frappe.throw(_("Service Contract is required."))
 
 	columns = get_columns()
-	data, summary = get_data_and_summary(filters)
+	data, summary = get_data_and_summary({**filters, "service_contract": service_contract})
 	return columns, data, None, None, summary
 
 

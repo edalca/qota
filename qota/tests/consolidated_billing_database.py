@@ -13,7 +13,7 @@ from qota.billing.doctype.billing_settings.billing_settings import (
 	change_cycle_start_day,
 	preview_cycle_start_day_change,
 )
-from qota.billing.doctype.benefit_discount.benefit_discount import deactivate_benefit_discount
+from qota.service_management.doctype.benefit_discount.benefit_discount import deactivate_benefit_discount
 from qota.billing.doctype.service_rate.service_rate import end_individual_rate
 from qota.billing.utils import (
 	generate_bills_and_link_advances,
@@ -23,13 +23,13 @@ from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
 	clear_and_delete_debt,
 	make_debt_ledger_entry,
 )
-from qota.governance.doctype.contract_service.contract_service import (
+from qota.service_management.doctype.service_contract.service_contract import terminate_service
+from qota.service_management.doctype.contract_service.contract_service import (
 	activate_service,
 	change_service_plan,
 	suspend_service,
-	terminate_service,
 )
-from qota.governance.doctype.service_type.service_type import record_controlled_historical_policy_revision
+from qota.service_management.doctype.service_type.service_type import record_controlled_historical_policy_revision
 from qota.patches import v16_x_x_migrate_rates_cisterns_and_discounts as rate_migration
 from qota.patches.v16_x_x_migrate_rates_cisterns_and_discounts import PatchError
 
@@ -46,7 +46,12 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		frappe.db.rollback()
 		self.stack = ExitStack()
 		self.stack.enter_context(patch.object(frappe.db, "commit", lambda: None))
-		self.stack.enter_context(patch("frappe.utils.today", side_effect=_fake_today))
+		for module in (
+			"qota.billing.doctype.billing_cycle.billing_cycle",
+			"qota.billing.doctype.monthly_bill.monthly_bill",
+			"qota.billing.utils",
+		):
+			self.stack.enter_context(patch(f"{module}.today", side_effect=_fake_today))
 
 	def tearDown(self):
 		self.stack.close()
@@ -536,7 +541,7 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		self.assertEqual(bill.grand_total, 500.0)
 
 		import json
-		from qota.governance.doctype.service_type.service_type import (
+		from qota.service_management.doctype.service_type.service_type import (
 			get_effective_policy_revision, record_policy_revision,
 		)
 		bill.reload()
@@ -923,7 +928,7 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 			self.assertEqual(bool(out["general_pct_discount_amount"]), name in {c,d,e})
 
 	def test_origin_settlements_installments_and_monetary_precision(self):
-		from qota.governance.contract_closure import get_currency_quantum
+		from qota.common.money import get_currency_quantum
 		from qota.billing.engine import compute_discount_totals
 		from decimal import Decimal
 		contract = self._make_contract(self._make_subscriber(), self._make_premises())

@@ -7,17 +7,17 @@ from unittest.mock import patch
 
 import frappe
 
-from qota.governance.contract_closure import to_decimal
-from qota.governance.doctype.contract_service.contract_service import (
+from qota.common.money import to_decimal
+from qota.service_management.doctype.contract_service.contract_service import (
 	close_previous_history_row,
 	validate_history_sequence,
 )
-from qota.governance.doctype.premises.premises import normalize_location_component
-from qota.governance.doctype.service_type.service_type import (
+from qota.service_management.doctype.premises.premises import normalize_location_component
+from qota.service_management.doctype.service_type.service_type import (
 	resolve_revision_plan,
 	validate_policy_values,
 )
-from qota.governance.doctype.subscriber.subscriber import normalize_id_number
+from qota.service_management.doctype.subscriber.subscriber import normalize_id_number
 
 
 def _fake_throw(msg="", exc=frappe.ValidationError, *args, **kwargs):

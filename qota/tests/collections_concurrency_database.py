@@ -17,7 +17,7 @@ import frappe
 from frappe.utils import add_days, flt, getdate
 
 from qota.billing.doctype.service_charge.service_charge import materialize_monthly_bill_late_surcharges
-from qota.billing.doctype.service_charge_type.service_charge_type import ensure_native_charge_types
+from qota.service_management.doctype.service_charge_type.service_charge_type import ensure_native_charge_types
 from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import (
 	get_contract_advance_balance,
 	get_contract_available_credit_balance,
@@ -27,10 +27,10 @@ from qota.collections.doctype.debt_refinancing.debt_refinancing import (
 	expire_overdue_proposals,
 	generate_due_installments,
 )
-from qota.governance.doctype.contract_service.contract_service import activate_service, terminate_service
-from qota.governance.doctype.service_contract.service_contract import close_contract
-from qota.governance.doctype.service_status_cycle.service_status_cycle import execute_suspension
-from qota.governance.service_policy_weekdays import WEEKDAY_NAMES
+from qota.service_management.doctype.contract_service.contract_service import activate_service
+from qota.service_management.doctype.service_contract.service_contract import close_contract, terminate_service
+from qota.service_management.doctype.service_status_cycle.service_status_cycle import execute_suspension
+from qota.service_management.service_policy_weekdays import WEEKDAY_NAMES
 from qota.collections.doctype.payment_receipt.payment_receipt import get_monthly_advance_periods
 from qota.tests.payments_advances_refinancing_database import PaymentsAdvancesRefinancingDatabaseTests
 

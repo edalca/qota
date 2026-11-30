@@ -26,7 +26,7 @@ from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
 )
 from qota.common.dates import local_today
 from qota.common.money import get_currency_quantum, reconcile_largest_remainder, to_decimal
-from qota.governance.doctype.service_type.service_type import (
+from qota.service_management.doctype.service_type.service_type import (
 	MissingPolicyRevision,
 	get_effective_policy_revision,
 )

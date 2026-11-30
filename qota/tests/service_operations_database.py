@@ -22,17 +22,17 @@ from qota.billing.doctype.service_charge_rate.service_charge_rate import (
 	MissingServiceChargeRate,
 	resolve_service_charge_rate,
 )
-from qota.billing.doctype.service_charge_type.service_charge_type import (
+from qota.service_management.doctype.service_charge_type.service_charge_type import (
 	ensure_native_charge_types,
 	get_native_charge_type,
 )
 from qota.billing.engine import resolve_rate_for_day
-from qota.governance.contract_closure import evaluate_contract_closure
-from qota.governance.doctype.contract_service.contract_service import (
+from qota.service_management.contract_closure import evaluate_contract_closure
+from qota.service_management.doctype.service_contract.service_contract import terminate_service
+from qota.service_management.doctype.contract_service.contract_service import (
 	activate_service,
-	terminate_service,
 )
-from qota.governance.doctype.service_status_cycle.service_status_cycle import (
+from qota.service_management.doctype.service_status_cycle.service_status_cycle import (
 	cancel_scheduled_suspension,
 	create_cycles_by_contract,
 	evaluate_service_suspension_eligibility,
@@ -42,15 +42,15 @@ from qota.governance.doctype.service_status_cycle.service_status_cycle import (
 	issue_reconnection_order,
 	schedule_reconnection,
 )
-from qota.governance.doctype.service_type.service_type import (
+from qota.service_management.doctype.service_type.service_type import (
 	get_effective_policy_revision,
 	record_policy_revision,
 )
-from qota.governance.events import (
+from qota.service_management.events import (
 	register_domain_event_subscriber,
 	unregister_domain_event_subscriber,
 )
-from qota.governance.service_policy_weekdays import WEEKDAY_NAMES
+from qota.service_management.service_policy_weekdays import WEEKDAY_NAMES
 
 
 def connect_local():
@@ -324,7 +324,7 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		rate = self._make_recurring_rate(st.name, category.name, price=175)
 		contract = self._make_contract()
 		service = self._make_contract_service(contract.name, st.name, category.name)
-		self.assertEqual(category.meta.module, "Governance")
+		self.assertEqual(category.meta.module, "Service Management")
 		self.assertEqual(service.service_category, category.name)
 		self.assertEqual(
 			resolve_rate_for_day(
@@ -799,6 +799,11 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		self.assertEqual(cycle2.status, "Cancelled")
 
 	def test_05_reconnection_gate_billing_exclusion_chronology_exception_and_termination(self):
+		frappe.db.set_single_value("Collections Settings", {
+			"available_credit_application": "Automatic",
+			"enable_change_calculation": 0,
+			"require_down_payment": 0,
+		})
 		reconn_type = get_native_charge_type("Reconnection")
 		st_w = self._make_service_type(
 			"WaterGate",
@@ -1085,8 +1090,8 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		self.assertEqual(cycle_req.closure_reference_name, cs_w.name)
 
 	def test_shared_bill_and_refinanced_service_attribution(self):
-		from qota.governance.doctype.service_status_cycle.service_status_cycle import IndeterminateServiceAttribution
-		from qota.governance.report.delinquent_subscribers.delinquent_subscribers import get_data
+		from qota.service_management.doctype.service_status_cycle.service_status_cycle import IndeterminateServiceAttribution
+		from qota.service_management.report.delinquent_subscribers.delinquent_subscribers import get_data
 
 		c = self._make_contract()
 		services = []
@@ -1127,7 +1132,7 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		self.assertFalse(eligible(services[0], add_days(dle.due_date, 2))["eligible"])
 		self.assertEqual(eligible(services[0], add_days(dle.due_date, 3))["metrics"]["monthly_amount"], 140)
 		self.assertFalse(eligible(services[2], "2026-03-02")["eligible"])
-		with patch("qota.governance.report.delinquent_subscribers.delinquent_subscribers.today", return_value="2026-03-02"):
+		with patch("qota.service_management.report.delinquent_subscribers.delinquent_subscribers.today", return_value="2026-03-02"):
 			row, = get_data({"premises": c.premises})
 		self.assertEqual((row["total_outstanding"], row["advance_balance"]), (140, 140))
 		self.assertNotIn("net_outstanding", row)

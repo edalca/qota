@@ -5,7 +5,7 @@ frappe.ui.form.on("Monthly Bill", {
 	onload(frm) {
 		frm.set_query("service_contract", function () {
 			return {
-				query: "qota.governance.doctype.service_contract.service_contract.service_contract_query",
+				query: "qota.service_management.doctype.service_contract.service_contract.service_contract_query",
 				filters: { docstatus: 1, status: ["in", ["Active", "Suspended"]] },
 			};
 		});

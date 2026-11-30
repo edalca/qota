@@ -20,7 +20,7 @@ from qota.billing.doctype.service_charge.service_charge import (
 	materialize_monthly_bill_late_surcharges,
 	project_monthly_bill_late_surcharges,
 )
-from qota.billing.doctype.service_charge_type.service_charge_type import (
+from qota.service_management.doctype.service_charge_type.service_charge_type import (
 	ensure_native_charge_types,
 	get_native_charge_type,
 )
@@ -53,17 +53,17 @@ from qota.common.events import (
 	register_domain_event_subscriber,
 	unregister_domain_event_subscriber,
 )
-from qota.governance.contract_closure import evaluate_contract_closure
-from qota.governance.doctype.contract_service.contract_service import activate_service
-from qota.governance.doctype.service_status_cycle.service_status_cycle import (
+from qota.service_management.contract_closure import evaluate_contract_closure
+from qota.service_management.doctype.contract_service.contract_service import activate_service
+from qota.service_management.doctype.service_status_cycle.service_status_cycle import (
 	evaluate_service_suspension_eligibility,
 	execute_reconnection,
 	execute_suspension,
 	issue_reconnection_order,
 	schedule_reconnection,
 )
-from qota.governance.doctype.service_type.service_type import record_policy_revision
-from qota.governance.service_policy_weekdays import WEEKDAY_NAMES
+from qota.service_management.doctype.service_type.service_type import record_policy_revision
+from qota.service_management.service_policy_weekdays import WEEKDAY_NAMES
 from qota.patches import v16_x_x_migrate_collections_payments_advances_and_refinancings as collections_migration
 
 

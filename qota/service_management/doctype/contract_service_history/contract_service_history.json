@@ -1,0 +1,172 @@
+{
+ "actions": [],
+ "creation": "2026-11-24 12:20:00",
+ "doctype": "DocType",
+ "editable_grid": 0,
+ "engine": "InnoDB",
+ "field_order": [
+  "sequence_no",
+  "event_type",
+  "operational_status",
+  "is_accredited",
+  "column_break_dates",
+  "effective_from",
+  "effective_to",
+  "plan_section",
+  "service_category",
+  "billing_basis",
+  "meter_id",
+  "meter_reading",
+  "reference_section",
+  "reference_doctype",
+  "reference_name",
+  "actor",
+  "recorded_at",
+  "notes"
+ ],
+ "fields": [
+  {
+   "columns": 1,
+   "fieldname": "sequence_no",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Seq.",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "columns": 2,
+   "fieldname": "event_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Event Type",
+   "options": "Registration\nActivation\nSuspension\nReconnection\nCategory Change\nModality Change\nMeter Change\nPlan Change\nTermination\nHistorical Ambiguity",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "columns": 2,
+   "fieldname": "operational_status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Operational Status",
+   "options": "Pending Activation\nActive\nSuspended\nTerminated\nUnknown",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "default": "1",
+   "fieldname": "is_accredited",
+   "fieldtype": "Check",
+   "label": "Is Accredited",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_dates",
+   "fieldtype": "Column Break"
+  },
+  {
+   "columns": 1,
+   "fieldname": "effective_from",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Effective From",
+   "read_only": 1
+  },
+  {
+   "columns": 1,
+   "fieldname": "effective_to",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Effective To",
+   "read_only": 1
+  },
+  {
+   "fieldname": "plan_section",
+   "fieldtype": "Section Break",
+   "label": "Plan Snapshot"
+  },
+  {
+   "columns": 2,
+   "fieldname": "service_category",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Service Category",
+   "options": "Service Category",
+   "read_only": 1
+  },
+  {
+   "columns": 1,
+   "fieldname": "billing_basis",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Billing Basis",
+   "options": "Flat Rate\nMetered",
+   "read_only": 1
+  },
+  {
+   "fieldname": "meter_id",
+   "fieldtype": "Data",
+   "label": "Meter ID",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "meter_reading",
+   "fieldtype": "Float",
+   "label": "Meter Reading",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reference_section",
+   "fieldtype": "Section Break",
+   "label": "Source & Audit"
+  },
+  {
+   "fieldname": "reference_doctype",
+   "fieldtype": "Link",
+   "label": "Reference Doctype",
+   "options": "DocType",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reference_name",
+   "fieldtype": "Dynamic Link",
+   "label": "Reference Name",
+   "options": "reference_doctype",
+   "read_only": 1
+  },
+  {
+   "fieldname": "actor",
+   "fieldtype": "Link",
+   "label": "Actor",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "recorded_at",
+   "fieldtype": "Datetime",
+   "label": "Recorded At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Small Text",
+   "label": "Notes",
+   "read_only": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-11-24 12:20:00",
+ "modified_by": "Administrator",
+ "module": "Service Management",
+ "name": "Contract Service History",
+ "owner": "Administrator",
+ "permissions": [],
+ "row_format": "Dynamic",
+ "sort_field": "sequence_no",
+ "sort_order": "ASC",
+ "states": []
+}
