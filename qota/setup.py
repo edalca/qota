@@ -39,7 +39,14 @@ def after_install():
 	ensure_native_charge_types()
 	ensure_weekdays()
 	ensure_navigation()
+	sync_legacy_expense_print_format()
 	frappe.db.commit()
+
+
+def sync_legacy_expense_print_format():
+	"""Reload the relocated standard format if native sync kept the legacy module."""
+	if frappe.db.get_value("Print Format", "Expense Voucher", "module") == "Expenditures":
+		frappe.reload_doc("treasury", "print_format", "expense_voucher", force=True, reset_permissions=False)
 
 
 def ensure_native_charge_types():
@@ -191,12 +198,52 @@ def ensure_navigation():
 	if frappe.db.exists('Dock', 'qota'):
 		doc = frappe.get_doc('Dock', 'qota')
 		changed = False
+		has_treasury_sidebar = bool(frappe.db.exists('Sidebar', 'Treasury'))
 		for row in doc.items:
 			if row.link_type == 'Sidebar' and row.link_to == 'Service Management' and row.title == 'Subscribers':
 				row.title = 'Service Management'
 				changed = True
+			if has_treasury_sidebar and row.link_type == 'Sidebar' and row.link_to == 'Expenditures':
+				row.link_to = 'Treasury'
+				row.title = 'Treasury'
+				row.icon = 'treasury-safe-duotone'
+				changed = True
 		if changed:
 			_save_navigation(doc)
+		dock_points_to_treasury = any(
+			row.link_type == 'Sidebar' and row.link_to == 'Treasury' for row in doc.items
+		)
+		if has_treasury_sidebar and dock_points_to_treasury:
+			_cleanup_legacy_expenditures_navigation()
+
+
+def _cleanup_legacy_expenditures_navigation():
+	"""Remove the superseded sidebar while preserving legacy module preferences."""
+	previous_in_import = frappe.flags.in_import
+	previous_in_uninstall = frappe.flags.in_uninstall
+	frappe.flags.in_import = True
+	frappe.flags.in_uninstall = True
+	try:
+		if frappe.db.exists('Sidebar', 'Expenditures'):
+			dock_refs = frappe.db.sql(
+				"""
+				SELECT name
+				FROM `tabDock Item`
+				WHERE link_type = 'Sidebar' AND link_to = 'Expenditures'
+				LIMIT 1
+				"""
+			)
+			if not dock_refs:
+				frappe.delete_doc(
+					'Sidebar',
+					'Expenditures',
+					ignore_permissions=True,
+					force=True,
+					ignore_missing=True,
+				)
+	finally:
+		frappe.flags.in_import = previous_in_import
+		frappe.flags.in_uninstall = previous_in_uninstall
 
 
 def _save_navigation(doc):

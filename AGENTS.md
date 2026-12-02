@@ -67,7 +67,8 @@ controls.
 
 Qota is a Frappe app for service providers. It administers contracted
 services, records incidents, bills service, keeps the debt ledger, records
-payments, and coordinates service suspension and reconnection.
+payments, coordinates service suspension and reconnection, and governs
+optional cash custody and treasury foundations.
 
 The app name is `qota`. The version constant is `__version__` in
 `qota/__init__.py`. Frappe owns the framework. This repository contains the
@@ -123,14 +124,22 @@ valores.
   `Connection Bill`, and `Service Charge` (operationally replacing
   `Service Fine`).
 - `Collections` is registered in `qota/modules.txt` (`qota/collections/`) as
-  the fourth domain module and owns `Collections Settings`, `Debt Ledger Entry`,
+  the third domain module and owns `Collections Settings`, `Debt Ledger Entry`,
   `Advance Ledger Entry`, `Advance Operation` (and `Advance Operation Allocation`),
   `Payment Receipt` (and its child tables), `Payment Receipt Adjustment`,
   `Debt Refinancing` (and `Refinancing Settled Debt`, `Refinancing Projected Surcharge`,
   `Amortization Schedule Item`, `Debt Refinancing Revision`), and the Collections
   reports (`Aging Report`, `Daily Collection`, `Customer Statement`,
   `Advance Payments`, `Advances and Surpluses`).
-- `Expenditures` holds expense vouchers and categories.
+- `Treasury` (`qota/treasury/`, replacing the former `Expenditures` module) is
+  the fourth domain module and owns `Treasury Settings`, `Treasury Enablement Cycle`,
+  `Currency Denomination`, `Collection User`, `Collection Point` (with
+  `Collection Point Assignment`), `Treasury Account` (with
+  `Treasury Account Permission`), `Treasury Opening Balance`, `Cash Session`
+  (with `Cash Count Denomination` and its `Cash Session Opening` and
+  `Cash Session Closing` print formats), `Treasury Ledger Entry`,
+  `Treasury Reconciliation Item`, and the relocated `Expense Category` and
+  `Expense Voucher` (retaining their standalone legacy behavior and print format).
 
 A DocType stays in the module that owns its files under
 `qota/<module>/doctype/`. Menu changes do not move DocTypes between modules:
@@ -152,7 +161,7 @@ Frappe 16.50 and later splits navigation into three steps:
    `qota`. A display title such as `Qota` does not attach the dock.
 2. The dock is the narrow column of sidebar icons. The shipped dock is
    `qota/dock/qota/qota.json`, in this order: Collection, Billing,
-   Service Management, Expenditures. Opening the app lands on Collection.
+   Service Management, Treasury. Opening the app lands on Collection.
 3. A module keeps the sidebar titled with its name, because that is the
    sidebar the desk uses for the module. A module may also own extra
    sidebars. Each sidebar has its own desk URL, so a refresh stays on that
@@ -200,15 +209,20 @@ microanimations run through `--icon-motion-opacity` and respect
   Billing workspace supplies that monitor on new installations. Settings has
   Billing Year, Billing Cycle and Billing Settings. File:
   `qota/billing/sidebar/billing/billing.json`.
-- `Expenditures` (Egresos), module Expenditures, icon `expenditures-coin-duotone`
-  (overlapping coins whose front coin rises on hover). Opens on
-  Expense Voucher. Items: Expense Voucher, Expense Category. File:
-  `qota/expenditures/sidebar/expenditures/expenditures.json`.
+- `Treasury` (Tesorería), module Treasury, icon `treasury-safe-duotone`. The
+  glyph is a rounded safe with an interior door seam, lateral hinges, bottom
+  supports, a three-spoke accent dial that rotates on hover, and a corner
+  accent coin bearing a vector dollar sign that rises slightly on hover. Opens
+  on Cash Session. Root links: Cash Session, Collection Point, Treasury Account
+  and Expense Voucher. Operations has Treasury Opening Balance, Treasury Ledger
+  Entry and Treasury Enablement Cycle. Reconciliation has Treasury Reconciliation
+  Item. Settings has Collection User, Currency Denomination, Expense Category
+  and Treasury Settings. File: `qota/treasury/sidebar/treasury/treasury.json`.
 
 The Service Management workspace is available at `/desk/service-management`.
 Contract Service remains accessible from links on Service Contract and related
-forms. The house symbol `governance-house-duotone` remains in the sprite and is
-unused.
+forms. The symbols `governance-house-duotone` and `expenditures-coin-duotone`
+remain in the sprite and are unused.
 
 Sidebar item labels and dock titles are stored in English. The desk
 translates sidebar labels. `qota/public/js/dock_labels.js` translates the
@@ -437,6 +451,116 @@ accrued interest from the rest of scheduled interest.
 In Spanish UI translations (`qota/locale/es.po`), `Premises` renders as `Inmueble`
 and `Period` renders as `Período`.
 
+## Treasury
+
+`Treasury` is optional and starts disabled (`Treasury Settings.enable_treasury = 0`)
+on clean installations and updated sites. While disabled, `Service Management`,
+`Billing`, and `Collections` operate without requiring collection points, cash
+sessions, or treasury accounts, while Treasury configuration and historical
+records remain readable according to role and container permissions. `Treasury`
+reuses the single institutional currency (`qota/common/money.py`, validating
+coherence between System Defaults and `Billing Settings.default_currency`) and
+snapshots `currency` and `currency_precision` onto every cycle and financial
+record. Native currency changes and cycle activation share a transaction
+coordinator. Later precision changes apply to new cycles. A cycle already in
+progress keeps its frozen currency and precision for counts and reprints.
+DocType controllers under `qota/treasury/` have zero imports into
+`Service Management`, `Billing`, or `Collections`.
+
+Each continuous activation period is tracked as an immutable-history
+`Treasury Enablement Cycle` (`TCYC-.####`, `Active` → `Closed`). Enabling
+`Treasury` (`0 → 1`) requires at least one operational unit ready (an enabled
+`Treasury Account` with user permissions or an enabled `Collection Point` with
+an enabled authorized `Collection User`, plus active `Currency Denomination`
+records when `cash_count_mode == "By Denomination"`) and opens a new `Active`
+cycle. Administrative deactivation (`1 → 0`) is permitted even when containers
+hold positive balances provided zero `Cash Session` records are `Open`, zero
+`Treasury Reconciliation Item` records have pending balances, and zero active
+ledger reserves exist; deactivation closes the current cycle while preserving
+all historical records and closing balances. Reactivating `Treasury` (`0 → 1`)
+opens a new cycle without carrying prior cycle balances forward, without
+requiring prior account reconciliation, and without generating fictitious
+movements, shortages, surpluses, incomes, or expenses for inter-cycle balance
+differences; every container used in the new cycle requires its own confirmed
+`Treasury Opening Balance` for that cycle before ordinary operations are allowed.
+
+`Collection User` (`CUSR-.####`) enrolls native Frappe `User` accounts as cash
+operators without duplicating user profile fields or depending on HR modules.
+`Collection Point` (`CPNT-.####`) models physical cash custody directly without
+creating a mirror `Treasury Account`, supporting `Open Access` and
+`Restricted Access` (via `Collection Point Assignment` to `Collection User`,
+enforcing at most one `Restricted Access` point per operator under `FOR UPDATE`
+locks and blocking disablement or access removal while a `Cash Session` is
+`Open`). `Treasury Account` (`TACC-.####`) supports `Main Cash` and `Bank`
+accounts only. `account_type` is immutable from the first persisted save,
+including before any financial movement. `Main Cash` holds cash directly
+under Treasury custody. `Bank` holds funds in an institutional bank account.
+Each collection point holds its own cash independently of Treasury accounts.
+Correcting a classification requires creating a separate account. The
+original account may be disabled or deleted under the existing rules.
+Account permissions are governed server-side (`permission_query_conditions`,
+`has_permission`, controllers, and whitelisted endpoints) by per-account
+`Treasury Account Permission` rows (`can_view` and `can_initialize_balance`
+currently active; future operational capability flags remain hidden, read-only,
+and rejected by server validation). `Auditor` holds read-only transversal
+visibility with zero mutation privileges.
+
+`Currency Denomination` (`CDEN-.####`, `Bill` | `Coin`) defines configurable
+denominations validated as exact positive multiples of the institutional
+currency quantum without hardcoded local values, becoming immutable once
+referenced in `Cash Count Denomination`. `Treasury Opening Balance`
+(`TOB-.YY.-.####`, Submittable, non-cancellable) initializes `>= 0.00` funds
+uniquely per `(target_type, target_name, enablement_cycle)` in `Total Amount`
+or `By Denomination` mode (`Bank` always `Total Amount`) and never constitutes
+income or expense. Authorized users may prepare drafts with Treasury disabled.
+The server assigns the cycle and preserves it once saved. A draft prepared
+without a cycle may be confirmed in the active cycle after the server
+rechecks its container and actor. A draft linked to a closed cycle cannot
+be confirmed. Opening balances count denominations in Decimal at the
+applicable precision and verify any explicit total against the count.
+
+`Treasury Ledger Entry` (`TLE-.YY.-.######`, `in_create = 1`, append-only
+immutable) is the sole source of truth for container balances per enablement
+cycle. Each container references its latest immutable movement for current
+reads under the container lock. The reader verifies the head's container
+identity and accumulated components before using it for the requested
+cycle. Cash differences allow one movement and one
+matched reconciliation item per session stage. The writer verifies
+idempotency keys against the economic effect and computes exact `Decimal`
+separation between
+physical balance ($P \ge 0$), nominal encumbered reserves ($E \ge 0$),
+physically backed effective reserve ($R^{\text{eff}} = \min(P, E)$), impaired
+reserve ($D^{\text{reserve}} = \max(0, E - P)$), and available balance
+($A = \max(0, P - E) \in [0, P]$). `Treasury Reconciliation Item`
+(`TRI-.YY.-.#####`, `in_create = 1`) records each `Cash Shortage` and
+`Cash Surplus` individually without automatic netting, compensation, or
+cross-session duplication; cash surpluses remain encumbered outside available
+funds, and subsequent shortages that erode cash associated with prior pending
+surpluses reflect true physical cash $P$ and reserve impairment $D^{\text{reserve}}$
+while keeping $A \in [0, P]$ and preserving original pool items intact.
+
+`Cash Session` (`CSES-.YY.-.#####`, Submittable, non-cancellable, `Draft` →
+`Open` → `Closed`) enforces at most one `Open` session per `Collection Point`
+and at most one `Open` session per `Collection User`, distinguishes container
+cycle initialization (`Treasury Opening Balance`) from `expected_opening_cash`
+and counted opening/closing cash, supports direct ordinary closure by the
+responsible custodian (`close_session`) with current write permission and
+operational access, without treasurer approval or forced cash handover, and
+supports supervisory `close_session_exceptionally`
+(`System Manager` / `Treasury Manager` with mandatory justification, preserving
+`collection_user` and recording `closed_by_user`). Both stages freeze immutable
+JSON snapshots rendered by the standard `Cash Session Opening` and
+`Cash Session Closing` Jinja print formats. Concurrent operations serialize
+deterministically under canonical `FOR UPDATE` / `LOCK IN SHARE MODE` ordering
+(`Collection User` → `Collection Point` → `Cash Session` → `Treasury Account`
+→ `Treasury Reconciliation Item` → `Treasury Enablement Cycle`).
+
+`Expense Category` and `Expense Voucher` (`EGR-.YY.-.#####`) reside in
+`Treasury`, preserving existing records, permissions, print format, and
+standalone behavior without generating `Treasury Ledger Entry` movements.
+`Payment Receipt` in `Collections` continues operating independently without
+generating `Treasury Ledger Entry` movements.
+
 ## Service Management
 
 `Service Contract` represents the subscriber–premises legal relationship (`SC-.YY.###`)
@@ -564,9 +688,49 @@ the nine native Qota domain roles without the `QOTA` prefix (`Governance Manager
 `Treasury Manager`, `Treasury User`, `Auditor`), the unique native `Connection` and
 `Reconnection` `Service Charge Type` records, the `Service Status Cycle` and
 `Service Incident Report` links inside Operations on the `Service Management` sidebar,
-the Institutional Settings link in Settings, and the `Service Management` dock title.
+the Institutional Settings link in Settings, the `Service Management` and `Treasury`
+dock items, and removal of the superseded `Expenditures` sidebar when no dock
+references it. Setup repairs the standard expense print format if it still
+belongs to `Expenditures`. The legacy Module Def and user module preferences
+remain during this transition.
 A later run leaves already correct roles and sidebars unchanged. Install and
 migrate do not export site layouts to source.
+
+## Document persistence
+
+The owner expressly approved this policy for all Qota modules on December 1,
+2026. Persist business documents through the native Frappe document lifecycle
+by default. Use `frappe.get_doc()` or `frappe.new_doc()` to obtain the
+document, assign attributes, use `doc.update()` or append children with
+`doc.append()`, and finish with the appropriate `insert()`, `save()`,
+`submit()`, `cancel()`, `delete()` or `frappe.delete_doc()`. In-memory
+changes, including `doc.update()`, require a lifecycle operation to persist.
+Use the lifecycle to enforce permissions, validations, controller events,
+links and document state transitions.
+
+Treat writes through `doc.db_set()`, `doc.db_update()`, `doc.db_insert()`,
+other write-capable `doc.db_*` methods, `frappe.db.set_value()`,
+`frappe.db.delete()`, `frappe.db.bulk_insert()`, bulk updates, direct SQL,
+Query Builder and equivalent mechanisms as exceptions. Permission, validation
+and link bypass flags such as `ignore_permissions`, `ignore_validate` and
+`ignore_links` also require a concrete justification. Native persistence
+primitives invoked by the framework inside its lifecycle remain part of that
+lifecycle.
+
+Use an exception only when the ordinary lifecycle cannot preserve the
+operation's guarantees. Document the specific need, such as lock order,
+atomic updates to internal fields, derived state, financial pointers,
+recursion prevention, persistence within an already validated transition,
+authorized migrations or specialized framework behavior. Preserve the
+applicable authorization, business validation, referential integrity,
+concurrency, monetary precision, atomicity, idempotency, document consistency,
+auditability and rollback. Convenience, performance alone and precedent are
+insufficient grounds for an exception.
+
+Use efficient reads appropriate to the permission and transaction context.
+This includes `frappe.db.get_value()`, `frappe.db.get_all()`,
+`frappe.db.exists()`, aggregates, Query Builder, read-only SQL and locking
+reads with `FOR UPDATE` or `LOCK IN SHARE MODE`.
 
 ## Data fixes and historical migrations
 
@@ -633,7 +797,7 @@ Spanish translation CSVs are retired.
   source files (`_()`, `__()` or `N_()`).
 - Mandatory Spanish terminology in `qota/locale/es.po`: `Service Management` →
   `Gestión de servicios`, `Billing` → `Facturación`, `Collections` / `Collection` →
-  `Cobranza`, `Expenditures` → `Egresos`, `Services` → `Servicios`, `Operations` →
+  `Cobranza`, `Treasury` → `Tesorería`, `Expenditures` → `Egresos`, `Services` → `Servicios`, `Operations` →
   `Operaciones`, `Benefits` → `Beneficios`, `Premises` → `Inmueble`
   (`0` occurrences of `Predio`/`Predios`), `Period` → `Período`, `Billing Period`
   → `Período de facturación`, `Subscriber` → `Abonado`, `Service Contract` →
@@ -646,7 +810,19 @@ Spanish translation CSVs are retired.
   `Down Payment` → `Prima`, `Capital Payment` → `Abono a capital`, `Aging Report`
   → `Antigüedad de saldos`, `Service Status Cycle` →
   `Ciclo de suspensión y reconexión`, `Collections Settings` →
-  `Configuración de cobro`, `Late Payment Charges` → `Recargos por pago tardío`.
+  `Configuración de cobro`, `Late Payment Charges` → `Recargos por pago tardío`,
+  `Treasury Settings` → `Configuración de tesorería`,
+  `Treasury Enablement Cycle` → `Ciclo de habilitación de tesorería`,
+  `Currency Denomination` → `Denominación monetaria`,
+  `Collection User` → `Usuario de cobro`, `Collection Point` → `Punto de cobro`,
+  `Collection Point Assignment` → `Asignación de punto de cobro`,
+  `Treasury Account` → `Cuenta de tesorería`,
+  `Treasury Account Permission` → `Permiso de cuenta de tesorería`,
+  `Treasury Opening Balance` → `Saldo inicial de tesorería`,
+  `Cash Session` → `Sesión de caja`,
+  `Cash Count Denomination` → `Desglose de denominaciones de arqueo`,
+  `Treasury Ledger Entry` → `Registro de movimiento de tesorería`,
+  `Treasury Reconciliation Item` → `Partida pendiente de conciliación`.
 - Preserve `msgctxt` contexts and exact format placeholders (`{0}`, `{1}`,
   `%(...)s`, `%s`), resolve and clear every `fuzzy` flag, never rerun
   `bench migrate-csv-to-po`, and compile `.mo` catalogs with

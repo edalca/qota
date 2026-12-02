@@ -1,0 +1,388 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "CSES-.YY.-.#####",
+ "creation": "2026-11-30 03:10:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "section_identification",
+  "enablement_cycle",
+  "collection_point",
+  "collection_user",
+  "column_break_identification",
+  "status",
+  "currency",
+  "currency_precision",
+  "section_opening",
+  "opened_at",
+  "opening_count_mode",
+  "expected_opening_cash",
+  "counted_opening_cash",
+  "column_break_opening",
+  "opening_difference",
+  "opening_difference_reason",
+  "opening_ledger_entry",
+  "opening_reconciliation_item",
+  "opening_denominations",
+  "opening_snapshot_json",
+  "section_closing",
+  "closed_at",
+  "closed_by_user",
+  "is_exceptional_closure",
+  "exceptional_closure_reason",
+  "closing_count_mode",
+  "expected_closing_cash",
+  "counted_closing_cash",
+  "column_break_closing",
+  "closing_difference",
+  "closing_difference_reason",
+  "closing_ledger_entry",
+  "closing_reconciliation_item",
+  "closing_denominations",
+  "closing_snapshot_json",
+  "section_audit_notes",
+  "notes",
+  "amended_from"
+ ],
+ "fields": [
+  {
+   "fieldname": "section_identification",
+   "fieldtype": "Section Break",
+   "label": "Identification"
+  },
+  {
+   "fieldname": "enablement_cycle",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Enablement Cycle",
+   "options": "Treasury Enablement Cycle",
+   "read_only": 1
+  },
+  {
+   "fieldname": "collection_point",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Collection Point",
+   "options": "Collection Point",
+   "reqd": 1
+  },
+  {
+   "fieldname": "collection_user",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Collection User",
+   "options": "Collection User",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_identification",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "Draft",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Status",
+   "options": "Draft\nOpen\nClosed",
+   "read_only": 1
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "options": "Currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "currency_precision",
+   "fieldtype": "Int",
+   "hidden": 1,
+   "label": "Currency Precision",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_opening",
+   "fieldtype": "Section Break",
+   "label": "Opening Count"
+  },
+  {
+   "fieldname": "opened_at",
+   "fieldtype": "Datetime",
+   "in_list_view": 1,
+   "label": "Opened At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "opening_count_mode",
+   "fieldtype": "Select",
+   "label": "Opening Count Mode",
+   "options": "Total Amount\nBy Denomination",
+   "read_only": 1
+  },
+  {
+   "fieldname": "expected_opening_cash",
+   "fieldtype": "Currency",
+   "label": "Expected Opening Cash",
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "counted_opening_cash",
+   "fieldtype": "Currency",
+   "label": "Counted Opening Cash",
+   "options": "currency",
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_opening",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "fieldname": "opening_difference",
+   "fieldtype": "Currency",
+   "label": "Opening Difference",
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "opening_difference_reason",
+   "fieldtype": "Small Text",
+   "label": "Opening Difference Reason"
+  },
+  {
+   "fieldname": "opening_ledger_entry",
+   "fieldtype": "Link",
+   "label": "Opening Ledger Entry",
+   "options": "Treasury Ledger Entry",
+   "read_only": 1
+  },
+  {
+   "fieldname": "opening_reconciliation_item",
+   "fieldtype": "Link",
+   "label": "Opening Reconciliation Item",
+   "options": "Treasury Reconciliation Item",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.opening_count_mode=='By Denomination'",
+   "fieldname": "opening_denominations",
+   "fieldtype": "Table",
+   "label": "Opening Denominations",
+   "options": "Cash Count Denomination"
+  },
+  {
+   "fieldname": "opening_snapshot_json",
+   "fieldtype": "Code",
+   "hidden": 1,
+   "label": "Opening Snapshot JSON",
+   "options": "JSON",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_closing",
+   "fieldtype": "Section Break",
+   "label": "Closing Count"
+  },
+  {
+   "fieldname": "closed_at",
+   "fieldtype": "Datetime",
+   "in_list_view": 1,
+   "label": "Closed At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "closed_by_user",
+   "fieldtype": "Link",
+   "label": "Closed By User",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "is_exceptional_closure",
+   "fieldtype": "Check",
+   "label": "Is Exceptional Closure",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.is_exceptional_closure",
+   "fieldname": "exceptional_closure_reason",
+   "fieldtype": "Small Text",
+   "label": "Exceptional Closure Reason",
+   "read_only": 1
+  },
+  {
+   "fieldname": "closing_count_mode",
+   "fieldtype": "Select",
+   "label": "Closing Count Mode",
+   "options": "Total Amount\nBy Denomination",
+   "read_only": 1
+  },
+  {
+   "fieldname": "expected_closing_cash",
+   "fieldtype": "Currency",
+   "label": "Expected Closing Cash",
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "counted_closing_cash",
+   "fieldtype": "Currency",
+   "label": "Counted Closing Cash",
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_closing",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "closing_difference",
+   "fieldtype": "Currency",
+   "label": "Closing Difference",
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "closing_difference_reason",
+   "fieldtype": "Small Text",
+   "label": "Closing Difference Reason",
+   "read_only": 1
+  },
+  {
+   "fieldname": "closing_ledger_entry",
+   "fieldtype": "Link",
+   "label": "Closing Ledger Entry",
+   "options": "Treasury Ledger Entry",
+   "read_only": 1
+  },
+  {
+   "fieldname": "closing_reconciliation_item",
+   "fieldtype": "Link",
+   "label": "Closing Reconciliation Item",
+   "options": "Treasury Reconciliation Item",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.closing_count_mode=='By Denomination'",
+   "fieldname": "closing_denominations",
+   "fieldtype": "Table",
+   "label": "Closing Denominations",
+   "options": "Cash Count Denomination",
+   "read_only": 1
+  },
+  {
+   "fieldname": "closing_snapshot_json",
+   "fieldtype": "Code",
+   "hidden": 1,
+   "label": "Closing Snapshot JSON",
+   "options": "JSON",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_audit_notes",
+   "fieldtype": "Section Break",
+   "label": "Audit & Notes"
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Small Text",
+   "label": "Notes"
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "label": "Amended From",
+   "no_copy": 1,
+   "options": "Cash Session",
+   "print_hide": 1,
+   "read_only": 1,
+   "search_index": 1
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "is_submittable": 1,
+ "links": [],
+ "modified": "2026-11-30 03:10:00.000000",
+ "modified_by": "Administrator",
+ "module": "Treasury",
+ "name": "Cash Session",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury Manager",
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections Manager",
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections User",
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury User"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Auditor"
+  }
+ ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

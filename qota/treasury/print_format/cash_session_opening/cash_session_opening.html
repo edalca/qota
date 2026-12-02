@@ -1,0 +1,148 @@
+{% set snap = frappe.utils.parse_json(doc.opening_snapshot_json) if doc.opening_snapshot_json else {} %}
+{% set currency = snap.get("currency") or doc.currency %}
+{% set precision = snap.get("currency_precision", doc.currency_precision) %}
+{% set point_label = snap.get("collection_point_name") or doc.collection_point %}
+{% set operator_label = snap.get("operator_user") or doc.collection_user %}
+{% set count_mode = snap.get("opening_count_mode") or doc.opening_count_mode %}
+{% set expected_cash = snap.get("expected_opening_cash") if snap.get("expected_opening_cash") is not none else doc.expected_opening_cash %}
+{% set counted_cash = snap.get("counted_opening_cash") if snap.get("counted_opening_cash") is not none else doc.counted_opening_cash %}
+{% set diff_cash = snap.get("opening_difference") if snap.get("opening_difference") is not none else doc.opening_difference %}
+{% set diff_reason = snap.get("opening_difference_reason") if snap else doc.opening_difference_reason %}
+{% set opening_tri = snap.get("opening_reconciliation_item") if snap else doc.opening_reconciliation_item %}
+{% set opening_tle = snap.get("opening_ledger_entry") if snap else doc.opening_ledger_entry %}
+{% set denoms = snap.get("opening_denominations") or [] %}
+{% set balances = snap.get("balances_after_opening") or {} %}
+
+<div class="cash-session-opening-print" style="padding: 18px; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; color: #2d3436;">
+	<div class="row" style="margin-bottom: 20px; border-bottom: 2px solid #dfe6e9; padding-bottom: 12px;">
+		<div class="col-xs-7">
+			<div style="font-size: 20px; font-weight: 700; color: #000;">
+				{{ (frappe.db.get_single_value("Billing Settings", "company_name") or _("Qota Treasury")) | e }}
+			</div>
+			<div style="font-size: 11px; text-transform: uppercase; color: #636e72; margin-top: 3px;">
+				{{ _("Treasury & Cash Custody") }}
+			</div>
+		</div>
+		<div class="col-xs-5 text-right">
+			<div style="font-size: 16px; font-weight: 700; color: #006266;">{{ _("CASH SESSION OPENING VOUCHER") }}</div>
+			<div style="font-size: 13px; font-weight: 600;"># {{ doc.name | e }}</div>
+			<div style="font-size: 11px; color: #636e72;">{{ _(doc.status) | e }}</div>
+		</div>
+	</div>
+
+	<table class="table table-bordered" style="margin-bottom: 18px; font-size: 12px;">
+		<tbody>
+			<tr>
+				<td style="width: 24%; background-color: #fbfbfb; font-weight: 600;">{{ _("Collection Point") }}</td>
+				<td style="width: 26%;">{{ point_label | e }} ({{ doc.collection_point | e }})</td>
+				<td style="width: 24%; background-color: #fbfbfb; font-weight: 600;">{{ _("Responsible Operator") }}</td>
+				<td style="width: 26%;">{{ operator_label | e }} ({{ doc.collection_user | e }})</td>
+			</tr>
+			<tr>
+				<td style="background-color: #fbfbfb; font-weight: 600;">{{ _("Enablement Cycle") }}</td>
+				<td>{{ (snap.get("enablement_cycle") or doc.enablement_cycle or "") | e }}</td>
+				<td style="background-color: #fbfbfb; font-weight: 600;">{{ _("Opened At") }}</td>
+				<td>{{ frappe.utils.format_datetime(snap.get("opened_at") or doc.opened_at, "dd-MM-yyyy HH:mm") if (snap.get("opened_at") or doc.opened_at) else "---" }}</td>
+			</tr>
+			<tr>
+				<td style="background-color: #fbfbfb; font-weight: 600;">{{ _("Currency") }}</td>
+				<td>{{ currency | e }}</td>
+				<td style="background-color: #fbfbfb; font-weight: 600;">{{ _("Count Mode") }}</td>
+				<td>{{ _(count_mode or "Total Amount") | e }}</td>
+			</tr>
+		</tbody>
+	</table>
+
+	<table class="table table-bordered" style="margin-bottom: 18px; font-size: 12px;">
+		<thead>
+			<tr style="background-color: #f5f6fa;">
+				<th>{{ _("Opening Cash Summary") }}</th>
+				<th class="text-right" style="width: 30%;">{{ _("Amount") }}</th>
+			</tr>
+		</thead>
+		<tbody>
+			<tr>
+				<td>{{ _("Expected Opening Cash") }}</td>
+				<td class="text-right">{{ frappe.utils.fmt_money(expected_cash or 0, precision=precision, currency=currency) | e }}</td>
+			</tr>
+			<tr>
+				<td><strong>{{ _("Counted Opening Cash") }}</strong></td>
+				<td class="text-right"><strong>{{ frappe.utils.fmt_money(counted_cash or 0, precision=precision, currency=currency) | e }}</strong></td>
+			</tr>
+			<tr>
+				<td>{{ _("Opening Difference") }}</td>
+				<td class="text-right">{{ frappe.utils.fmt_money(diff_cash or 0, precision=precision, currency=currency) | e }}</td>
+			</tr>
+			{% if diff_reason %}
+			<tr>
+				<td>{{ _("Opening Difference Reason") }}</td>
+				<td class="text-right">{{ diff_reason | e }}</td>
+			</tr>
+			{% endif %}
+			{% if opening_tle %}
+			<tr>
+				<td>{{ _("Opening Ledger Entry") }}</td>
+				<td class="text-right">{{ opening_tle | e }}</td>
+			</tr>
+			{% endif %}
+			{% if opening_tri %}
+			<tr>
+				<td>{{ _("Opening Reconciliation Item") }}</td>
+				<td class="text-right">{{ opening_tri | e }}</td>
+			</tr>
+			{% endif %}
+		</tbody>
+	</table>
+
+	{% if denoms %}
+	<div style="font-size: 12px; font-weight: 700; margin-bottom: 6px;">{{ _("Opening Denomination Breakdown") }}</div>
+	<table class="table table-bordered" style="margin-bottom: 18px; font-size: 11px;">
+		<thead>
+			<tr style="background-color: #f5f6fa;">
+				<th>{{ _("Type") }}</th>
+				<th class="text-right">{{ _("Value") }}</th>
+				<th class="text-right">{{ _("Quantity") }}</th>
+				<th class="text-right">{{ _("Subtotal") }}</th>
+			</tr>
+		</thead>
+		<tbody>
+			{% for row in denoms %}
+			<tr>
+				<td>{{ _(row.get("denomination_type") or "") | e }}</td>
+				<td class="text-right">{{ frappe.utils.fmt_money(row.get("denomination_value") or 0, precision=precision, currency=currency) | e }}</td>
+				<td class="text-right">{{ row.get("quantity") or 0 }}</td>
+				<td class="text-right">{{ frappe.utils.fmt_money(row.get("subtotal") or 0, precision=precision, currency=currency) | e }}</td>
+			</tr>
+			{% endfor %}
+		</tbody>
+	</table>
+	{% endif %}
+
+	{% if balances %}
+	<table class="table table-bordered" style="margin-bottom: 24px; font-size: 11px;">
+		<tbody>
+			<tr>
+				<td style="background-color: #fbfbfb; font-weight: 600;">{{ _("Physical Balance After Opening") }}</td>
+				<td class="text-right">{{ frappe.utils.fmt_money(balances.get("physical_balance") or 0, precision=precision, currency=currency) | e }}</td>
+				<td style="background-color: #fbfbfb; font-weight: 600;">{{ _("Available Balance After Opening") }}</td>
+				<td class="text-right">{{ frappe.utils.fmt_money(balances.get("available_balance") or 0, precision=precision, currency=currency) | e }}</td>
+			</tr>
+		</tbody>
+	</table>
+	{% endif %}
+
+	<div class="row" style="margin-top: 64px;">
+		<div class="col-xs-6 text-center">
+			<div style="border-top: 1.5px solid #2d3436; margin: 0 20px; padding-top: 6px;">
+				<div style="font-size: 12px; font-weight: 600;">{{ _("Responsible Operator") }}</div>
+				<div style="font-size: 10px; color: #636e72;">{{ operator_label | e }}</div>
+			</div>
+		</div>
+		<div class="col-xs-6 text-center">
+			<div style="border-top: 1.5px solid #2d3436; margin: 0 20px; padding-top: 6px;">
+				<div style="font-size: 12px; font-weight: 600;">{{ _("Treasury Supervision") }}</div>
+				<div style="font-size: 10px; color: #636e72;">{{ _("Signature / Verification") }}</div>
+			</div>
+		</div>
+	</div>
+</div>

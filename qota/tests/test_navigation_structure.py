@@ -13,14 +13,20 @@ class NavigationStructureTest(unittest.TestCase):
     def test_dock_points_to_one_module_sidebar(self):
         dock = load('dock/qota/qota.json')
         self.assertEqual([r['link_to'] for r in dock['items']],
-                         ['Collection', 'Billing', 'Service Management', 'Expenditures'])
+                         ['Collection', 'Billing', 'Service Management', 'Treasury'])
         sidebar = load('service_management/sidebar/service_management/service_management.json')
         self.assertEqual((sidebar['name'], sidebar['module']), ('Service Management', 'Service Management'))
+        treasury_sidebar = load('treasury/sidebar/treasury/treasury.json')
+        self.assertEqual((treasury_sidebar['name'], treasury_sidebar['module']), ('Treasury', 'Treasury'))
 
     def test_dock_sidebar_and_sprite_icon_coherence(self):
         dock = load('dock/qota/qota.json')
         sprite = (ROOT / 'public/icons/icons.svg').read_text()
         symbol_ids = set(re.findall(r'<symbol\b[^>]*\bid="icon-([^"]+)"', sprite))
+        self.assertNotIn('<mask', sprite)
+        self.assertNotIn('<clipPath', sprite)
+        self.assertNotIn('<defs', sprite)
+        self.assertIn('treasury-safe-duotone', symbol_ids)
         sidebars = {
             load(p)['name']: load(p)
             for p in sorted(ROOT.glob('*/sidebar/*/*.json'))
@@ -52,6 +58,31 @@ class NavigationStructureTest(unittest.TestCase):
         self.assertEqual(roots, ['Monthly Bill', 'Billing Regularization', 'Connection Bill', 'Service Charge'])
         monitor = next(r for r in billing['items'] if r.get('label') == 'Billing Continuity Monitor')
         self.assertEqual((monitor['link_type'], monitor['link_to']), ('Workspace', 'Billing'))
+        treasury = load('treasury/sidebar/treasury/treasury.json')
+        treasury_sections = {'root': []}
+        current = 'root'
+        for row in treasury['items']:
+            if row['type'] == 'Section Break':
+                current = row['label']
+                treasury_sections[current] = []
+            elif row['type'] == 'Link':
+                treasury_sections[current].append(row['link_to'])
+        self.assertEqual(
+            treasury_sections['root'],
+            ['Cash Session', 'Collection Point', 'Treasury Account', 'Expense Voucher'],
+        )
+        self.assertEqual(
+            treasury_sections['Operations'],
+            ['Treasury Opening Balance', 'Treasury Ledger Entry', 'Treasury Enablement Cycle'],
+        )
+        self.assertEqual(
+            treasury_sections['Reconciliation'],
+            ['Treasury Reconciliation Item'],
+        )
+        self.assertEqual(
+            treasury_sections['Settings'],
+            ['Collection User', 'Currency Denomination', 'Expense Category', 'Treasury Settings'],
+        )
 
     def test_billing_workspace_contains_continuity_block(self):
         workspace = load('billing/workspace/billing/billing.json')

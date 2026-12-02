@@ -1,0 +1,309 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "TRI-.YY.-.#####",
+ "creation": "2026-11-30 03:10:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "section_classification",
+  "enablement_cycle",
+  "item_type",
+  "status",
+  "origin_stage",
+  "column_break_container",
+  "container_type",
+  "container_name",
+  "collection_point",
+  "collection_user",
+  "cash_session",
+  "section_amounts",
+  "currency",
+  "currency_precision",
+  "original_amount",
+  "column_break_amounts",
+  "resolved_amount",
+  "pending_amount",
+  "section_traceability",
+  "reference_doctype",
+  "reference_name",
+  "treasury_ledger_entry",
+  "idempotency_key",
+  "column_break_audit",
+  "detected_at",
+  "detected_by",
+  "reason"
+ ],
+ "fields": [
+  {
+   "fieldname": "section_classification",
+   "fieldtype": "Section Break",
+   "label": "Reconciliation Classification"
+  },
+  {
+   "fieldname": "enablement_cycle",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Enablement Cycle",
+   "options": "Treasury Enablement Cycle",
+   "read_only": 1,
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "item_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Item Type",
+   "options": "Cash Shortage\nCash Surplus\nRejected Transfer",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "default": "Open",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Status",
+   "options": "Open\nPartially Resolved\nResolved",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "origin_stage",
+   "fieldtype": "Select",
+   "in_standard_filter": 1,
+   "label": "Origin Stage",
+   "options": "Opening\nClosing\nTransfer Rejection\nAccount Reconciliation",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_container",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "container_type",
+   "fieldtype": "Select",
+   "in_standard_filter": 1,
+   "label": "Container Type",
+   "options": "Collection Point\nTreasury Account",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "container_name",
+   "fieldtype": "Dynamic Link",
+   "in_list_view": 1,
+   "label": "Container",
+   "options": "container_type",
+   "read_only": 1,
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "collection_point",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Collection Point",
+   "options": "Collection Point",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "collection_user",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Collection User",
+   "options": "Collection User",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "cash_session",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Cash Session",
+   "options": "Cash Session",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_amounts",
+   "fieldtype": "Section Break",
+   "label": "Amounts"
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "options": "Currency",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "currency_precision",
+   "fieldtype": "Int",
+   "hidden": 1,
+   "label": "Currency Precision",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "original_amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Original Amount",
+   "options": "currency",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_amounts",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "fieldname": "resolved_amount",
+   "fieldtype": "Currency",
+   "label": "Resolved Amount",
+   "options": "currency",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "pending_amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Pending Amount",
+   "options": "currency",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "section_traceability",
+   "fieldtype": "Section Break",
+   "label": "Origin and Audit"
+  },
+  {
+   "fieldname": "reference_doctype",
+   "fieldtype": "Link",
+   "label": "Reference DocType",
+   "options": "DocType",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "reference_name",
+   "fieldtype": "Dynamic Link",
+   "label": "Reference Name",
+   "options": "reference_doctype",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "treasury_ledger_entry",
+   "fieldtype": "Link",
+   "label": "Treasury Ledger Entry",
+   "options": "Treasury Ledger Entry",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "idempotency_key",
+   "fieldtype": "Data",
+   "label": "Idempotency Key",
+   "read_only": 1,
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "column_break_audit",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "detected_at",
+   "fieldtype": "Datetime",
+   "label": "Detected At",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "detected_by",
+   "fieldtype": "Link",
+   "label": "Detected By",
+   "options": "User",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "reason",
+   "fieldtype": "Small Text",
+   "label": "Reason",
+   "read_only": 1,
+   "reqd": 1
+  }
+ ],
+ "grid_page_length": 50,
+ "in_create": 1,
+ "index_web_pages_for_search": 1,
+ "links": [],
+ "modified": "2026-12-01 19:08:51.000000",
+ "modified_by": "Administrator",
+ "module": "Treasury",
+ "name": "Treasury Reconciliation Item",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury Manager"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury User"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections Manager"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections User"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Auditor"
+  }
+ ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "detected_at",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

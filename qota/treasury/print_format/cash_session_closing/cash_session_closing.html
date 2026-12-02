@@ -1,0 +1,210 @@
+{% set snap = frappe.utils.parse_json(doc.closing_snapshot_json) if doc.closing_snapshot_json else {} %}
+{% set meta = snap.get("session_metadata") or {} %}
+{% set opening = snap.get("opening_summary") or {} %}
+{% set closing = snap.get("closing_count") or {} %}
+{% set audit = snap.get("closure_audit") or {} %}
+{% set balances = snap.get("balances_after_closing") or {} %}
+{% set denoms = snap.get("closing_denominations") or [] %}
+{% set rec_items = snap.get("reconciliation_items") or [] %}
+{% set currency = meta.get("currency") or doc.currency %}
+{% set precision = meta.get("currency_precision", doc.currency_precision) %}
+{% set point_label = meta.get("collection_point_name") or doc.collection_point %}
+{% set operator_label = meta.get("operator_user") or doc.collection_user %}
+{% set is_exceptional = audit.get("is_exceptional_closure") if audit else doc.is_exceptional_closure %}
+{% set closed_by = audit.get("closed_by_user") if audit else doc.closed_by_user %}
+{% set exc_reason = audit.get("exceptional_closure_reason") if audit else doc.exceptional_closure_reason %}
+{% set notes_text = audit.get("notes") if audit else doc.notes %}
+
+<div class="cash-session-closing-print" style="padding: 18px; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; color: #2d3436;">
+	<div class="row" style="margin-bottom: 20px; border-bottom: 2px solid #dfe6e9; padding-bottom: 12px;">
+		<div class="col-xs-7">
+			<div style="font-size: 20px; font-weight: 700; color: #000;">
+				{{ (frappe.db.get_single_value("Billing Settings", "company_name") or _("Qota Treasury")) | e }}
+			</div>
+			<div style="font-size: 11px; text-transform: uppercase; color: #636e72; margin-top: 3px;">
+				{{ _("Treasury & Cash Custody") }}
+			</div>
+		</div>
+		<div class="col-xs-5 text-right">
+			<div style="font-size: 16px; font-weight: 700; color: #006266;">{{ _("CASH SESSION CLOSING VOUCHER") }}</div>
+			<div style="font-size: 13px; font-weight: 600;"># {{ doc.name | e }}</div>
+			<div style="font-size: 11px; color: #636e72;">{{ _(doc.status) | e }}</div>
+		</div>
+	</div>
+
+	<table class="table table-bordered" style="margin-bottom: 16px; font-size: 12px;">
+		<tbody>
+			<tr>
+				<td style="width: 24%; background-color: #fbfbfb; font-weight: 600;">{{ _("Collection Point") }}</td>
+				<td style="width: 26%;">{{ point_label | e }} ({{ doc.collection_point | e }})</td>
+				<td style="width: 24%; background-color: #fbfbfb; font-weight: 600;">{{ _("Responsible Operator") }}</td>
+				<td style="width: 26%;">{{ operator_label | e }} ({{ doc.collection_user | e }})</td>
+			</tr>
+			<tr>
+				<td style="background-color: #fbfbfb; font-weight: 600;">{{ _("Enablement Cycle") }}</td>
+				<td>{{ (meta.get("enablement_cycle") or doc.enablement_cycle or "") | e }}</td>
+				<td style="background-color: #fbfbfb; font-weight: 600;">{{ _("Currency") }}</td>
+				<td>{{ currency | e }}</td>
+			</tr>
+			<tr>
+				<td style="background-color: #fbfbfb; font-weight: 600;">{{ _("Opened At") }}</td>
+				<td>{{ frappe.utils.format_datetime(meta.get("opened_at") or doc.opened_at, "dd-MM-yyyy HH:mm") if (meta.get("opened_at") or doc.opened_at) else "---" }}</td>
+				<td style="background-color: #fbfbfb; font-weight: 600;">{{ _("Closed At") }}</td>
+				<td>{{ frappe.utils.format_datetime(meta.get("closed_at") or doc.closed_at, "dd-MM-yyyy HH:mm") if (meta.get("closed_at") or doc.closed_at) else "---" }}</td>
+			</tr>
+			<tr>
+				<td style="background-color: #fbfbfb; font-weight: 600;">{{ _("Closing Count Mode") }}</td>
+				<td>{{ _(closing.get("closing_count_mode") or doc.closing_count_mode or "Total Amount") | e }}</td>
+				<td style="background-color: #fbfbfb; font-weight: 600;">{{ _("Closed By User") }}</td>
+				<td>{{ (closed_by or "---") | e }}</td>
+			</tr>
+		</tbody>
+	</table>
+
+	{% if is_exceptional %}
+	<div style="margin-bottom: 16px; padding: 10px 12px; border: 1px solid #e17055; background-color: #fff6f4; font-size: 12px;">
+		<div style="font-weight: 700; color: #d63031; margin-bottom: 4px;">{{ _("Exceptional Session Closure") }}</div>
+		<div><strong>{{ _("Executed By") }}:</strong> {{ (closed_by or "") | e }}</div>
+		<div><strong>{{ _("Responsible Operator Preserved") }}:</strong> {{ operator_label | e }} ({{ doc.collection_user | e }})</div>
+		<div><strong>{{ _("Justification") }}:</strong> {{ (exc_reason or "") | e }}</div>
+	</div>
+	{% endif %}
+
+	<table class="table table-bordered" style="margin-bottom: 16px; font-size: 12px;">
+		<thead>
+			<tr style="background-color: #f5f6fa;">
+				<th>{{ _("Closing Cash Summary") }}</th>
+				<th class="text-right" style="width: 30%;">{{ _("Amount") }}</th>
+			</tr>
+		</thead>
+		<tbody>
+			<tr>
+				<td>{{ _("Counted Opening Cash") }}</td>
+				<td class="text-right">{{ frappe.utils.fmt_money(opening.get("counted_opening_cash") if opening.get("counted_opening_cash") is not none else (doc.counted_opening_cash or 0), precision=precision, currency=currency) | e }}</td>
+			</tr>
+			<tr>
+				<td>{{ _("Expected Closing Cash") }}</td>
+				<td class="text-right">{{ frappe.utils.fmt_money(closing.get("expected_closing_cash") if closing.get("expected_closing_cash") is not none else (doc.expected_closing_cash or 0), precision=precision, currency=currency) | e }}</td>
+			</tr>
+			<tr>
+				<td><strong>{{ _("Counted Closing Cash") }}</strong></td>
+				<td class="text-right"><strong>{{ frappe.utils.fmt_money(closing.get("counted_closing_cash") if closing.get("counted_closing_cash") is not none else (doc.counted_closing_cash or 0), precision=precision, currency=currency) | e }}</strong></td>
+			</tr>
+			<tr>
+				<td>{{ _("Closing Difference") }}</td>
+				<td class="text-right">{{ frappe.utils.fmt_money(closing.get("closing_difference") if closing.get("closing_difference") is not none else (doc.closing_difference or 0), precision=precision, currency=currency) | e }}</td>
+			</tr>
+			{% set diff_reason = closing.get("closing_difference_reason") if closing else doc.closing_difference_reason %}
+			{% if diff_reason %}
+			<tr>
+				<td>{{ _("Closing Difference Reason") }}</td>
+				<td class="text-right">{{ diff_reason | e }}</td>
+			</tr>
+			{% endif %}
+			{% set closing_tle = closing.get("closing_ledger_entry") if closing else doc.closing_ledger_entry %}
+			{% if closing_tle %}
+			<tr>
+				<td>{{ _("Closing Ledger Entry") }}</td>
+				<td class="text-right">{{ closing_tle | e }}</td>
+			</tr>
+			{% endif %}
+			{% set closing_tri = closing.get("closing_reconciliation_item") if closing else doc.closing_reconciliation_item %}
+			{% if closing_tri %}
+			<tr>
+				<td>{{ _("Closing Reconciliation Item") }}</td>
+				<td class="text-right">{{ closing_tri | e }}</td>
+			</tr>
+			{% endif %}
+		</tbody>
+	</table>
+
+	{% if denoms %}
+	<div style="font-size: 12px; font-weight: 700; margin-bottom: 6px;">{{ _("Closing Denomination Breakdown") }}</div>
+	<table class="table table-bordered" style="margin-bottom: 16px; font-size: 11px;">
+		<thead>
+			<tr style="background-color: #f5f6fa;">
+				<th>{{ _("Type") }}</th>
+				<th class="text-right">{{ _("Value") }}</th>
+				<th class="text-right">{{ _("Quantity") }}</th>
+				<th class="text-right">{{ _("Subtotal") }}</th>
+			</tr>
+		</thead>
+		<tbody>
+			{% for row in denoms %}
+			<tr>
+				<td>{{ _(row.get("denomination_type") or "") | e }}</td>
+				<td class="text-right">{{ frappe.utils.fmt_money(row.get("denomination_value") or 0, precision=precision, currency=currency) | e }}</td>
+				<td class="text-right">{{ row.get("quantity") or 0 }}</td>
+				<td class="text-right">{{ frappe.utils.fmt_money(row.get("subtotal") or 0, precision=precision, currency=currency) | e }}</td>
+			</tr>
+			{% endfor %}
+		</tbody>
+	</table>
+	{% endif %}
+
+	{% if rec_items %}
+	<div style="font-size: 12px; font-weight: 700; margin-bottom: 6px;">{{ _("Session Reconciliation Items") }}</div>
+	<table class="table table-bordered" style="margin-bottom: 16px; font-size: 11px;">
+		<thead>
+			<tr style="background-color: #f5f6fa;">
+				<th>{{ _("Item") }}</th>
+				<th>{{ _("Stage") }}</th>
+				<th>{{ _("Type") }}</th>
+				<th>{{ _("Reason") }}</th>
+				<th class="text-right">{{ _("Pending Amount") }}</th>
+			</tr>
+		</thead>
+		<tbody>
+			{% for item in rec_items %}
+			<tr>
+				<td>{{ (item.get("name") or "") | e }}</td>
+				<td>{{ _(item.get("origin_stage") or "") | e }}</td>
+				<td>{{ _(item.get("item_type") or "") | e }}</td>
+				<td>{{ (item.get("reason") or "") | e }}</td>
+				<td class="text-right">{{ frappe.utils.fmt_money(item.get("pending_amount") or 0, precision=precision, currency=currency) | e }}</td>
+			</tr>
+			{% endfor %}
+		</tbody>
+	</table>
+	{% endif %}
+
+	{% if balances %}
+	<table class="table table-bordered" style="margin-bottom: 16px; font-size: 11px;">
+		<tbody>
+			<tr>
+				<td style="background-color: #fbfbfb; font-weight: 600;">{{ _("Physical Balance After Closing") }}</td>
+				<td class="text-right">{{ frappe.utils.fmt_money(balances.get("physical_balance") or 0, precision=precision, currency=currency) | e }}</td>
+				<td style="background-color: #fbfbfb; font-weight: 600;">{{ _("Effective Reserved") }}</td>
+				<td class="text-right">{{ frappe.utils.fmt_money(balances.get("effective_reserved") or 0, precision=precision, currency=currency) | e }}</td>
+			</tr>
+			<tr>
+				<td style="background-color: #fbfbfb; font-weight: 600;">{{ _("Impaired Reserve") }}</td>
+				<td class="text-right">{{ frappe.utils.fmt_money(balances.get("impaired_reserve") or 0, precision=precision, currency=currency) | e }}</td>
+				<td style="background-color: #fbfbfb; font-weight: 600;">{{ _("Available Balance After Closing") }}</td>
+				<td class="text-right">{{ frappe.utils.fmt_money(balances.get("available_balance") or 0, precision=precision, currency=currency) | e }}</td>
+			</tr>
+		</tbody>
+	</table>
+	{% endif %}
+
+	{% if notes_text %}
+	<div style="margin-bottom: 20px; font-size: 11px;">
+		<strong>{{ _("Notes") }}:</strong> {{ notes_text | e }}
+	</div>
+	{% endif %}
+
+	<div class="row" style="margin-top: 56px;">
+		<div class="col-xs-6 text-center">
+			<div style="border-top: 1.5px solid #2d3436; margin: 0 20px; padding-top: 6px;">
+				<div style="font-size: 12px; font-weight: 600;">{{ _("Responsible Operator") }}</div>
+				<div style="font-size: 10px; color: #636e72;">{{ operator_label | e }}</div>
+			</div>
+		</div>
+		<div class="col-xs-6 text-center">
+			<div style="border-top: 1.5px solid #2d3436; margin: 0 20px; padding-top: 6px;">
+				<div style="font-size: 12px; font-weight: 600;">{{ _("Closed By / Supervision") }}</div>
+				<div style="font-size: 10px; color: #636e72;">{{ (closed_by or _("Signature / Verification")) | e }}</div>
+			</div>
+		</div>
+	</div>
+</div>

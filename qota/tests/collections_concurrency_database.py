@@ -23,6 +23,7 @@ from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import (
 	get_contract_available_credit_balance,
 	get_contract_balance,
 )
+from qota.collections.doctype.advance_operation import advance_operation
 from qota.collections.doctype.debt_refinancing.debt_refinancing import (
 	expire_overdue_proposals,
 	generate_due_installments,
@@ -32,6 +33,7 @@ from qota.service_management.doctype.service_contract.service_contract import cl
 from qota.service_management.doctype.service_status_cycle.service_status_cycle import execute_suspension
 from qota.service_management.service_policy_weekdays import WEEKDAY_NAMES
 from qota.collections.doctype.payment_receipt.payment_receipt import get_monthly_advance_periods
+from qota.common.money import to_decimal
 from qota.tests.payments_advances_refinancing_database import PaymentsAdvancesRefinancingDatabaseTests
 
 
@@ -813,8 +815,8 @@ class CollectionsConcurrencyDatabaseTests(unittest.TestCase):
 
 	def test_concurrent_transfers_and_refunds_allow_only_one_withdrawal(self):
 		self._enable_transfers()
-		for second_operation in ("Transfer", "Refund"):
-			with self.subTest(second_operation=second_operation):
+		for second_operation, first_to_lock in (("Transfer", 0), ("Refund", 0), ("Refund", 1)):
+			with self.subTest(second_operation=second_operation, first_to_lock=first_to_lock):
 				source, _, _ = self._make_contract_with_service(100)
 				destinations = [self._make_contract_with_service(100)[0] for _ in range(2)]
 				self._deposit_advance(source.name, 100)
@@ -824,18 +826,47 @@ class CollectionsConcurrencyDatabaseTests(unittest.TestCase):
 					**({"destination_contract": destinations[1].name} if second_operation == "Transfer" else {}),
 				)
 				frappe.db.commit()
-				results = _run_two_threads_isolated(self.site, *[
-					lambda name=name: frappe.get_doc("Advance Operation", name).submit().name
-					for name in (first.name, second.name)
-				])
+				winner_locked = threading.Event()
+				competitor_ready = threading.Event()
+				lock_contracts = advance_operation._lock_contracts
+
+				def ordered_lock(names):
+					if frappe.local.withdrawal_test_index == first_to_lock:
+						lock_contracts(names)
+						winner_locked.set()
+						self.assertTrue(competitor_ready.wait(timeout=10))
+					else:
+						self.assertTrue(winner_locked.wait(timeout=10))
+						competitor_ready.set()
+						lock_contracts(names)
+
+				def submit_operation(name, index):
+					frappe.local.withdrawal_test_index = index
+					return frappe.get_doc("Advance Operation", name).submit().name
+
+				with patch.object(advance_operation, "_lock_contracts", ordered_lock):
+					results = _run_two_threads_isolated(
+						self.site, lambda: submit_operation(first.name, 0), lambda: submit_operation(second.name, 1),
+					)
 				frappe.db.commit()
-				self.assertEqual(sorted(result[0] for result in results), ["err", "ok"], results)
-				self.assertEqual(get_contract_balance(source.name), 0)
-				transferred = sum(get_contract_available_credit_balance(dest.name) for dest in destinations)
-				outflow = frappe.db.get_value("Advance Operation", second.name, "cash_outflow") if (
-					second_operation == "Refund" and results[1][0] == "ok"
-				) else 0
-				self.assertEqual(transferred + outflow, 100)
+				winner = (first, second)[first_to_lock]
+				self.assertEqual(results[first_to_lock], ("ok", winner.name))
+				rejected, reason = results[1 - first_to_lock]
+				self.assertEqual(rejected, "err", results)
+				self.assertRegex(reason, r"^ValidationError: Requested amount .* exceeds the eligible balance")
+				self.assertEqual(get_contract_balance(source.name), Decimal("0"))
+				withdrawals = frappe.get_all("Advance Ledger Entry", filters={
+					"service_contract": source.name, "reference_doctype": "Advance Operation",
+					"movement_type": ["in", ["Transfer Out", "Refund"]],
+				}, fields=["reference_name", "amount"])
+				self.assertEqual(len(withdrawals), 1)
+				self.assertEqual(withdrawals[0].reference_name, winner.name)
+				self.assertEqual(to_decimal(withdrawals[0].amount), Decimal("100"))
+				destination_balances = [get_contract_available_credit_balance(dest.name) for dest in destinations]
+				outflow = to_decimal(frappe.db.get_value("Advance Operation", winner.name, "cash_outflow"))
+				expected_first_destination = Decimal("100") if first_to_lock == 0 else Decimal("0")
+				self.assertEqual(destination_balances, [expected_first_destination, Decimal("0")])
+				self.assertEqual(sum(destination_balances) + outflow, Decimal("100"))
 
 	def test_reversal_and_receipt_cannot_both_spend_converted_credit(self):
 		contract, service, _ = self._make_contract_with_service(100)

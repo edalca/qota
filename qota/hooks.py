@@ -132,19 +132,40 @@ after_migrate = "qota.install.after_migrate"
 # -----------
 # Permissions evaluated in scripted ways
 
-# permission_query_conditions = {
-# 	"Event": "frappe.desk.doctype.event.event.get_permission_query_conditions",
-# }
-#
-# has_permission = {
-# 	"Event": "frappe.desk.doctype.event.event.has_permission",
-# }
+permission_query_conditions = {
+	"Treasury Account": "qota.treasury.permissions.get_permission_query_conditions_treasury_account",
+	"Treasury Opening Balance": "qota.treasury.permissions.get_permission_query_conditions_treasury_opening_balance",
+	"Treasury Ledger Entry": "qota.treasury.permissions.get_permission_query_conditions_treasury_ledger_entry",
+	"Cash Session": "qota.treasury.permissions.get_permission_query_conditions_cash_session",
+	"Treasury Reconciliation Item": "qota.treasury.permissions.get_permission_query_conditions_treasury_reconciliation_item",
+	"Collection Point": "qota.treasury.permissions.get_permission_query_conditions_collection_point",
+}
+
+has_permission = {
+	"Treasury Account": "qota.treasury.permissions.has_permission_treasury_account",
+	"Treasury Opening Balance": "qota.treasury.permissions.has_permission_treasury_opening_balance",
+	"Treasury Ledger Entry": "qota.treasury.permissions.has_permission_treasury_ledger_entry",
+	"Cash Session": "qota.treasury.permissions.has_permission_cash_session",
+	"Treasury Reconciliation Item": "qota.treasury.permissions.has_permission_treasury_reconciliation_item",
+	"Collection Point": "qota.treasury.permissions.has_permission_collection_point",
+}
 
 # Document Events
 # ---------------
 # Hook on document methods and events
 
+extend_doctype_class = {
+	"Billing Settings": ["qota.treasury.doctype.treasury_settings.treasury_settings.InstitutionalCurrencySettings"],
+	"System Settings": ["qota.treasury.doctype.treasury_settings.treasury_settings.InstitutionalCurrencySettings"],
+}
+
 doc_events = {
+	"Billing Settings": {
+		"validate": "qota.treasury.doctype.treasury_settings.treasury_settings.validate_currency_configuration_change",
+	},
+	"System Settings": {
+		"validate": "qota.treasury.doctype.treasury_settings.treasury_settings.validate_currency_configuration_change",
+	},
 	"Service Rate": {
 		"on_submit": "qota.billing.doctype.billing_regularization.billing_regularization.on_service_rate_submit",
 	},
