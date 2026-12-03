@@ -321,7 +321,7 @@ def _load_receipts(service_contract: str, lock: bool) -> list[dict]:
 	for_update = " FOR UPDATE" if lock else ""
 	return frappe.db.sql(
 		f"""
-		SELECT name, docstatus, status, total_to_pay
+		SELECT name, docstatus, status, total_to_pay, cancellation_fund_treatment, custodial_remaining_amount
 		FROM `tabPayment Receipt`
 		WHERE service_contract = %s
 		ORDER BY name ASC
@@ -731,6 +731,19 @@ def _check_advances_condition(
 ) -> dict:
 	reasons: list[str] = []
 	indeterminate = False
+
+	for r in receipts:
+		if cint(r.docstatus) == 1 and r.status == "Pending Verification":
+			reasons.append(
+				_("Payment Receipt {0} is pending verification.").format(r.name)
+			)
+		cust_rem = to_decimal(r.get("custodial_remaining_amount") or 0, quantum)
+		if cust_rem >= quantum:
+			reasons.append(
+				_("Custodial balance of {0} remains on cancelled Payment Receipt {1}.").format(
+					cust_rem, r.name
+				)
+			)
 
 	submitted_names = tuple(r.name for r in receipts if cint(r.docstatus) == 1)
 	if submitted_names:

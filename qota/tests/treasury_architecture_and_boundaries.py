@@ -33,10 +33,10 @@ class TreasuryArchitectureAndBoundariesTests(unittest.TestCase):
 		self.assertEqual(modules, ["Service Management", "Billing", "Collections", "Treasury"])
 		self.assertFalse((QOTA_ROOT / "expenditures").exists())
 
-	def test_hooks_declares_no_required_apps_and_registers_treasury_hooks(self):
+	def test_hooks_declares_no_required_apps_and_native_authorization_hooks(self):
 		hooks_src = (QOTA_ROOT / "hooks.py").read_text()
 		tree = ast.parse(hooks_src)
-		target_keys = {"required_apps", "permission_query_conditions", "has_permission", "doc_events"}
+		target_keys = {"required_apps", "before_install", "permission_query_conditions", "has_permission", "doc_events"}
 		assignments = {}
 		for node in tree.body:
 			if (
@@ -47,17 +47,14 @@ class TreasuryArchitectureAndBoundariesTests(unittest.TestCase):
 			):
 				assignments[node.targets[0].id] = ast.literal_eval(node.value)
 		self.assertEqual(assignments.get("required_apps"), [])
-		expected_perm_doctypes = {
-			"Treasury Account",
-			"Treasury Opening Balance",
-			"Treasury Ledger Entry",
-			"Cash Session",
-			"Treasury Reconciliation Item",
-			"Collection Point",
-		}
-		self.assertTrue(expected_perm_doctypes.issubset(set(assignments.get("permission_query_conditions", {}).keys())))
-		self.assertTrue(expected_perm_doctypes.issubset(set(assignments.get("has_permission", {}).keys())))
+		self.assertEqual(assignments.get("before_install"), "qota.setup.before_install")
+		self.assertNotIn("permission_query_conditions", assignments)
+		self.assertNotIn("has_permission", assignments)
+		self.assertFalse((TREASURY_ROOT / "permissions.py").exists())
+		self.assertFalse((TREASURY_ROOT / "locks.py").exists())
+		self.assertFalse((TREASURY_ROOT / "doctype" / "treasury_account_permission").exists())
 		self.assertIn("Billing Settings", assignments.get("doc_events", {}))
+		self.assertIn("Payment Receipt", assignments.get("doc_events", {}))
 
 	def test_treasury_import_graph_strictly_acyclic_and_isolated(self):
 		graph: dict[str, set[str]] = defaultdict(set)
@@ -224,13 +221,20 @@ class TreasuryArchitectureAndBoundariesTests(unittest.TestCase):
 		targets = [
 			QOTA_ROOT / "modules.txt",
 			QOTA_ROOT / "hooks.py",
+			QOTA_ROOT / "roles.py",
 			QOTA_ROOT / "setup.py",
 			QOTA_ROOT / "common" / "money.py",
+			QOTA_ROOT / "common" / "files.py",
 			QOTA_ROOT / "dock" / "qota" / "qota.json",
 			QOTA_ROOT / "public" / "icons" / "icons.svg",
+			QOTA_ROOT / "collections" / "doctype" / "payment_receipt" / "payment_receipt_list.js",
+			QOTA_ROOT / "collections" / "doctype" / "payment_verification" / "payment_verification.py",
+			QOTA_ROOT / "collections" / "doctype" / "payment_verification" / "payment_verification.js",
+			QOTA_ROOT / "collections" / "doctype" / "payment_receipt_payment" / "payment_receipt_payment.py",
 			QOTA_ROOT / "tests" / "test_navigation_structure.py",
 			QOTA_ROOT / "tests" / "treasury_architecture_and_boundaries.py",
 			QOTA_ROOT / "tests" / "treasury_foundations_database.py",
+			QOTA_ROOT / "tests" / "treasury_collections_integration_database.py",
 			QOTA_ROOT / "tests" / "treasury_concurrency_database.py",
 		] + [p for p in TREASURY_ROOT.rglob("*") if p.is_file() and "__pycache__" not in p.parts]
 
@@ -259,8 +263,17 @@ class TreasuryArchitectureAndBoundariesTests(unittest.TestCase):
 				doctypes.append(data["name"])
 			elif data.get("doctype") == "Print Format":
 				print_formats.append(data["name"])
-		self.assertEqual(len(doctypes), 15)
-		self.assertEqual(sorted(print_formats), ["Cash Session Closing", "Cash Session Opening", "Expense Voucher"])
+		self.assertEqual(len(doctypes), 19)
+		self.assertEqual(
+			sorted(print_formats),
+			[
+				"Cash Session Closing",
+				"Cash Session Opening",
+				"Expense Receipt",
+				"Expense Voucher",
+				"Income Receipt",
+			],
+		)
 
 
 if __name__ == "__main__":

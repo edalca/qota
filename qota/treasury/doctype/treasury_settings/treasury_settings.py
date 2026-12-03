@@ -19,44 +19,44 @@ from qota.common.money import (
 	get_settings_value_current,
 	validate_institutional_currency_coherence,
 )
+from qota.treasury.doctype.collection_point.collection_point import lock_collection_points
+from qota.treasury.doctype.collection_user.collection_user import lock_collection_users
+from qota.treasury.doctype.treasury_account.treasury_account import lock_treasury_accounts
 from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import (
 	close_enablement_cycle,
 	get_active_enablement_cycle,
+	lock_active_enablement_cycle,
+	lock_enablement_transition,
 	open_enablement_cycle,
 )
-from qota.treasury.locks import (
-	lock_active_enablement_cycle,
-	lock_cash_sessions,
-	lock_collection_points,
-	lock_collection_users,
-	lock_enablement_coordinator,
+from qota.treasury.doctype.treasury_reconciliation_item.treasury_reconciliation_item import (
 	lock_reconciliation_items,
-	lock_treasury_accounts,
 )
-from qota.treasury.permissions import is_treasury_supervisor
 
 ALLOWED_CASH_COUNT_MODES: tuple[str, ...] = ("Total Amount", "By Denomination")
 
 
 class TreasurySettings(Document):
 	def check_if_latest(self):
-		# Frappe locks the previous Singleton document before running validate.
+		# Take the transition lock before catalogs, sessions and the previous Singleton.
+		lock_enablement_transition()
 		if cint(self.enable_treasury):
 			if not self.current_enablement_cycle:
 				# Lock the readiness catalogs before taking the cycle lock.
 				lock_collection_users(None)
 				lock_collection_points(None)
 				lock_treasury_accounts(None)
-			lock_enablement_coordinator()
 		else:
 			self._acquire_deactivation_locks()
 		lock_active_enablement_cycle(mode="UPDATE")
 		return super().check_if_latest()
 
 	def validate(self) -> None:
-		if not is_treasury_supervisor():
+		# Enforce native DocPerm / Custom DocPerm write authorization unconditionally,
+		# even if an internal caller set flags.ignore_permissions.
+		if not frappe.has_permission("Treasury Settings", "write", doc=self):
 			frappe.throw(
-				_("Only System Manager or Treasury Manager can modify Treasury Settings."),
+				_("You do not have permission to modify Treasury Settings."),
 				frappe.PermissionError,
 			)
 
@@ -90,7 +90,7 @@ class TreasurySettings(Document):
 		self.status_change_reason = None
 
 	def _handle_enabled_state(self, reason: str | None) -> None:
-		lock_enablement_coordinator()
+		lock_enablement_transition()
 		active_cycle = lock_active_enablement_cycle(mode="UPDATE")
 
 		inst_currency = validate_institutional_currency_coherence(current=True)
@@ -124,21 +124,20 @@ class TreasurySettings(Document):
 		self.current_enablement_cycle = active_cycle["name"]
 
 	def _acquire_deactivation_locks(self) -> None:
-		# Acquire locks strictly in canonical hierarchy: L10 -> L11 -> L12 -> L14 -> L15.
-		cp_names = [row[0] for row in frappe.db.sql("SELECT name FROM `tabCollection Point`")]
-		lock_collection_points(cp_names)
+		# After the transition lock, keep catalog order L10 -> L11 -> L12 -> L14.
+		lock_collection_points(None)
 
 		if frappe.db.exists("DocType", "Cash Session"):
-			session_names = [
-				row[0]
-				for row in frappe.db.sql(
-					"SELECT name FROM `tabCash Session` WHERE docstatus = 1 AND status = 'Open'"
-				)
-			]
-			lock_cash_sessions(session_names)
+			frappe.db.get_values(
+				"Cash Session",
+				filters={"docstatus": 1, "status": "Open"},
+				fieldname="name",
+				order_by="name asc",
+				for_update=True,
+				pluck=True,
+			)
 
-		account_names = [row[0] for row in frappe.db.sql("SELECT name FROM `tabTreasury Account`")]
-		lock_treasury_accounts(account_names)
+		lock_treasury_accounts(None)
 
 		if frappe.db.exists("DocType", "Treasury Reconciliation Item"):
 			item_names = [
@@ -152,8 +151,6 @@ class TreasurySettings(Document):
 				)
 			]
 			lock_reconciliation_items(item_names)
-
-		lock_enablement_coordinator()
 
 	def _assert_can_disable_treasury(self, active_cycle_name: str) -> None:
 		if frappe.db.exists("DocType", "Cash Session"):
@@ -169,7 +166,9 @@ class TreasurySettings(Document):
 			)
 			if open_sessions:
 				frappe.throw(
-					_("Cannot disable Treasury while Cash Session {0} is Open.").format(open_sessions[0][0])
+					_("Cannot disable Treasury while Cash Session {0} is Open.").format(
+						open_sessions[0][0]
+					)
 				)
 
 		if frappe.db.exists("DocType", "Treasury Reconciliation Item"):
@@ -185,9 +184,9 @@ class TreasurySettings(Document):
 			)
 			if pending_items:
 				frappe.throw(
-					_("Cannot disable Treasury while Treasury Reconciliation Item {0} is pending.").format(
-						pending_items[0][0]
-					)
+					_(
+						"Cannot disable Treasury while Treasury Reconciliation Item {0} is pending."
+					).format(pending_items[0][0])
 				)
 
 		if frappe.db.exists("DocType", "Treasury Ledger Entry"):
@@ -258,6 +257,7 @@ class TreasurySettings(Document):
 				FROM `tabPayment Verification`
 				WHERE status = 'Pending'
 				LIMIT 1
+				FOR UPDATE
 				"""
 			)
 			if pending_verif:
@@ -278,7 +278,9 @@ class TreasurySettings(Document):
 			(currency,),
 		)
 		quantum = Decimal(1).scaleb(-precision)
-		if not any(Decimal(str(value)) > 0 and Decimal(str(value)) % quantum == 0 for (value,) in rows):
+		if not any(
+			Decimal(str(value)) > 0 and Decimal(str(value)) % quantum == 0 for (value,) in rows
+		):
 			frappe.throw(
 				_(
 					"At least one active Currency Denomination for {0} must be configured before using By Denomination mode."
@@ -286,23 +288,31 @@ class TreasurySettings(Document):
 			)
 
 	def _assert_operational_unit_ready(self) -> None:
-		ready_account = frappe.db.sql(
-			"""
-			SELECT ta.name
-			FROM `tabTreasury Account` ta
-			INNER JOIN `tabTreasury Account Permission` tap
-				ON tap.parent = ta.name
-				AND tap.parenttype = 'Treasury Account'
-				AND tap.parentfield = 'account_permissions'
-			INNER JOIN `tabUser` u ON u.name = tap.user
-			WHERE ta.enabled = 1
-				AND u.enabled = 1
-				AND (tap.can_view = 1 OR tap.can_initialize_balance = 1)
-			LIMIT 1 LOCK IN SHARE MODE
-			"""
-		)
-		if ready_account:
-			return
+		enabled_accounts = [
+			row[0]
+			for row in frappe.db.sql(
+				"SELECT name FROM `tabTreasury Account` WHERE enabled = 1 ORDER BY name ASC LOCK IN SHARE MODE"
+			)
+		]
+		if enabled_accounts:
+			candidate_users = [
+				row[0]
+				for row in frappe.db.sql(
+					"""
+					SELECT name
+					FROM `tabUser`
+					WHERE enabled = 1 AND name NOT IN ('Guest')
+					ORDER BY name ASC
+					"""
+				)
+			]
+			for ta_name in enabled_accounts:
+				if any(
+					frappe.has_permission("Treasury Opening Balance", "create", user=u)
+					and frappe.has_permission("Treasury Account", "read", doc=ta_name, user=u)
+					for u in candidate_users
+				):
+					return
 
 		ready_open_point = frappe.db.sql(
 			"""
@@ -345,13 +355,17 @@ class TreasurySettings(Document):
 
 		frappe.throw(
 			_(
-				"Before enabling Treasury, configure at least one enabled Treasury Account with user permissions or one enabled Collection Point with an enabled Collection User."
+				"Before enabling Treasury, configure at least one enabled Treasury Account accessible to an authorized user or one enabled Collection Point with an enabled Collection User."
 			)
 		)
 
 
-def is_treasury_enabled() -> bool:
-	"""Return True when Treasury Settings is enabled and an Active enablement cycle exists."""
+def is_treasury_enabled(*, for_financial_operation: bool = False) -> bool:
+	"""Read the current setting under a shared transition lock for financial decisions."""
+	if for_financial_operation:
+		lock_enablement_transition(shared=True)
+		# The setting and active cycle change together under the exclusive transition lock.
+		return bool(cint(get_settings_value_current("Treasury Settings", "enable_treasury")))
 	if not cint(frappe.db.get_single_value("Treasury Settings", "enable_treasury") or 0):
 		return False
 	return get_active_enablement_cycle(lock_mode=None) is not None
@@ -360,7 +374,9 @@ def is_treasury_enabled() -> bool:
 def assert_treasury_enabled(lock_mode: Literal["SHARE", "UPDATE"] = "SHARE") -> dict:
 	"""Lock and return the Active Treasury Enablement Cycle, or throw when Treasury is disabled."""
 	active_cycle = lock_active_enablement_cycle(mode=lock_mode)
-	if not active_cycle or not cint(get_settings_value_current("Treasury Settings", "enable_treasury")):
+	if not active_cycle or not cint(
+		get_settings_value_current("Treasury Settings", "enable_treasury")
+	):
 		frappe.throw(_("Treasury is not enabled. Enable Treasury in Treasury Settings first."))
 	return active_cycle
 
@@ -368,7 +384,8 @@ def assert_treasury_enabled(lock_mode: Literal["SHARE", "UPDATE"] = "SHARE") -> 
 def get_cash_count_mode(*, current: bool = False) -> str:
 	"""Return the configured Cash Count Mode from Treasury Settings."""
 	mode = (
-		get_settings_value_current("Treasury Settings", "cash_count_mode") if current
+		get_settings_value_current("Treasury Settings", "cash_count_mode")
+		if current
 		else frappe.db.get_single_value("Treasury Settings", "cash_count_mode")
 	)
 	mode = (mode or "").strip()
@@ -376,11 +393,11 @@ def get_cash_count_mode(*, current: bool = False) -> str:
 
 
 class InstitutionalCurrencySettings:
-	"""Acquire the coordinator before Frappe locks the existing Singleton."""
+	"""Acquire the transition lock before Frappe locks the existing Singleton."""
 
 	def check_if_latest(self):
 		if frappe.db.table_exists("Treasury Enablement Cycle"):
-			lock_enablement_coordinator()
+			lock_enablement_transition()
 			lock_active_enablement_cycle(mode="UPDATE")
 		return super().check_if_latest()
 
@@ -400,7 +417,7 @@ def validate_currency_configuration_change(doc, method=None) -> None:
 	if not frappe.db.table_exists("Treasury Enablement Cycle"):
 		return
 
-	lock_enablement_coordinator()
+	lock_enablement_transition()
 	active = lock_active_enablement_cycle(mode="UPDATE")
 	if doc.doctype == "System Settings":
 		system_currency = (doc.currency or "").strip()
@@ -412,9 +429,9 @@ def validate_currency_configuration_change(doc, method=None) -> None:
 
 	if system_currency and billing_currency and system_currency != billing_currency:
 		frappe.throw(
-			_("Institutional currency mismatch between System Defaults ({0}) and Billing Settings ({1}).").format(
-				system_currency, billing_currency
-			)
+			_(
+				"Institutional currency mismatch between System Defaults ({0}) and Billing Settings ({1})."
+			).format(system_currency, billing_currency)
 		)
 	currency = system_currency or billing_currency or "HNL"
 	if active and currency != active["currency"]:

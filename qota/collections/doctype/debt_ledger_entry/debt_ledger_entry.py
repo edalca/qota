@@ -151,12 +151,31 @@ class DebtLedgerEntry(Document):
 
 	def _validate_reservation_state(self) -> None:
 		if cint(self.is_reserved):
-			if not self.reserved_by_refinancing or not self.reserved_until:
-				frappe.throw(
-					_("Reserved Debt Ledger Entries require both Reserved By Refinancing and Reserved Until.")
-				)
+			rtype = (self.reservation_type or "").strip()
+			if not rtype and self.reserved_by_refinancing:
+				rtype = "Debt Refinancing"
+			self.reservation_type = rtype
+			if rtype == "Debt Refinancing":
+				if not self.reserved_by_refinancing or not self.reserved_until:
+					frappe.throw(
+						_("Reserved Debt Ledger Entries require both Reserved By Refinancing and Reserved Until.")
+					)
+				self.reserved_by_doctype = "Debt Refinancing"
+				self.reserved_by_name = self.reserved_by_refinancing
+			elif rtype == "Payment Verification":
+				if self.reserved_by_doctype not in ("Payment Receipt", "Payment Verification") or not self.reserved_by_name:
+					frappe.throw(
+						_("Payment verification reservations require an authorized Payment Receipt or Payment Verification reference.")
+					)
+				self.reserved_by_refinancing = None
+				self.reserved_until = None
+			else:
+				frappe.throw(_("Reserved Debt Ledger Entries require a valid reservation type."))
 		else:
+			self.reservation_type = None
 			self.reserved_by_refinancing = None
+			self.reserved_by_doctype = None
+			self.reserved_by_name = None
 			self.reserved_until = None
 
 	def _validate_origin_and_immutability(self) -> None:
@@ -1101,15 +1120,18 @@ def reserve_dles_for_refinancing(
 			frappe.throw(_("Settled Debt Ledger Entry {0} cannot be reserved.").format(name))
 		if cint(row.is_reserved) and row.reserved_by_refinancing != refinancing_name:
 			frappe.throw(
-				_("Debt Ledger Entry {0} is already reserved by Debt Refinancing {1}.").format(
-					name, row.reserved_by_refinancing
+				_("Debt Ledger Entry {0} is already reserved by {1}.").format(
+					name, row.reserved_by_refinancing or _("another pending operation")
 				)
 			)
 
 	for name in ordered_names:
 		doc = frappe.get_doc("Debt Ledger Entry", name)
 		doc.is_reserved = 1
+		doc.reservation_type = "Debt Refinancing"
 		doc.reserved_by_refinancing = refinancing_name
+		doc.reserved_by_doctype = "Debt Refinancing"
+		doc.reserved_by_name = refinancing_name
 		doc.reserved_until = until_dt
 		doc.flags._authorized_ledger_write = True
 		doc.save(ignore_permissions=True)
@@ -1138,9 +1160,180 @@ def release_dles_reservation(refinancing_name: str) -> list[str]:
 	for row in rows:
 		doc = frappe.get_doc("Debt Ledger Entry", row.name)
 		doc.is_reserved = 0
+		doc.reservation_type = None
 		doc.reserved_by_refinancing = None
+		doc.reserved_by_doctype = None
+		doc.reserved_by_name = None
 		doc.reserved_until = None
 		doc.flags._authorized_ledger_write = True
 		doc.save(ignore_permissions=True)
 		released.append(row.name)
 	return released
+
+
+def reserve_dles_for_verification(
+	dle_names: list[str] | tuple[str, ...] | set[str],
+	reserved_by_doctype: str,
+	reserved_by_name: str,
+) -> list[str]:
+	"""Atomically reserve pending Debt Ledger Entries while a non-cash Payment Receipt awaits verification."""
+	if reserved_by_doctype not in ("Payment Receipt", "Payment Verification") or not reserved_by_name:
+		frappe.throw(_("A valid Payment Receipt or Payment Verification is required to reserve obligations."))
+
+	ordered_names = sorted({n for n in (dle_names or []) if n})
+	if not ordered_names:
+		return []
+
+	quantum, _prec = get_currency_quantum()
+	rows = frappe.db.sql(
+		"""
+		SELECT name, docstatus, outstanding_amount, is_reserved, reservation_type,
+		       reserved_by_doctype, reserved_by_name, reserved_by_refinancing
+		FROM `tabDebt Ledger Entry`
+		WHERE name IN %s
+		ORDER BY name ASC
+		FOR UPDATE
+		""",
+		(tuple(ordered_names),),
+		as_dict=True,
+	)
+	found_by_name = {r.name: r for r in rows}
+	if len(found_by_name) != len(ordered_names):
+		missing = [n for n in ordered_names if n not in found_by_name]
+		frappe.throw(_("Debt Ledger Entry not found: {0}.").format(", ".join(missing)))
+
+	for name in ordered_names:
+		row = found_by_name[name]
+		if cint(row.docstatus) == 2:
+			frappe.throw(_("Cancelled Debt Ledger Entry {0} cannot be reserved.").format(name))
+		if to_decimal(row.outstanding_amount, quantum) < quantum:
+			frappe.throw(_("Settled Debt Ledger Entry {0} cannot be reserved.").format(name))
+		if cint(row.is_reserved) and (
+			row.reserved_by_doctype != reserved_by_doctype or row.reserved_by_name != reserved_by_name
+		):
+			holder = row.reserved_by_name or row.reserved_by_refinancing or _("another pending operation")
+			frappe.throw(_("Debt Ledger Entry {0} is already reserved by {1}.").format(name, holder))
+
+	for name in ordered_names:
+		doc = frappe.get_doc("Debt Ledger Entry", name)
+		doc.is_reserved = 1
+		doc.reservation_type = "Payment Verification"
+		doc.reserved_by_refinancing = None
+		doc.reserved_by_doctype = reserved_by_doctype
+		doc.reserved_by_name = reserved_by_name
+		doc.reserved_until = None
+		doc.flags._authorized_ledger_write = True
+		doc.save(ignore_permissions=True)
+
+	return ordered_names
+
+
+def release_dles_verification_reservation(reserved_by_doctype: str, reserved_by_name: str) -> list[str]:
+	"""Release all Debt Ledger Entry verification reservations held by the given receipt or verification."""
+	if not reserved_by_doctype or not reserved_by_name:
+		return []
+
+	rows = frappe.db.sql(
+		"""
+		SELECT name
+		FROM `tabDebt Ledger Entry`
+		WHERE reservation_type = 'Payment Verification'
+		  AND reserved_by_doctype = %s
+		  AND reserved_by_name = %s
+		  AND is_reserved = 1
+		ORDER BY name ASC
+		FOR UPDATE
+		""",
+		(reserved_by_doctype, reserved_by_name),
+		as_dict=True,
+	)
+	released: list[str] = []
+	for row in rows:
+		doc = frappe.get_doc("Debt Ledger Entry", row.name)
+		doc.is_reserved = 0
+		doc.reservation_type = None
+		doc.reserved_by_refinancing = None
+		doc.reserved_by_doctype = None
+		doc.reserved_by_name = None
+		doc.reserved_until = None
+		doc.flags._authorized_ledger_write = True
+		doc.save(ignore_permissions=True)
+		released.append(row.name)
+	return released
+
+
+def get_pending_contract_verification_receipts(
+	service_contract: str,
+	*,
+	exclude_receipt: str | None = None,
+	for_update: bool = False,
+) -> list[dict]:
+	"""Return submitted Payment Receipts awaiting verification on the given Service Contract."""
+	if not service_contract or not frappe.db.exists("DocType", "Payment Receipt"):
+		return []
+	if for_update:
+		# Always acquire L2 Service Contract before locking L7 Payment Receipt rows.
+		frappe.db.get_value("Service Contract", service_contract, "name", for_update=True)
+	params: list[object] = [service_contract]
+	exclude_sql = ""
+	if exclude_receipt:
+		exclude_sql = " AND name != %s"
+		params.append(exclude_receipt)
+	lock_sql = " FOR UPDATE" if for_update else ""
+	return frappe.db.sql(
+		f"""
+		SELECT name, payment_date, total_to_pay, available_credit_applied, debt_refinancing
+		FROM `tabPayment Receipt`
+		WHERE service_contract = %s
+		  AND docstatus = 1
+		  AND status = 'Pending Verification'{exclude_sql}
+		ORDER BY name ASC{lock_sql}
+		""",
+		tuple(params),
+		as_dict=True,
+	)
+
+
+def has_pending_contract_payment_verification(
+	service_contract: str,
+	*,
+	exclude_receipt: str | None = None,
+	for_update: bool = False,
+) -> bool:
+	"""Return True when the contract has any submitted Payment Receipt pending verification."""
+	return bool(
+		get_pending_contract_verification_receipts(
+			service_contract,
+			exclude_receipt=exclude_receipt,
+			for_update=for_update,
+		)
+	)
+
+
+def assert_no_pending_contract_payment_verification(
+	service_contract: str,
+	*,
+	exclude_receipt: str | None = None,
+	operation_label: str | None = None,
+	for_update: bool = False,
+) -> None:
+	"""Block operations on a Service Contract while a Payment Receipt is awaiting verification."""
+	pending = get_pending_contract_verification_receipts(
+		service_contract,
+		exclude_receipt=exclude_receipt,
+		for_update=for_update,
+	)
+	if not pending:
+		return
+	receipt_names = ", ".join(r.name for r in pending)
+	if operation_label:
+		frappe.throw(
+			_(
+				"Cannot execute {0} on Service Contract {1} while Payment Receipt {2} is pending verification."
+			).format(operation_label, service_contract, receipt_names)
+		)
+	frappe.throw(
+		_(
+			"Service Contract {0} has Payment Receipt {1} pending verification. Resolve the pending verification first."
+		).format(service_contract, receipt_names)
+	)

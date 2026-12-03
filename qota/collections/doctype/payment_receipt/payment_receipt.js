@@ -14,6 +14,29 @@ frappe.ui.form.on("Payment Receipt", {
 		frm.set_query("service_contract", () => ({
 			filters: { docstatus: 1, status: ["not in", ["Closed", "Cancelled"]] },
 		}));
+		frm.set_query("destination_account", () => ({
+			filters: {
+				enabled: 1,
+				account_type: frm.doc.mode_of_payment === "Check" ? ["in", ["Bank", "Main Cash"]] : "Bank",
+			},
+		}));
+		frm.set_query("destination_account", "payment_methods", (_doc, cdt, cdn) => {
+			const row = locals[cdt][cdn] || {};
+			return {
+				filters: {
+					enabled: 1,
+					account_type: row.payment_method === "Check" ? ["in", ["Bank", "Main Cash"]] : "Bank",
+				},
+			};
+		});
+		frm.set_query("custodial_source_receipt", "payment_methods", () => ({
+			filters: {
+				docstatus: 2,
+				status: "Cancelled",
+				cancellation_fund_treatment: "Retain in Custody",
+				custodial_remaining_amount: [">", 0],
+			},
+		}));
 		const grid = frm.get_field("payment_items").grid;
 		grid.cannot_add_rows = true;
 		const wrapper = $(frm.wrapper)[0];
@@ -33,10 +56,37 @@ frappe.ui.form.on("Payment Receipt", {
 	},
 
 	async refresh(frm) {
+		if (frm.is_new()) {
+			const doc = frm.doc;
+			const route = frappe.get_route_str();
+			if (frm.receipt_session_check?.doc !== doc) {
+				const ready = frappe.require("/assets/qota/js/payment_receipt_cash_session.js")
+					.then(() => window.qota_cash_session_helper.checkNewReceiptSession())
+					.catch(() => ({ allowed: false }));
+				frm.receipt_session_check = { doc, ready };
+			}
+			const check = frm.receipt_session_check;
+			const { allowed, notice } = await check.ready;
+			if (frm.receipt_session_check !== check) return;
+			delete frm.receipt_session_check;
+			if (frm.doc !== doc || frappe.get_route_str() !== route) return;
+			if (!allowed) {
+				await frappe.set_route("List", "Payment Receipt");
+				if (notice) frappe.msgprint(notice);
+				return;
+			}
+		}
 		frm.receipt_loaded_contract = frm.doc.service_contract;
-		frm.set_df_property("net_cash_retained", "label", frm.doc.docstatus ? __("Net Amount Received") : __("Amount Due"));
 		collapse_grouped_rows(frm);
 		render_operation_rows(frm);
+		if (
+			frm.doc.docstatus === 2 &&
+			frm.doc.cancellation_fund_treatment === "Retain in Custody" &&
+			(flt(frm.doc.custodial_remaining_amount) > 0 || localStorage.getItem(custodial_refund_key(frm))) &&
+			frm.perm?.[0]?.cancel
+		) {
+			frm.add_custom_button(__("Refund Custodial Balance"), () => prompt_custodial_refund(frm));
+		}
 		if (frm.doc.docstatus === 0 && await load_receipt_context(frm)) {
 			await update_receipt_preview(frm);
 		}
@@ -122,7 +172,7 @@ frappe.ui.form.on("Payment Receipt", {
 
 	async before_submit(frm) {
 		delete frm.doc.__cash_confirmation;
-		if (frm.doc.mode_of_payment !== "Cash") return;
+		if (!["Cash", "Combined"].includes(frm.doc.mode_of_payment)) return;
 		if (frm.receipt_cash_dialog_open) {
 			frappe.validated = false;
 			return;
@@ -160,13 +210,73 @@ frappe.ui.form.on("Payment Receipt", {
 		}
 	},
 
-	before_cancel(frm) {
+	async before_cancel(frm) {
+		frappe.validated = false;
+		if (frm.doc.status === "Pending Verification") {
+			frappe.msgprint(
+				__("Payment Receipt {0} is pending verification and must be resolved via Payment Verification {1}.", [
+					frm.doc.name,
+					frm.doc.payment_verification || "",
+				])
+			);
+			return;
+		}
+
+		let treasuryEnabled = false;
+		let defaultPoint = frm.doc.collection_point || "";
+		try {
+			const { message } = await frappe.call({
+				method: "qota.treasury.doctype.cash_session.cash_session.get_operator_cash_session_status",
+				type: "GET",
+			});
+			treasuryEnabled = Boolean(message?.treasury_enabled);
+			if (message?.session?.collection_point) {
+				defaultPoint = message.session.collection_point;
+			}
+		} catch {
+			treasuryEnabled = false;
+		}
+
+		const hasNetMoney = [
+			"cash_portion_total", "non_cash_portion_total", "custodial_portion_total", "net_cash_retained",
+		].some(fieldname => flt(frm.doc[fieldname]) > 0);
+		const fields = [
+			{ fieldtype: "Small Text", fieldname: "reason", label: __("Cancellation Reason"), reqd: 1 },
+		];
+		if (treasuryEnabled && hasNetMoney) {
+			fields.push(
+				{
+					fieldtype: "Select",
+					fieldname: "cancellation_fund_treatment",
+					label: __("Cancellation Fund Treatment"),
+					options: "Effective Refund\nRetain in Custody",
+					default: "Effective Refund",
+					reqd: 1,
+				},
+				{
+					fieldtype: "Select",
+					fieldname: "container_type",
+					label: __("Container Type"),
+					options: "Collection Point\nTreasury Account",
+					default: defaultPoint ? "Collection Point" : "Treasury Account",
+					reqd: 1,
+				},
+				{
+					fieldtype: "Dynamic Link",
+					fieldname: "container_name",
+					label: __("Refund / Custodial Container"),
+					options: "container_type",
+					default: defaultPoint || frm.doc.destination_account || "",
+					reqd: 1,
+				}
+			);
+		}
+
 		return new Promise(resolve => {
 			let accepted = false;
-			frappe.validated = false;
 			const dialog = new frappe.ui.Dialog({
 				title: __("Cancel Payment Receipt"),
-				fields: [{ fieldtype: "Small Text", fieldname: "reason", label: __("Cancellation Reason"), reqd: 1 }],
+				fields,
 				primary_action_label: __("Confirm Cancellation"),
 				async primary_action(values) {
 					const reason = (values.reason || "").trim();
@@ -179,7 +289,13 @@ frappe.ui.form.on("Payment Receipt", {
 					try {
 						await frappe.call({
 							method: `${receipt_service}.cancel_payment_receipt_with_reason`,
-							args: { receipt_name: frm.doc.name, cancellation_reason: reason },
+							args: {
+								receipt_name: frm.doc.name,
+								cancellation_reason: reason,
+								cancellation_fund_treatment: values.cancellation_fund_treatment || null,
+								container_type: values.container_type || null,
+								container_name: values.container_name || null,
+							},
 							freeze: true,
 						});
 						await frm.reload_doc();
@@ -196,6 +312,82 @@ frappe.ui.form.on("Payment Receipt", {
 		});
 	},
 });
+
+function custodial_refund_key(frm) {
+	return `qota:custodial-refund:${frappe.session.user}:${frm.doc.name}`;
+}
+
+function prompt_custodial_refund(frm) {
+	const key = custodial_refund_key(frm);
+	let pending = JSON.parse(localStorage.getItem(key));
+	const dialog = new frappe.ui.Dialog({
+		title: __("Refund Custodial Balance"),
+		fields: [
+			{
+				fieldname: "amount",
+				fieldtype: "Currency",
+				label: __("Refund Amount"),
+				default: pending?.amount ?? flt(frm.doc.custodial_remaining_amount),
+				read_only: Boolean(pending),
+				reqd: 1,
+			},
+			{
+				fieldname: "refund_reason",
+				fieldtype: "Small Text",
+				label: __("Refund Reason"),
+				default: pending?.refund_reason,
+				read_only: Boolean(pending),
+				reqd: 1,
+			},
+		],
+		primary_action_label: __("Execute Refund"),
+		async primary_action(values) {
+			if (!pending) {
+				pending = JSON.parse(localStorage.getItem(key));
+				if (pending) {
+					await dialog.set_values({ amount: pending.amount, refund_reason: pending.refund_reason });
+					dialog.set_df_property("amount", "read_only", true);
+					dialog.set_df_property("refund_reason", "read_only", true);
+					return;
+				}
+				pending = {
+					receipt_name: frm.doc.name,
+					amount: values.amount,
+					refund_reason: values.refund_reason,
+					operation_id: crypto.randomUUID(),
+				};
+				localStorage.setItem(key, JSON.stringify(pending));
+				dialog.set_df_property("amount", "read_only", true);
+				dialog.set_df_property("refund_reason", "read_only", true);
+			}
+			dialog.get_primary_btn().prop("disabled", true);
+			try {
+				const response = await frappe.call({
+					method: `${receipt_service}.refund_custodial_receipt_balance`,
+					type: "POST",
+					args: pending,
+					freeze: true,
+				});
+				if (response.message?.treasury_ledger_entry) {
+					localStorage.removeItem(key);
+					dialog.hide();
+					await frm.reload_doc();
+				}
+			} catch (xhr) {
+				// A structured validation or permission rejection confirms the transaction failed.
+				if (xhr?.status >= 400 && xhr.status < 500 && xhr.responseJSON?.exc_type) {
+					pending = null;
+					localStorage.removeItem(key);
+					dialog.set_df_property("amount", "read_only", false);
+					dialog.set_df_property("refund_reason", "read_only", false);
+				}
+			} finally {
+				dialog.get_primary_btn().prop("disabled", false);
+			}
+		},
+	});
+	dialog.show();
+}
 
 function empty_refinancing() {
 	return {

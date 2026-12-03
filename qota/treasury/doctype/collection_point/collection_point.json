@@ -1,5 +1,6 @@
 {
  "actions": [],
+ "allow_rename": 0,
  "autoname": "CPNT-.####",
  "creation": "2026-11-30 02:50:00.000000",
  "doctype": "DocType",
@@ -38,6 +39,7 @@
    "in_list_view": 1,
    "label": "Point Name",
    "reqd": 1,
+   "set_only_once": 1,
    "unique": 1
   },
   {
@@ -66,7 +68,8 @@
    "fieldname": "location",
    "fieldtype": "Data",
    "in_list_view": 1,
-   "label": "Location"
+   "label": "Location",
+   "set_only_once": 1
   },
   {
    "fieldname": "section_description",
@@ -94,7 +97,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-30 02:50:00.000000",
+ "modified": "2026-12-01 21:38:00.000000",
  "modified_by": "Administrator",
  "module": "Treasury",
  "name": "Collection Point",
@@ -110,6 +113,7 @@
    "read": 1,
    "report": 1,
    "role": "System Manager",
+   "select": 1,
    "share": 1,
    "write": 1
   },
@@ -122,6 +126,7 @@
    "read": 1,
    "report": 1,
    "role": "Treasury Manager",
+   "select": 1,
    "share": 1,
    "write": 1
   },
@@ -130,28 +135,32 @@
    "print": 1,
    "read": 1,
    "report": 1,
-   "role": "Collections Manager"
+   "role": "Collections Manager",
+   "select": 1
   },
   {
    "export": 1,
    "print": 1,
    "read": 1,
    "report": 1,
-   "role": "Treasury User"
+   "role": "Treasury User",
+   "select": 1
   },
   {
    "export": 1,
    "print": 1,
    "read": 1,
    "report": 1,
-   "role": "Collections User"
+   "role": "Collections User",
+   "select": 1
   },
   {
    "export": 1,
    "print": 1,
    "read": 1,
    "report": 1,
-   "role": "Auditor"
+   "role": "Auditor",
+   "select": 1
   }
  ],
  "row_format": "Dynamic",

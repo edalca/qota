@@ -58,6 +58,12 @@ class NavigationStructureTest(unittest.TestCase):
         self.assertEqual(roots, ['Monthly Bill', 'Billing Regularization', 'Connection Bill', 'Service Charge'])
         monitor = next(r for r in billing['items'] if r.get('label') == 'Billing Continuity Monitor')
         self.assertEqual((monitor['link_type'], monitor['link_to']), ('Workspace', 'Billing'))
+        collection = load('collections/sidebar/collection/collection.json')
+        collection_roots = [r['link_to'] for r in collection['items'] if r['type'] == 'Link' and not r.get('child')]
+        self.assertEqual(
+            collection_roots,
+            ['Payment Receipt', 'Payment Verification', 'Debt Refinancing', 'Debt Ledger Entry', 'Payment Receipt Adjustment'],
+        )
         treasury = load('treasury/sidebar/treasury/treasury.json')
         treasury_sections = {'root': []}
         current = 'root'
@@ -69,11 +75,11 @@ class NavigationStructureTest(unittest.TestCase):
                 treasury_sections[current].append(row['link_to'])
         self.assertEqual(
             treasury_sections['root'],
-            ['Cash Session', 'Collection Point', 'Treasury Account', 'Expense Voucher'],
+            ['Cash Session', 'Collection Point', 'Treasury Account', 'Income Receipt', 'Expense Receipt'],
         )
         self.assertEqual(
             treasury_sections['Operations'],
-            ['Treasury Opening Balance', 'Treasury Ledger Entry', 'Treasury Enablement Cycle'],
+            ['Treasury Opening Balance', 'Cash Session Exceptional Closure', 'Treasury Ledger Entry', 'Treasury Enablement Cycle'],
         )
         self.assertEqual(
             treasury_sections['Reconciliation'],
@@ -81,7 +87,7 @@ class NavigationStructureTest(unittest.TestCase):
         )
         self.assertEqual(
             treasury_sections['Settings'],
-            ['Collection User', 'Currency Denomination', 'Expense Category', 'Treasury Settings'],
+            ['Collection User', 'Treasury Beneficiary', 'Currency Denomination', 'Income Category', 'Expense Category', 'Treasury Settings'],
         )
 
     def test_billing_workspace_contains_continuity_block(self):

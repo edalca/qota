@@ -1,7 +1,7 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
-"""Daily collections with separate cash, available-credit and advance totals."""
+"""Daily settlement and receipts by funding source for authorized records."""
 
 from __future__ import annotations
 
@@ -9,15 +9,17 @@ from decimal import Decimal
 
 import frappe
 from frappe import _
+from frappe.desk.query_report import get_filtered_data
 from frappe.utils import add_days, flt, format_datetime
 
+from qota.collections.doctype.payment_receipt.payment_receipt import get_receipt_tender_breakdown
 from qota.common.money import get_currency_quantum, to_decimal
 
 
 def execute(filters=None):
 	filters = filters or {}
 	columns = get_columns()
-	data = get_data(filters)
+	data = get_filtered_data("Payment Receipt", columns, get_data(filters), frappe.session.user)
 	chart = get_chart_data(data)
 	report_summary = get_report_summary(data)
 	return columns, data, None, chart, report_summary
@@ -44,6 +46,9 @@ def get_columns():
 		{"label": _("Mode of Payment"), "fieldname": "mode_of_payment", "fieldtype": "Data", "width": 125},
 		{"label": _("Reference No."), "fieldname": "reference_no", "fieldtype": "Data", "width": 115},
 		{"label": _("Net Cash Received"), "fieldname": "net_cash_received", "fieldtype": "Currency", "width": 135},
+		{"label": _("Non-Cash Payments"), "fieldname": "non_cash_received", "fieldtype": "Currency", "width": 135},
+		{"label": _("Custodial Reapplication"), "fieldname": "custodial_reapplied", "fieldtype": "Currency", "width": 145},
+		{"label": _("Change Returned"), "fieldname": "change_returned", "fieldtype": "Currency", "width": 115},
 		{"label": _("Prior Advances Applied"), "fieldname": "advance_applied_total", "fieldtype": "Currency", "width": 145},
 		{"label": _("Available Credit Applied"), "fieldname": "available_credit_applied", "fieldtype": "Currency", "width": 145},
 		{"label": _("New Advances / Surplus"), "fieldname": "new_advances_received", "fieldtype": "Currency", "width": 150},
@@ -53,22 +58,21 @@ def get_columns():
 
 
 def get_data(filters):
-	"""Return submitted Payment Receipts separating real cash inflows from non-cash prior advance applications."""
+	"""Build all report representations from the native permission-filtered receipt query."""
 	quantum, _prec = get_currency_quantum()
-	zero = Decimal("0").quantize(quantum)
 
-	query_filters = [["docstatus", "=", 1]]
+	query_filters = [["docstatus", "=", 1], ["status", "=", "Paid"]]
 	if filters.get("from_date"):
 		query_filters.append(["payment_date", ">=", filters.get("from_date")])
 	if filters.get("to_date"):
 		query_filters.append(["payment_date", "<", add_days(filters.get("to_date"), 1)])
 	mode_filter = filters.get("mode_of_payment")
 	if mode_filter == "Available Credit":
-		query_filters += [["available_credit_applied", ">", 0], ["net_cash_retained", "=", 0]]
+		query_filters.append(["available_credit_applied", ">", 0])
 	elif mode_filter:
 		query_filters.append(["mode_of_payment", "=", filters.get("mode_of_payment")])
 
-	rows = frappe.get_all(
+	rows = frappe.get_list(
 		"Payment Receipt",
 		filters=query_filters,
 		fields=[
@@ -82,6 +86,10 @@ def get_data(filters):
 			"total_settled",
 			"settlement_snapshot",
 			"net_cash_retained",
+			"cash_portion_total",
+			"non_cash_portion_total",
+			"custodial_portion_total",
+			"change_returned_amount",
 			"advance_applied_total",
 			"available_credit_applied",
 			"advance_deposit_amount",
@@ -89,11 +97,15 @@ def get_data(filters):
 			"refinancing_operation_amount",
 		],
 		order_by="payment_date asc, name asc",
+		limit_page_length=0,
 	)
 	mode_labels = {
 		"Cash": _("Cash"),
 		"Bank Transfer": _("Bank Transfer"),
+		"Bank Deposit": _("Bank Deposit"),
+		"Card": _("Card"),
 		"Check": _("Check"),
+		"Combined": _("Combined"),
 		"Credit Card": _("Credit Card"),
 	}
 
@@ -108,15 +120,10 @@ def get_data(filters):
 		).quantize(quantum)
 		ref_amt = to_decimal(row.refinancing_operation_amount, quantum)
 
-		# Backward-compatible net cash for historical receipts where net_cash_retained was not populated
-		net_cash_stored = to_decimal(row.net_cash_retained, quantum)
-		if not row.settlement_snapshot and not any((net_cash_stored, adv_applied, credit_applied)) and total_dec > zero:
-			net_cash = total_dec
-		else:
-			net_cash = net_cash_stored
+		net_cash, non_cash, custodial = get_receipt_tender_breakdown(row, quantum)
 
-		credit_only = credit_applied and not net_cash
-		if credit_only and mode_filter and mode_filter != "Available Credit":
+		credit_only = bool(credit_applied and not any((net_cash, non_cash, custodial)))
+		if mode_filter and (credit_only != (mode_filter == "Available Credit")):
 			continue
 		result.append(
 			{
@@ -127,6 +134,9 @@ def get_data(filters):
 				"mode_of_payment": _("Available Credit") if credit_only else mode_labels.get(row.mode_of_payment, row.mode_of_payment),
 				"reference_no": row.reference_no,
 				"net_cash_received": float(net_cash),
+				"non_cash_received": float(non_cash),
+				"custodial_reapplied": float(custodial),
+				"change_returned": flt(row.change_returned_amount),
 				"advance_applied_total": float(adv_applied),
 				"available_credit_applied": float(credit_applied),
 				"new_advances_received": float(new_adv),
@@ -140,23 +150,22 @@ def get_data(filters):
 
 
 def get_chart_data(data):
-	"""Return a percentage chart showing net cash received distribution by payment mode."""
-	if not data:
+	"""Show the composition of funding represented in the report rows."""
+	totals = {
+		label: float(sum(Decimal(str(row[field])) for row in data))
+		for field, label in (
+			("net_cash_received", _("Net Cash Received")),
+			("non_cash_received", _("Non-Cash Payments")),
+			("custodial_reapplied", _("Custodial Reapplication")),
+			("advance_applied_total", _("Prior Advances Applied")),
+			("available_credit_applied", _("Available Credit Applied")),
+		)
+	}
+	totals = {label: value for label, value in totals.items() if value}
+	if not totals:
 		return None
-
-	mode_totals: dict[str, float] = {}
-	for d in data:
-		amount = flt(d.get("net_cash_received"))
-		if not amount:
-			continue
-		mode = d.get("mode_of_payment") or _("Other")
-		mode_totals[mode] = mode_totals.get(mode, 0.0) + amount
-
-	if not mode_totals:
-		return None
-
 	return {
-		"data": {"labels": list(mode_totals.keys()), "datasets": [{"values": list(mode_totals.values())}]},
+		"data": {"labels": list(totals), "datasets": [{"values": list(totals.values())}]},
 		"type": "percentage",
 	}
 
@@ -164,36 +173,22 @@ def get_chart_data(data):
 def get_report_summary(data):
 	if not data:
 		return None
-
 	return [
 		{
-			"value": sum(flt(d.get("net_cash_received")) for d in data),
-			"indicator": "Green",
-			"label": _("Net Cash Received"),
+			"value": float(sum(Decimal(str(row[field])) for row in data)),
+			"indicator": color,
+			"label": label,
 			"datatype": "Currency",
-		},
-		{
-			"value": sum(flt(d.get("advance_applied_total")) for d in data),
-			"indicator": "Blue",
-			"label": _("Prior Advances Applied"),
-			"datatype": "Currency",
-		},
-		{
-			"value": sum(flt(d.get("available_credit_applied")) for d in data),
-			"indicator": "Blue",
-			"label": _("Available Credit Applied"),
-			"datatype": "Currency",
-		},
-		{
-			"value": sum(flt(d.get("new_advances_received")) for d in data),
-			"indicator": "Purple",
-			"label": _("New Advances / Retained Surplus"),
-			"datatype": "Currency",
-		},
-		{
-			"value": sum(flt(d.get("refinancing_operation_amount")) for d in data),
-			"indicator": "Orange",
-			"label": _("Refinancing Collections"),
-			"datatype": "Currency",
-		},
+		}
+		for field, label, color in (
+			("net_cash_received", _("Net Cash Received"), "Green"),
+			("non_cash_received", _("Non-Cash Payments"), "Green"),
+			("custodial_reapplied", _("Custodial Reapplication"), "Blue"),
+			("change_returned", _("Change Returned"), "Orange"),
+			("advance_applied_total", _("Prior Advances Applied"), "Blue"),
+			("available_credit_applied", _("Available Credit Applied"), "Blue"),
+			("new_advances_received", _("New Advances / Retained Surplus"), "Purple"),
+			("refinancing_operation_amount", _("Refinancing Operations"), "Orange"),
+			("total_settled", _("Total Economic Settled"), "Green"),
+		)
 	]

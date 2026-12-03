@@ -10,6 +10,8 @@
   "posting_date",
   "target_type",
   "target_name",
+  "treasury_account",
+  "collection_point",
   "column_break_target",
   "status",
   "count_mode",
@@ -66,6 +68,24 @@
    "label": "Target Container",
    "options": "target_type",
    "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "treasury_account",
+   "fieldtype": "Link",
+   "hidden": 1,
+   "label": "Treasury Account",
+   "options": "Treasury Account",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "collection_point",
+   "fieldtype": "Link",
+   "hidden": 1,
+   "label": "Collection Point",
+   "options": "Collection Point",
+   "read_only": 1,
    "search_index": 1
   },
   {
@@ -209,15 +229,11 @@
    "write": 1
   },
   {
-   "create": 1,
-   "delete": 1,
    "export": 1,
    "print": 1,
    "read": 1,
    "report": 1,
-   "role": "Treasury User",
-   "submit": 1,
-   "write": 1
+   "role": "Treasury User"
   },
   {
    "export": 1,

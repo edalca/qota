@@ -18,8 +18,10 @@ from qota.common.money import (
 	get_institutional_currency,
 	validate_institutional_currency_coherence,
 )
-from qota.treasury.locks import lock_active_enablement_cycle, lock_enablement_coordinator
-from qota.treasury.naming import next_treasury_document_name
+from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import (
+	lock_active_enablement_cycle,
+	lock_enablement_transition,
+)
 
 ALLOWED_DENOMINATION_TYPES: tuple[str, ...] = ("Bill", "Coin")
 ALLOWED_COUNT_STAGES: tuple[str, ...] = ("Opening", "Closing", "Opening Balance", "Reconciliation")
@@ -75,11 +77,8 @@ def _is_compatible(value, quantum: Decimal) -> bool:
 
 
 class CurrencyDenomination(Document):
-	def autoname(self) -> None:
-		self.name = next_treasury_document_name(self)
-
 	def check_if_latest(self):
-		lock_enablement_coordinator()
+		lock_enablement_transition()
 		lock_active_enablement_cycle("SHARE")
 		return super().check_if_latest()
 
@@ -178,7 +177,7 @@ class CurrencyDenomination(Document):
 			frappe.throw(_("Currency Denomination {0} cannot be deleted because it is used in cash counts.").format(self.name))
 		if current and cint(current.is_active):
 			try:
-				lock_enablement_coordinator(wait=False)
+				lock_enablement_transition(wait=False)
 				lock_active_enablement_cycle("SHARE", wait=False)
 			except frappe.QueryTimeoutError:
 				frappe.throw(_("Treasury configuration is being modified. Please try again."))

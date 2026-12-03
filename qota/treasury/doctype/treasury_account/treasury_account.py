@@ -1,28 +1,53 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
-"""Treasury-managed Main Cash and Bank accounts with per-user capability matrices."""
+"""Treasury-managed Main Cash and Bank accounts governed by native Frappe permissions."""
 
 from __future__ import annotations
+
+from collections.abc import Iterable
 
 import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint
 
-from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import get_container_balances
-from qota.treasury.locks import lock_active_enablement_cycle, lock_treasury_accounts
-from qota.treasury.naming import next_treasury_document_name
-from qota.treasury.permissions import (
-	ACTIVE_ACCOUNT_CAPABILITIES,
-	ALL_ACCOUNT_CAPABILITIES,
-	assert_account_capability,
+from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import (
+	lock_active_enablement_cycle,
 )
+from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import get_container_balances
 
 ALLOWED_ACCOUNT_TYPES: tuple[str, ...] = ("Main Cash", "Bank")
-_INACTIVE_CAPABILITIES: tuple[str, ...] = tuple(
-	cap for cap in ALL_ACCOUNT_CAPABILITIES if cap not in ACTIVE_ACCOUNT_CAPABILITIES
-)
+
+
+def lock_treasury_accounts(names: Iterable[str] | None = None) -> list[str]:
+	"""Lock Treasury Account header rows in ascending name order (`L12`)."""
+	if names is None:
+		return list(
+			frappe.db.get_values(
+				"Treasury Account",
+				filters={},
+				fieldname="name",
+				order_by="name asc",
+				for_update=True,
+				pluck=True,
+			)
+			or ()
+		)
+	unique_names = sorted({str(name).strip() for name in names if name and str(name).strip()})
+	if not unique_names:
+		return []
+	return list(
+		frappe.db.get_values(
+			"Treasury Account",
+			filters={"name": ("in", unique_names)},
+			fieldname="name",
+			order_by="name asc",
+			for_update=True,
+			pluck=True,
+		)
+		or ()
+	)
 
 
 class TreasuryAccount(Document):
@@ -31,9 +56,6 @@ class TreasuryAccount(Document):
 		# Only the ledger writer maintains this transactionally derived state.
 		values.pop("ledger_head", None)
 		return values
-
-	def autoname(self) -> None:
-		self.name = next_treasury_document_name(self)
 
 	def db_insert(self, *args, **kwargs):
 		if self.account_type not in ALLOWED_ACCOUNT_TYPES:
@@ -52,9 +74,6 @@ class TreasuryAccount(Document):
 		if self.account_type == "Bank" and not self.bank_name:
 			frappe.throw(_("Bank Name is required for Bank accounts."))
 
-		self._validate_account_permissions()
-
-
 	def db_update(self):
 		self._validate_account_type_immutability(self.account_type)
 		if not cint(self.enabled):
@@ -64,7 +83,10 @@ class TreasuryAccount(Document):
 	def db_set(self, fieldname, value=None, *args, **kwargs):
 		values = fieldname if isinstance(fieldname, dict) else {fieldname: value}
 		if "ledger_head" in values:
-			frappe.throw(_("The Treasury ledger head is maintained by Treasury operations."), frappe.PermissionError)
+			frappe.throw(
+				_("The Treasury ledger head is maintained by Treasury operations."),
+				frappe.PermissionError,
+			)
 		if "account_type" in values:
 			self._validate_account_type_immutability(values["account_type"])
 		if "enabled" in values and not cint(values["enabled"]):
@@ -72,41 +94,10 @@ class TreasuryAccount(Document):
 			self._assert_can_disable()
 		return super().db_set(fieldname, value, *args, **kwargs)
 
-	def _validate_account_permissions(self) -> None:
-		seen_users: set[str] = set()
-		for idx, row in enumerate(self.account_permissions or [], start=1):
-			user = (row.user or "").strip()
-			if not user or user == "Guest":
-				frappe.throw(_("Row {0}: A valid authenticated User is required.").format(idx))
-			if user in seen_users:
-				frappe.throw(_("Row {0}: Duplicate permission entry for User {1}.").format(idx, user))
-			seen_users.add(user)
-
-			user_row = frappe.db.get_value("User", user, ["name", "enabled"], as_dict=True)
-			if not user_row:
-				frappe.throw(_("Row {0}: User {1} does not exist.").format(idx, user))
-
-			for cap in _INACTIVE_CAPABILITIES:
-				if cint(row.get(cap)):
-					frappe.throw(
-						_("Row {0}: Treasury account capability {1} is not active and cannot be enabled.").format(
-							idx, cap
-						)
-					)
-
-			if cint(row.can_initialize_balance):
-				row.can_view = 1
-
-			if cint(self.enabled) and (cint(row.can_view) or cint(row.can_initialize_balance)):
-				if not cint(user_row["enabled"]):
-					frappe.throw(
-						_("Row {0}: Cannot grant active Treasury Account permissions to disabled User {1}.").format(
-							idx, user
-						)
-					)
-
 	def _validate_account_type_immutability(self, requested_type: str) -> None:
-		previous = frappe.db.get_value("Treasury Account", self.name, ["account_type"], as_dict=True, for_update=True)
+		previous = frappe.db.get_value(
+			"Treasury Account", self.name, ["account_type"], as_dict=True, for_update=True
+		)
 		if not previous:
 			frappe.throw(_("Treasury Account {0} does not exist.").format(self.name))
 		if requested_type != previous.account_type:
@@ -142,64 +133,52 @@ class TreasuryAccount(Document):
 
 	def on_trash(self) -> None:
 		lock_treasury_accounts([self.name])
-		if frappe.db.exists("DocType", "Treasury Opening Balance"):
-			rows = frappe.db.sql(
-				"""
-				SELECT name
-				FROM `tabTreasury Opening Balance`
-				WHERE target_type = 'Treasury Account' AND target_name = %s
-				LIMIT 1 LOCK IN SHARE MODE
-				""",
-				(self.name,),
-			)
-			if rows:
-				frappe.throw(
-					_(
-						"Cannot delete Treasury Account {0} because it is referenced by Treasury Opening Balance {1}."
-					).format(self.name, rows[0][0])
-				)
-		if frappe.db.exists("DocType", "Treasury Ledger Entry"):
-			rows = frappe.db.sql(
-				"""
-				SELECT name
-				FROM `tabTreasury Ledger Entry`
-				WHERE container_type = 'Treasury Account' AND container_name = %s
-				LIMIT 1 LOCK IN SHARE MODE
-				""",
-				(self.name,),
-			)
-			if rows:
-				frappe.throw(
-					_(
-						"Cannot delete Treasury Account {0} because it is referenced by Treasury Ledger Entry {1}."
-					).format(self.name, rows[0][0])
-				)
-		if frappe.db.exists("DocType", "Treasury Reconciliation Item"):
-			rows = frappe.db.sql(
-				"""
-				SELECT name
-				FROM `tabTreasury Reconciliation Item`
-				WHERE container_type = 'Treasury Account' AND container_name = %s
-				LIMIT 1 LOCK IN SHARE MODE
-				""",
-				(self.name,),
-			)
-			if rows:
-				frappe.throw(
-					_(
-						"Cannot delete Treasury Account {0} because it is referenced by Treasury Reconciliation Item {1}."
-					).format(self.name, rows[0][0])
-				)
+		for ref_doctype, query in (
+			(
+				"Treasury Opening Balance",
+				"SELECT name FROM `tabTreasury Opening Balance` WHERE target_type = 'Treasury Account' AND target_name = %s LIMIT 1 LOCK IN SHARE MODE",
+			),
+			(
+				"Treasury Ledger Entry",
+				"SELECT name FROM `tabTreasury Ledger Entry` WHERE container_type = 'Treasury Account' AND container_name = %s LIMIT 1 LOCK IN SHARE MODE",
+			),
+			(
+				"Treasury Reconciliation Item",
+				"SELECT name FROM `tabTreasury Reconciliation Item` WHERE container_type = 'Treasury Account' AND container_name = %s LIMIT 1 LOCK IN SHARE MODE",
+			),
+			(
+				"Income Receipt",
+				"SELECT name FROM `tabIncome Receipt` WHERE treasury_account = %s LIMIT 1 LOCK IN SHARE MODE",
+			),
+			(
+				"Expense Receipt",
+				"SELECT name FROM `tabExpense Receipt` WHERE treasury_account = %s LIMIT 1 LOCK IN SHARE MODE",
+			),
+			(
+				"Payment Receipt Payment",
+				"SELECT parent FROM `tabPayment Receipt Payment` WHERE destination_account = %s LIMIT 1 LOCK IN SHARE MODE",
+			),
+		):
+			if frappe.db.exists("DocType", ref_doctype):
+				rows = frappe.db.sql(query, (self.name,))
+				if rows:
+					frappe.throw(
+						_(
+							"Cannot delete Treasury Account {0} because it is referenced by {1} {2}."
+						).format(self.name, _(ref_doctype), rows[0][0])
+					)
 
 
-def assert_account_permission(
+def get_authorized_treasury_account(
 	account_name: str,
-	capability: str,
+	*,
 	user: str | None = None,
+	ptype: str = "read",
 	for_update: bool = False,
 	require_enabled: bool = True,
+	expected_account_types: tuple[str, ...] | None = None,
 ) -> dict:
-	"""Lock (optional) and verify Treasury Account status and explicit per-user capability."""
+	"""Lock (optional) and verify Treasury Account status and native Frappe permissions / User Permissions."""
 	account_name = (account_name or "").strip()
 	if not account_name:
 		frappe.throw(_("Treasury Account is required."))
@@ -214,7 +193,13 @@ def assert_account_permission(
 	)
 	if not row:
 		frappe.throw(_("Treasury Account {0} does not exist.").format(account_name))
+	frappe.has_permission("Treasury Account", ptype, doc=account_name, user=user, throw=True)
 	if require_enabled and not cint(row["enabled"]):
 		frappe.throw(_("Treasury Account {0} is disabled.").format(account_name))
-	assert_account_capability(account_name, capability, user=user, for_update=for_update)
+	if expected_account_types and row["account_type"] not in expected_account_types:
+		frappe.throw(
+			_("Treasury Account {0} ({1}) is not allowed for this operation.").format(
+				account_name, row["account_type"]
+			)
+		)
 	return row

@@ -5,6 +5,8 @@
 
 import frappe
 
+from qota.roles import DEFAULT_ROLES, ensure_default_roles
+
 
 # Same properties as the Operations link in service_management.json.
 SERVICE_INCIDENT_REPORT_LINK = dict(
@@ -20,17 +22,12 @@ SERVICE_INCIDENT_REPORT_LINK = dict(
 )
 _LINK_CHECK_FIELDS = ('child', 'indent', 'hidden', 'open_in_new_tab')
 
-DOMAIN_ROLES = (
-	'Governance Manager',
-	'Governance User',
-	'Billing Manager',
-	'Billing User',
-	'Collections Manager',
-	'Collections User',
-	'Treasury Manager',
-	'Treasury User',
-	'Auditor',
-)
+DOMAIN_ROLES = DEFAULT_ROLES
+
+
+def before_install():
+	"""Ensure default domain roles exist before Frappe syncs DocType permissions."""
+	ensure_default_roles()
 
 
 def after_install():
@@ -71,17 +68,7 @@ def ensure_weekdays():
 
 def ensure_roles():
 	"""Create the nine native Qota domain roles idempotently without altering site-specific roles."""
-	for role_name in DOMAIN_ROLES:
-		if not frappe.db.exists('Role', role_name):
-			frappe.get_doc(
-				{
-					'doctype': 'Role',
-					'role_name': role_name,
-					'desk_access': 1,
-					'is_custom': 0,
-					'disabled': 0,
-				}
-			).insert(ignore_permissions=True)
+	ensure_default_roles()
 
 
 def _is_service_incident_report_link(row):

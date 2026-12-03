@@ -272,6 +272,11 @@ class ContractProcessTests(unittest.TestCase):
 		self.assertEqual(c.status, "Completed")
 
 	def test_partial_full_payment_and_cancel_restores_unpaid(self):
+		from qota.collections.doctype.payment_receipt.payment_receipt import cancel_payment_receipt_with_reason
+
+		settings = frappe.get_single("Collections Settings")
+		settings.allow_partial_payments = 1
+		settings.save()
 		frappe.db.set_value("Service Type", self.st.name, "reconnection_charge_on_request", 1)
 		self._ensure_reconn_rate("Subscriber Request", 100)
 		c, cs = self.cycle(execute=True)
@@ -287,8 +292,8 @@ class ContractProcessTests(unittest.TestCase):
 		full, _ = self.pay(c, 65)
 		c.reload()
 		self.assertEqual(c.reconnection_payment_status, "Paid")
-		full.cancel()
-		partial.cancel()
+		cancel_payment_receipt_with_reason(full.name, "Reverse final payment")
+		cancel_payment_receipt_with_reason(partial.name, "Reverse partial payment")
 		c.reload()
 		self.assertEqual(c.reconnection_payment_status, "Unpaid")
 		with self.assertRaises(frappe.ValidationError):

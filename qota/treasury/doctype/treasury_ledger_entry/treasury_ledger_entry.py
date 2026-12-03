@@ -13,18 +13,13 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, get_datetime, getdate
 
-from qota.common.dates import format_period_mm_yyyy, local_now, local_today
+from qota.common.dates import format_period_mm_yyyy, local_now
 from qota.common.money import to_decimal
 from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import (
 	get_active_enablement_cycle,
+	lock_active_enablement_cycle,
 )
-from qota.treasury.locks import lock_active_enablement_cycle
 from qota.treasury.naming import next_treasury_document_name
-from qota.treasury.permissions import (
-	has_account_capability,
-	is_auditor,
-	is_treasury_supervisor,
-)
 
 _LEDGER_INSERT_AUTH = object()
 
@@ -36,6 +31,21 @@ ACTIVE_MOVEMENT_CATEGORIES: dict[str, str] = {
 	"Opening Cash Surplus": "Session Difference",
 	"Closing Cash Shortage": "Session Difference",
 	"Closing Cash Surplus": "Session Difference",
+	"Payment Receipt Cash": "Collection",
+	"Combined Payment Cash Reserve": "Collection",
+	"Combined Payment Reserve Release": "Collection",
+	"Combined Rejection Reserve Release": "Collection",
+	"Payment Verification Non-Cash": "Collection",
+	"Receipt Cancellation Refund": "Refund",
+	"Receipt Cancellation Custodial Hold": "Custody",
+	"Custodial Reapplication Release": "Custody",
+	"Custodial Refund": "Refund",
+	"Subscriber Advance Refund": "Refund",
+	"Subscriber Advance Refund Reversal": "Refund",
+	"Direct Income": "Income",
+	"Direct Income Reversal": "Income",
+	"Direct Expense": "Expense",
+	"Direct Expense Reversal": "Expense",
 }
 
 
@@ -120,14 +130,22 @@ def _read_head_balances(head, head_name, currency, precision, quantum):
 		components = json.loads(head.balance_components)
 		entry_count = components["entry_count"]
 		reserves = components["reserves"]
-		if type(entry_count) is not int or entry_count < 1 or not isinstance(reserves, list) or len(reserves) != 4:
+		if (
+			type(entry_count) is not int
+			or entry_count < 1
+			or not isinstance(reserves, list)
+			or len(reserves) != 4
+		):
 			raise ValueError
 		reserves = tuple(Decimal(str(value)) for value in reserves)
 		physical = Decimal(str(head.physical_balance_after))
 		encumbered = Decimal(str(head.encumbered_balance_after))
 		if (
 			(head.currency, head.currency_precision) != (currency, precision)
-			or any(not value.is_finite() or value < 0 or value % quantum for value in (*reserves, physical, encumbered))
+			or any(
+				not value.is_finite() or value < 0 or value % quantum
+				for value in (*reserves, physical, encumbered)
+			)
 			or sum(reserves) != encumbered
 		):
 			raise ValueError
@@ -139,7 +157,7 @@ def _read_head_balances(head, head_name, currency, precision, quantum):
 def get_container_balances(
 	container_type: str,
 	container_name: str,
-	enablement_cycle: str,
+	enablement_cycle: str | None = None,
 	for_update: bool = False,
 ) -> dict:
 	"""Compute exact Decimal physical, encumbered, effective reserved, impaired, and available balances."""
@@ -148,7 +166,14 @@ def get_container_balances(
 	if not container_name:
 		frappe.throw(_("Container name is required."))
 	if not enablement_cycle:
-		frappe.throw(_("Enablement cycle is required."))
+		active_cyc = (
+			lock_active_enablement_cycle(mode="UPDATE")
+			if for_update
+			else get_active_enablement_cycle()
+		)
+		if not active_cyc:
+			frappe.throw(_("Enablement cycle is required."))
+		enablement_cycle = active_cyc["name"]
 
 	head = None
 	head_name = None
@@ -159,13 +184,25 @@ def get_container_balances(
 
 	if head_name:
 		head = frappe.db.get_value(
-			"Treasury Ledger Entry", head_name,
-			["enablement_cycle", "container_type", "container_name", "currency", "currency_precision",
-			 "physical_balance_after", "encumbered_balance_after", "balance_components"],
-			as_dict=True, for_update=True,
+			"Treasury Ledger Entry",
+			head_name,
+			[
+				"enablement_cycle",
+				"container_type",
+				"container_name",
+				"currency",
+				"currency_precision",
+				"physical_balance_after",
+				"encumbered_balance_after",
+				"balance_components",
+			],
+			as_dict=True,
+			for_update=True,
 		)
 		if not head or (head.container_type, head.container_name) != (container_type, container_name):
-			frappe.throw(_("Treasury ledger head {0} does not belong to this container.").format(head_name))
+			frappe.throw(
+				_("Treasury ledger head {0} does not belong to this container.").format(head_name)
+			)
 
 	if head and head.enablement_cycle == enablement_cycle:
 		physical, (verif, cust, surplus, exp_hold), entry_count = _read_head_balances(
@@ -188,8 +225,11 @@ def get_container_balances(
 		physical, verif, cust, surplus, exp_hold = (
 			sum((to_decimal(row[field], quantum) for row in rows), start=zero)
 			for field in (
-				"physical_delta", "verification_reserve_delta", "custodial_reserve_delta",
-				"surplus_reserve_delta", "expense_hold_delta",
+				"physical_delta",
+				"verification_reserve_delta",
+				"custodial_reserve_delta",
+				"surplus_reserve_delta",
+				"expense_hold_delta",
 			)
 		)
 		has_opening = any(row["movement_type"] == "Opening Balance" for row in rows)
@@ -221,18 +261,326 @@ def get_container_balances(
 	}
 
 
-def record_treasury_movement(
+def _validate_movement_source_and_deltas(
 	*,
 	enablement_cycle: str,
 	container_type: str,
 	container_name: str,
-	movement_category: str,
+	movement_type: str,
+	reference_doctype: str,
+	reference_name: str,
+	idempotency_key: str,
+	line_key: str,
+	amount_dec: Decimal,
+	phys_delta: Decimal,
+	verif_delta: Decimal,
+	cust_delta: Decimal,
+	surplus_delta: Decimal,
+	exp_delta: Decimal,
+	cash_received: Decimal | None,
+	change_returned: Decimal | None,
+	cash_session: str | None,
+	counterparty_type: str | None,
+	counterparty_name: str | None,
+	is_reversal: int,
+	reverses_entry: str | None,
+	posting_date,
+	quantum: Decimal,
+	zero: Decimal,
+) -> tuple[str | None, object | None]:
+	"""Validate source document coherence, sign invariants, and return any pre-linked existing entry name."""
+	if movement_type == "Opening Balance":
+		if reference_doctype != "Treasury Opening Balance":
+			frappe.throw(_("Treasury movement does not match its source document."))
+		source = frappe.db.get_value(
+			reference_doctype,
+			reference_name,
+			[
+				"docstatus",
+				"enablement_cycle",
+				"target_type",
+				"target_name",
+				"opening_amount",
+				"posting_date",
+				"treasury_ledger_entry",
+			],
+			as_dict=True,
+			for_update=True,
+		)
+		canonical_key = f"TOB:{enablement_cycle}:{container_type}:{container_name}"
+		if idempotency_key != canonical_key:
+			frappe.throw(
+				_("Idempotency key collision detected for Treasury Ledger Entry ({0}).").format(
+					idempotency_key
+				)
+			)
+		existing_name = source and source.treasury_ledger_entry
+		return existing_name, (
+			lambda: bool(
+				source
+				and cint(source.docstatus) == 1
+				and source.enablement_cycle == enablement_cycle
+				and source.target_type == container_type
+				and source.target_name == container_name
+				and to_decimal(source.opening_amount, quantum) == amount_dec
+				and line_key == "MAIN"
+				and phys_delta == amount_dec
+				and amount_dec >= zero
+				and verif_delta == zero
+				and cust_delta == zero
+				and surplus_delta == zero
+				and not cash_session
+				and not counterparty_type
+				and not counterparty_name
+				and cash_received is None
+				and change_returned is None
+				and not cint(is_reversal)
+				and not reverses_entry
+				and (posting_date is None or getdate(posting_date) == getdate(source.posting_date))
+			)
+		)
+
+	if movement_type in (
+		"Opening Cash Shortage",
+		"Opening Cash Surplus",
+		"Closing Cash Shortage",
+		"Closing Cash Surplus",
+	):
+		if reference_doctype != "Cash Session":
+			frappe.throw(_("Treasury movement does not match its source document."))
+		origin_stage = "Opening" if movement_type.startswith("Opening") else "Closing"
+		stage = origin_stage.lower()
+		source = frappe.db.get_value(
+			reference_doctype,
+			reference_name,
+			[
+				"docstatus",
+				"enablement_cycle",
+				"collection_point",
+				"status",
+				f"{stage}_difference",
+				f"{stage}_ledger_entry",
+			],
+			as_dict=True,
+			for_update=True,
+		)
+		canonical_key = f"CSES-{'OPEN' if origin_stage == 'Opening' else 'CLOSE'}:{reference_name}"
+		if idempotency_key != canonical_key:
+			frappe.throw(
+				_("Idempotency key collision detected for Treasury Ledger Entry ({0}).").format(
+					idempotency_key
+				)
+			)
+		is_surplus = movement_type.endswith("Surplus")
+		existing_name = source and source.get(f"{stage}_ledger_entry")
+		return existing_name, (
+			lambda: bool(
+				source
+				and cint(source.docstatus) == 1
+				and source.enablement_cycle == enablement_cycle
+				and container_type == "Collection Point"
+				and source.collection_point == container_name
+				and cash_session == reference_name
+				and source.status == ("Draft" if origin_stage == "Opening" else "Open")
+				and to_decimal(source.get(f"{stage}_difference"), quantum) == phys_delta
+				and line_key == f"{origin_stage.upper()}_DIFFERENCE"
+				and amount_dec > zero
+				and phys_delta == (amount_dec if is_surplus else -amount_dec)
+				and surplus_delta == (amount_dec if is_surplus else zero)
+				and verif_delta == zero
+				and cust_delta == zero
+				and not counterparty_type
+				and not counterparty_name
+				and cash_received is None
+				and change_returned is None
+				and not cint(is_reversal)
+				and not reverses_entry
+			)
+		)
+
+	if movement_type in ("Direct Expense", "Direct Expense Reversal"):
+		if container_type != "Treasury Account":
+			frappe.throw(
+				_("Direct institutional expenses cannot be executed from a Collection Point."),
+				frappe.ValidationError,
+			)
+		if reference_doctype != "Expense Receipt":
+			frappe.throw(_("Treasury movement does not match its source document."))
+		expect_rev = movement_type == "Direct Expense Reversal"
+		return None, (
+			lambda: bool(
+				amount_dec > zero
+				and phys_delta == (amount_dec if expect_rev else -amount_dec)
+				and verif_delta == zero
+				and cust_delta == zero
+				and surplus_delta == zero
+				and bool(cint(is_reversal)) == expect_rev
+				and (bool(reverses_entry) if expect_rev else not reverses_entry)
+			)
+		)
+
+	if movement_type in ("Direct Income", "Direct Income Reversal"):
+		if container_type != "Treasury Account" or reference_doctype != "Income Receipt":
+			frappe.throw(_("Treasury movement does not match its source document."))
+		expect_rev = movement_type == "Direct Income Reversal"
+		return None, (
+			lambda: bool(
+				amount_dec > zero
+				and phys_delta == (-amount_dec if expect_rev else amount_dec)
+				and verif_delta == zero
+				and cust_delta == zero
+				and surplus_delta == zero
+				and bool(cint(is_reversal)) == expect_rev
+				and (bool(reverses_entry) if expect_rev else not reverses_entry)
+			)
+		)
+
+	if movement_type in ("Payment Receipt Cash", "Combined Payment Cash Reserve"):
+		if container_type != "Collection Point" or reference_doctype != "Payment Receipt" or not cash_session:
+			frappe.throw(_("Treasury movement does not match its source document."))
+		is_combined = movement_type == "Combined Payment Cash Reserve"
+		return None, (
+			lambda: bool(
+				amount_dec > zero
+				and phys_delta == amount_dec
+				and verif_delta == (amount_dec if is_combined else zero)
+				and cust_delta == zero
+				and surplus_delta == zero
+				and not cint(is_reversal)
+				and not reverses_entry
+				and (
+					(cash_received is None and change_returned is None)
+					or (
+						cash_received is not None
+						and change_returned is not None
+						and cash_received >= amount_dec
+						and change_returned >= zero
+						and (cash_received - change_returned).quantize(quantum) == amount_dec
+					)
+				)
+			)
+		)
+
+	if movement_type in ("Combined Payment Reserve Release", "Combined Rejection Reserve Release"):
+		if container_type != "Collection Point" or reference_doctype != "Payment Verification":
+			frappe.throw(_("Treasury movement does not match its source document."))
+		return None, (
+			lambda: bool(
+				amount_dec > zero
+				and phys_delta == zero
+				and verif_delta == -amount_dec
+				and cust_delta == zero
+				and surplus_delta == zero
+				and not cint(is_reversal)
+				and not reverses_entry
+			)
+		)
+
+	if movement_type == "Payment Verification Non-Cash":
+		if container_type != "Treasury Account" or reference_doctype != "Payment Verification":
+			frappe.throw(_("Treasury movement does not match its source document."))
+		return None, (
+			lambda: bool(
+				amount_dec > zero
+				and phys_delta == amount_dec
+				and verif_delta == zero
+				and cust_delta == zero
+				and surplus_delta == zero
+				and not cint(is_reversal)
+				and not reverses_entry
+			)
+		)
+
+	if movement_type == "Receipt Cancellation Refund":
+		if reference_doctype != "Payment Receipt":
+			frappe.throw(_("Treasury movement does not match its source document."))
+		if container_type == "Collection Point" and not cash_session:
+			frappe.throw(_("A valid open Cash Session is required for Collection Point refunds."))
+		return None, (
+			lambda: bool(
+				amount_dec > zero
+				and phys_delta == -amount_dec
+				and verif_delta == zero
+				and cust_delta == zero
+				and surplus_delta == zero
+				and cint(is_reversal) == 1
+			)
+		)
+
+	if movement_type == "Receipt Cancellation Custodial Hold":
+		if reference_doctype != "Payment Receipt":
+			frappe.throw(_("Treasury movement does not match its source document."))
+		return None, (
+			lambda: bool(
+				amount_dec > zero
+				and phys_delta == zero
+				and verif_delta == zero
+				and cust_delta == amount_dec
+				and surplus_delta == zero
+			)
+		)
+
+	if movement_type == "Custodial Reapplication Release":
+		if reference_doctype != "Payment Receipt":
+			frappe.throw(_("Treasury movement does not match its source document."))
+		return None, (
+			lambda: bool(
+				amount_dec > zero
+				and phys_delta == zero
+				and verif_delta == zero
+				and cust_delta == -amount_dec
+				and surplus_delta == zero
+			)
+		)
+
+	if movement_type == "Custodial Refund":
+		if reference_doctype != "Payment Receipt":
+			frappe.throw(_("Treasury movement does not match its source document."))
+		if container_type == "Collection Point" and not cash_session:
+			frappe.throw(_("A valid open Cash Session is required for Collection Point refunds."))
+		return None, (
+			lambda: bool(
+				amount_dec > zero
+				and phys_delta == -amount_dec
+				and verif_delta == zero
+				and cust_delta == -amount_dec
+				and surplus_delta == zero
+			)
+		)
+
+	if movement_type in ("Subscriber Advance Refund", "Subscriber Advance Refund Reversal"):
+		if reference_doctype != "Advance Operation":
+			frappe.throw(_("Treasury movement does not match its source document."))
+		expect_rev = movement_type == "Subscriber Advance Refund Reversal"
+		if not expect_rev and container_type == "Collection Point" and not cash_session:
+			frappe.throw(_("A valid open Cash Session is required for Collection Point refunds."))
+		return None, (
+			lambda: bool(
+				amount_dec > zero
+				and phys_delta == (amount_dec if expect_rev else -amount_dec)
+				and verif_delta == zero
+				and cust_delta == zero
+				and surplus_delta == zero
+				and bool(cint(is_reversal)) == expect_rev
+				and (bool(reverses_entry) if expect_rev else not reverses_entry)
+			)
+		)
+
+	frappe.throw(_("Treasury movement type {0} is not active.").format(movement_type))
+
+
+def record_treasury_movement(
+	*,
+	container_type: str,
+	container_name: str,
 	movement_type: str,
 	amount,
 	physical_delta,
 	reference_doctype: str,
 	reference_name: str,
 	idempotency_key: str,
+	enablement_cycle: str | None = None,
+	movement_category: str | None = None,
 	posting_date=None,
 	posting_datetime=None,
 	verification_reserve_delta=0,
@@ -260,7 +608,9 @@ def record_treasury_movement(
 	expected_category = ACTIVE_MOVEMENT_CATEGORIES.get(movement_type)
 	if not expected_category:
 		frappe.throw(_("Treasury movement type {0} is not active.").format(movement_type))
-	if movement_category != expected_category:
+	if movement_category is None:
+		movement_category = expected_category
+	elif movement_category != expected_category:
 		frappe.throw(
 			_("Movement Category {0} does not match Movement Type {1}.").format(
 				movement_category, movement_type
@@ -273,78 +623,105 @@ def record_treasury_movement(
 	if not reference_doctype or not reference_name:
 		frappe.throw(_("Reference DocType and Reference Name are required."))
 
-	# Active movement types have one opening or one difference for each session stage.
-	# Lock the existing container and source by their primary keys, never gaps
-	# for missing ledger keys on another container.
-	container = frappe.db.get_value(container_type, container_name, ["enabled"], as_dict=True, for_update=True)
+	container = frappe.db.get_value(
+		container_type, container_name, ["enabled"], as_dict=True, for_update=True
+	)
 	if not container:
 		frappe.throw(_("Container name is required."))
-	is_opening = movement_type == "Opening Balance"
-	origin_stage = "Opening" if movement_type.startswith("Opening") else "Closing"
-	if is_opening:
-		if reference_doctype != "Treasury Opening Balance":
-			frappe.throw(_("Treasury movement does not match its source document."))
-		source = frappe.db.get_value(
-			reference_doctype, reference_name,
-			["docstatus", "enablement_cycle", "target_type", "target_name", "opening_amount",
-			 "posting_date", "treasury_ledger_entry"],
-			as_dict=True, for_update=True,
-		)
-		canonical_key = f"TOB:{enablement_cycle}:{container_type}:{container_name}"
-		expected_line = "MAIN"
-		existing_name = source and source.treasury_ledger_entry
-	else:
-		if reference_doctype != "Cash Session":
-			frappe.throw(_("Treasury movement does not match its source document."))
-		stage = origin_stage.lower()
-		source = frappe.db.get_value(
-			reference_doctype, reference_name,
-			["docstatus", "enablement_cycle", "collection_point", "status",
-			 f"{stage}_difference", f"{stage}_ledger_entry"],
-			as_dict=True, for_update=True,
-		)
-		canonical_key = f"CSES-{'OPEN' if origin_stage == 'Opening' else 'CLOSE'}:{reference_name}"
-		expected_line = f"{origin_stage.upper()}_DIFFERENCE"
-		existing_name = source and source.get(f"{stage}_ledger_entry")
+
+	if not enablement_cycle:
+		active_cyc = lock_active_enablement_cycle()
+		if not active_cyc:
+			frappe.throw(_("Treasury is currently disabled. No active Treasury Enablement Cycle exists."))
+		enablement_cycle = active_cyc["name"]
 
 	currency, precision, quantum = _cycle_precision(enablement_cycle, for_update=True)
 	zero = Decimal("0").quantize(quantum)
+
 	def exact_amount(value):
 		try:
-			amount = Decimal(str(value)) if value not in (None, "") else zero
-			if amount.is_finite() and amount % quantum == 0:
-				return amount.quantize(quantum)
+			parsed = Decimal(str(value)) if value not in (None, "") else zero
+			if parsed.is_finite() and parsed % quantum == 0:
+				return parsed.quantize(quantum)
 		except (InvalidOperation, ValueError):
 			pass
 		frappe.throw(_("Treasury movement does not match its source document."))
 
 	amount_dec, phys_delta, verif_delta, cust_delta, surplus_delta, exp_delta = (
-		exact_amount(value) for value in
-		(amount, physical_delta, verification_reserve_delta, custodial_reserve_delta,
-		 surplus_reserve_delta, expense_hold_delta)
+		exact_amount(value)
+		for value in (
+			amount,
+			physical_delta,
+			verification_reserve_delta,
+			custodial_reserve_delta,
+			surplus_reserve_delta,
+			expense_hold_delta,
+		)
 	)
+	cash_rec_dec = exact_amount(cash_received) if cash_received is not None else None
+	change_ret_dec = exact_amount(change_returned) if change_returned is not None else None
 	line_key = (line_key or "MAIN").strip() or "MAIN"
+
 	effect = {
-		"enablement_cycle": enablement_cycle, "container_type": container_type,
-		"container_name": container_name, "movement_type": movement_type,
-		"movement_category": movement_category, "currency": currency, "currency_precision": precision,
-		"reference_doctype": reference_doctype, "reference_name": reference_name,
-		"amount": amount_dec, "physical_delta": phys_delta, "verification_reserve_delta": verif_delta,
-		"custodial_reserve_delta": cust_delta, "surplus_reserve_delta": surplus_delta,
-		"expense_hold_delta": exp_delta, "cash_session": cash_session or None,
-		"counterparty_type": counterparty_type or None, "counterparty_name": counterparty_name or None,
-		"cash_received": exact_amount(cash_received) if cash_received is not None else None,
-		"change_returned": exact_amount(change_returned) if change_returned is not None else None,
-		"line_key": line_key, "is_reversal": cint(is_reversal), "reverses_entry": reverses_entry or None,
+		"enablement_cycle": enablement_cycle,
+		"container_type": container_type,
+		"container_name": container_name,
+		"movement_type": movement_type,
+		"movement_category": movement_category,
+		"currency": currency,
+		"currency_precision": precision,
+		"reference_doctype": reference_doctype,
+		"reference_name": reference_name,
+		"amount": amount_dec,
+		"physical_delta": phys_delta,
+		"verification_reserve_delta": verif_delta,
+		"custodial_reserve_delta": cust_delta,
+		"surplus_reserve_delta": surplus_delta,
+		"expense_hold_delta": exp_delta,
+		"cash_session": cash_session or None,
+		"counterparty_type": counterparty_type or None,
+		"counterparty_name": counterparty_name or None,
+		"cash_received": cash_rec_dec,
+		"change_returned": change_ret_dec,
+		"line_key": line_key,
+		"is_reversal": cint(is_reversal),
+		"reverses_entry": reverses_entry or None,
 	}
-	if idempotency_key != canonical_key:
-		frappe.throw(_("Idempotency key collision detected for Treasury Ledger Entry ({0}).").format(idempotency_key))
+
+	existing_name, validator = _validate_movement_source_and_deltas(
+		enablement_cycle=enablement_cycle,
+		container_type=container_type,
+		container_name=container_name,
+		movement_type=movement_type,
+		reference_doctype=reference_doctype,
+		reference_name=reference_name,
+		idempotency_key=idempotency_key,
+		line_key=line_key,
+		amount_dec=amount_dec,
+		phys_delta=phys_delta,
+		verif_delta=verif_delta,
+		cust_delta=cust_delta,
+		surplus_delta=surplus_delta,
+		exp_delta=exp_delta,
+		cash_received=cash_rec_dec,
+		change_returned=change_ret_dec,
+		cash_session=cash_session,
+		counterparty_type=counterparty_type,
+		counterparty_name=counterparty_name,
+		is_reversal=is_reversal,
+		reverses_entry=reverses_entry,
+		posting_date=posting_date,
+		quantum=quantum,
+		zero=zero,
+	)
 
 	if not existing_name:
-		# Includes a replay before the coordinator links the entry in this transaction.
-		existing_name = frappe.db.get_value("Treasury Ledger Entry", {"idempotency_key": idempotency_key})
+		existing_name = frappe.db.get_value(
+			"Treasury Ledger Entry", {"idempotency_key": idempotency_key}
+		)
 	if existing_name:
 		existing = frappe.get_doc("Treasury Ledger Entry", existing_name, for_update=True)
+
 		def same_value(field, value):
 			stored = existing.get(field)
 			if isinstance(value, Decimal):
@@ -357,41 +734,21 @@ def record_treasury_movement(
 			and all(same_value(field, value) for field, value in effect.items())
 		):
 			return existing
-		frappe.throw(_("Idempotency key collision detected for Treasury Ledger Entry ({0}).").format(idempotency_key))
+		frappe.throw(
+			_("Idempotency key collision detected for Treasury Ledger Entry ({0}).").format(
+				idempotency_key
+			)
+		)
 
 	active = lock_active_enablement_cycle()
 	if not active or active["name"] != enablement_cycle:
 		frappe.throw(_("Treasury Enablement Cycle {0} is not Active.").format(enablement_cycle))
-	if not source or cint(source.docstatus) != 1 or source.enablement_cycle != enablement_cycle:
-		frappe.throw(_("Treasury movement does not match its source document."))
 
-	is_surplus = movement_type.endswith("Surplus")
-	if is_opening:
-		matches_source = (
-			source.target_type == container_type and source.target_name == container_name
-			and to_decimal(source.opening_amount, quantum) == amount_dec and not cash_session
-		)
-	else:
-		matches_source = (
-			container_type == "Collection Point" and source.collection_point == container_name
-			and cash_session == reference_name and source.status == ("Draft" if origin_stage == "Opening" else "Open")
-			and to_decimal(source.get(f"{stage}_difference"), quantum) == phys_delta
-		)
-	if (
-		not matches_source or line_key != expected_line
-		or phys_delta != (amount_dec if is_opening or is_surplus else -amount_dec)
-		or amount_dec < zero or (not is_opening and amount_dec == zero)
-		or surplus_delta != (amount_dec if is_surplus else zero)
-		or any(delta != zero for delta in (verif_delta, cust_delta, exp_delta))
-		or counterparty_type or counterparty_name or cash_received is not None or change_returned is not None
-		or is_reversal or reverses_entry
-	):
+	if exp_delta != zero or not validator():
 		frappe.throw(_("Treasury movement does not match its source document."))
 
 	post_dt = get_datetime(posting_datetime) if posting_datetime else local_now()
 	post_date = getdate(posting_date) if posting_date else getdate(post_dt)
-	if is_opening and post_date != getdate(source.posting_date):
-		frappe.throw(_("Treasury movement does not match its source document."))
 	_assert_period_not_locked(post_date)
 
 	if not cint(container.enabled):
@@ -417,6 +774,30 @@ def record_treasury_movement(
 				_(
 					"A confirmed Treasury Opening Balance is required for {0} {1} in cycle {2} before recording movements."
 				).format(container_type, container_name, enablement_cycle)
+			)
+
+	if change_ret_dec is not None and change_ret_dec > zero:
+		effective_pool = (before["available_balance"] + (cash_rec_dec or zero)).quantize(quantum)
+		if effective_pool < change_ret_dec:
+			frappe.throw(
+				_(
+					"Insufficient available cash in {0} ({1} plus received {2}) to return change ({3})."
+				).format(container_name, before["available_balance"], cash_rec_dec or zero, change_ret_dec)
+			)
+
+	net_unencumbered_delta = (
+		phys_delta - verif_delta - cust_delta - surplus_delta - exp_delta
+	).quantize(quantum)
+	if net_unencumbered_delta < zero and movement_type not in (
+		"Opening Cash Shortage",
+		"Closing Cash Shortage",
+	):
+		required_available = abs(net_unencumbered_delta).quantize(quantum)
+		if before["available_balance"] < required_available:
+			frappe.throw(
+				_(
+					"Insufficient available funds in {0} {1}: available {2}, required {3}."
+				).format(container_type, container_name, before["available_balance"], required_available)
 			)
 
 	physical_after = (before["physical_balance"] + phys_delta).quantize(quantum)
@@ -451,6 +832,8 @@ def record_treasury_movement(
 	entry.period = format_period_mm_yyyy(post_date)
 	entry.container_type = container_type
 	entry.container_name = container_name
+	entry.treasury_account = container_name if container_type == "Treasury Account" else None
+	entry.collection_point = container_name if container_type == "Collection Point" else None
 	entry.movement_category = movement_category
 	entry.movement_type = movement_type
 	entry.currency = currency
@@ -467,8 +850,8 @@ def record_treasury_movement(
 	entry.effective_reserved_after = effective_reserved_after
 	entry.impaired_reserve_after = impaired_reserve_after
 	entry.available_balance_after = available_after
-	entry.cash_received = effect["cash_received"]
-	entry.change_returned = effect["change_returned"]
+	entry.cash_received = cash_rec_dec
+	entry.change_returned = change_ret_dec
 	entry.cash_session = cash_session
 	entry.counterparty_type = counterparty_type
 	entry.counterparty_name = counterparty_name
@@ -481,10 +864,12 @@ def record_treasury_movement(
 	entry.actor_user = (actor_user or frappe.session.user or "").strip() or "Administrator"
 	entry.remarks = (remarks or "").strip() or None
 
-	entry.balance_components = json.dumps({
-		"entry_count": before["entry_count"] + 1,
-		"reserves": [str(value) for value in (verif_after, cust_after, surplus_after, exp_after)],
-	})
+	entry.balance_components = json.dumps(
+		{
+			"entry_count": before["entry_count"] + 1,
+			"reserves": [str(value) for value in (verif_after, cust_after, surplus_after, exp_after)],
+		}
+	)
 	entry.flags.ledger_insert_auth = _LEDGER_INSERT_AUTH
 	try:
 		entry.insert(ignore_permissions=True)
@@ -493,7 +878,9 @@ def record_treasury_movement(
 		entry.flags.pop("ignore_permissions", None)
 	# Publish the cursor under the same container lock as the append. A
 	# document save would rewrite the container configuration and children.
-	frappe.db.set_value(container_type, container_name, "ledger_head", entry.name, update_modified=False)
+	frappe.db.set_value(
+		container_type, container_name, "ledger_head", entry.name, update_modified=False
+	)
 	return entry
 
 
@@ -503,7 +890,7 @@ def get_authorized_container_balances(
 	container_name: str,
 	enablement_cycle: str | None = None,
 ) -> dict:
-	"""Return container balances after enforcing authentication, DocType read, and container authorization."""
+	"""Return container balances after enforcing authentication and native Frappe / User Permissions."""
 	user = (getattr(frappe.session, "user", None) or "").strip()
 	if not user or user == "Guest":
 		frappe.throw(_("Authentication required."), frappe.PermissionError)
@@ -515,21 +902,10 @@ def get_authorized_container_balances(
 	if container_type not in ALLOWED_CONTAINER_TYPES or not container_name:
 		frappe.throw(_("Valid container_type and container_name are required."))
 
-	if not is_auditor(user):
-		if container_type == "Collection Point":
-			if not is_treasury_supervisor(user):
-				frappe.throw(
-					_("Only Treasury supervisors or Auditors can read Collection Point balances."),
-					frappe.PermissionError,
-				)
-		elif container_type == "Treasury Account":
-			if not has_account_capability(container_name, "can_view", user=user):
-				frappe.throw(
-					_("User {0} does not have permission (can_view) on Treasury Account {1}.").format(
-						user, container_name
-					),
-					frappe.PermissionError,
-				)
+	if not frappe.db.exists(container_type, container_name):
+		frappe.throw(_("{0} {1} does not exist.").format(_(container_type), container_name))
+
+	frappe.has_permission(container_type, "read", doc=container_name, throw=True)
 
 	target_cycle = (enablement_cycle or "").strip()
 	if not target_cycle:

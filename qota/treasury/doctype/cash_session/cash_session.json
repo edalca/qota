@@ -30,6 +30,7 @@
   "closed_at",
   "closed_by_user",
   "is_exceptional_closure",
+  "exceptional_closure",
   "exceptional_closure_reason",
   "closing_count_mode",
   "expected_closing_cash",
@@ -67,6 +68,7 @@
    "in_standard_filter": 1,
    "label": "Collection Point",
    "options": "Collection Point",
+   "read_only": 1,
    "reqd": 1
   },
   {
@@ -139,6 +141,7 @@
    "fieldtype": "Currency",
    "label": "Counted Opening Cash",
    "options": "currency",
+   "read_only": 1,
    "reqd": 1
   },
   {
@@ -156,7 +159,8 @@
   {
    "fieldname": "opening_difference_reason",
    "fieldtype": "Small Text",
-   "label": "Opening Difference Reason"
+   "label": "Opening Difference Reason",
+   "read_only": 1
   },
   {
    "fieldname": "opening_ledger_entry",
@@ -177,7 +181,8 @@
    "fieldname": "opening_denominations",
    "fieldtype": "Table",
    "label": "Opening Denominations",
-   "options": "Cash Count Denomination"
+   "options": "Cash Count Denomination",
+   "read_only": 1
   },
   {
    "fieldname": "opening_snapshot_json",
@@ -211,6 +216,14 @@
    "fieldname": "is_exceptional_closure",
    "fieldtype": "Check",
    "label": "Is Exceptional Closure",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.is_exceptional_closure",
+   "fieldname": "exceptional_closure",
+   "fieldtype": "Link",
+   "label": "Exceptional Closure Record",
+   "options": "Cash Session Exceptional Closure",
    "read_only": 1
   },
   {
@@ -296,7 +309,8 @@
   {
    "fieldname": "notes",
    "fieldtype": "Small Text",
-   "label": "Notes"
+   "label": "Notes",
+   "read_only": 1
   },
   {
    "fieldname": "amended_from",
@@ -313,7 +327,7 @@
  "index_web_pages_for_search": 1,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-11-30 03:10:00.000000",
+ "modified": "2026-12-01 21:44:00.000000",
  "modified_by": "Administrator",
  "module": "Treasury",
  "name": "Cash Session",
@@ -328,6 +342,7 @@
    "read": 1,
    "report": 1,
    "role": "System Manager",
+   "select": 1,
    "submit": 1,
    "write": 1
   },
@@ -339,6 +354,7 @@
    "read": 1,
    "report": 1,
    "role": "Treasury Manager",
+   "select": 1,
    "submit": 1,
    "write": 1
   },
@@ -350,17 +366,17 @@
    "read": 1,
    "report": 1,
    "role": "Collections Manager",
+   "select": 1,
    "submit": 1,
    "write": 1
   },
   {
    "create": 1,
-   "delete": 1,
-   "export": 1,
+   "if_owner": 1,
    "print": 1,
    "read": 1,
-   "report": 1,
    "role": "Collections User",
+   "select": 1,
    "submit": 1,
    "write": 1
   },
@@ -369,14 +385,16 @@
    "print": 1,
    "read": 1,
    "report": 1,
-   "role": "Treasury User"
+   "role": "Treasury User",
+   "select": 1
   },
   {
    "export": 1,
    "print": 1,
    "read": 1,
    "report": 1,
-   "role": "Auditor"
+   "role": "Auditor",
+   "select": 1
   }
  ],
  "row_format": "Dynamic",

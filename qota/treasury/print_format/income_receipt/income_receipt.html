@@ -1,0 +1,64 @@
+{% set company = frappe.db.get_single_value("Billing Settings", "company_name") or _("WATER BOARD") %}
+{% set beneficiary_name = frappe.db.get_value("Treasury Beneficiary", doc.treasury_beneficiary, "beneficiary_name") if doc.treasury_beneficiary else "" %}
+<div class="income-receipt-print" style="padding: 20px; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; color: #2d3436;">
+    <div class="row" style="margin-bottom: 24px; border-bottom: 3px solid #00b894; padding-bottom: 14px;">
+        <div class="col-xs-7">
+            <div style="font-size: 20px; font-weight: 800; color: #000; text-transform: uppercase;">{{ company | e }}</div>
+            <div style="font-size: 11px; text-transform: uppercase; color: #636e72; margin-top: 4px;">{{ _("Institutional Treasury") | e }}</div>
+        </div>
+        <div class="col-xs-5 text-right">
+            <div style="font-size: 18px; font-weight: 800; color: #00b894;">{{ _("INCOME RECEIPT") | e }}</div>
+            <div style="font-size: 14px; font-weight: 700;"># {{ doc.name | e }}</div>
+            <div style="font-size: 11px; color: #636e72;">{{ _(doc.status or "Draft") | e }}</div>
+        </div>
+    </div>
+
+    <table class="table table-bordered" style="margin-bottom: 22px; border: 1px solid #dfe6e9; font-size: 12px;">
+        <tbody>
+            <tr>
+                <td style="width: 25%; background-color: #f5f6fa; font-weight: 700; text-transform: uppercase; font-size: 10px;">{{ _("Posting Date") | e }}</td>
+                <td style="width: 25%;">{{ frappe.utils.format_date(doc.posting_date, "dd/MM/yyyy") if doc.posting_date else "—" }}</td>
+                <td style="width: 25%; background-color: #f5f6fa; font-weight: 700; text-transform: uppercase; font-size: 10px;">{{ _("Payment Method") | e }}</td>
+                <td style="width: 25%;">{{ _(doc.payment_method) | e }}</td>
+            </tr>
+            <tr>
+                <td style="background-color: #f5f6fa; font-weight: 700; text-transform: uppercase; font-size: 10px;">{{ _("Income Category") | e }}</td>
+                <td>{{ (doc.income_category or "—") | e }}</td>
+                <td style="background-color: #f5f6fa; font-weight: 700; text-transform: uppercase; font-size: 10px;">{{ _("Destination Account") | e }}</td>
+                <td>{{ (doc.treasury_account or "—") | e }}</td>
+            </tr>
+            <tr>
+                <td style="background-color: #f5f6fa; font-weight: 700; text-transform: uppercase; font-size: 10px;">{{ _("Payer / Grantor") | e }}</td>
+                <td>{{ (beneficiary_name or doc.treasury_beneficiary or "—") | e }}</td>
+                <td style="background-color: #f5f6fa; font-weight: 700; text-transform: uppercase; font-size: 10px;">{{ _("Reference No.") | e }}</td>
+                <td>{{ (doc.reference_no or "—") | e }}</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <div style="border: 1px solid #dfe6e9; border-radius: 4px; overflow: hidden;">
+        <div style="padding: 14px; background-color: #fbfbfb; border-bottom: 1px solid #dfe6e9;">
+            <div style="font-size: 10px; text-transform: uppercase; color: #636e72; font-weight: 700; margin-bottom: 4px;">{{ _("Description") | e }}</div>
+            <div style="font-size: 13px; line-height: 1.5;">{{ (doc.description or "—") | e }}</div>
+        </div>
+        <div style="padding: 18px; background-color: #fff; text-align: right;">
+            <span style="font-size: 13px; font-weight: 600; margin-right: 12px;">{{ _("TOTAL RECEIVED") | e }}:</span>
+            <span style="font-size: 22px; font-weight: 800; color: #00b894;">{{ frappe.utils.fmt_money(doc.amount, currency=doc.currency) | e }}</span>
+        </div>
+    </div>
+
+    <div class="row" style="margin-top: 70px;">
+        <div class="col-xs-6 text-center">
+            <div style="border-top: 1.5px solid #2d3436; margin: 0 15px; padding-top: 8px;">
+                <div style="font-size: 12px; font-weight: 700;">{{ _("Received By") | e }}</div>
+                <div style="font-size: 10px; color: #636e72;">{{ (doc.owner or "") | e }}</div>
+            </div>
+        </div>
+        <div class="col-xs-6 text-center">
+            <div style="border-top: 1.5px solid #2d3436; margin: 0 15px; padding-top: 8px;">
+                <div style="font-size: 12px; font-weight: 700;">{{ _("Delivered By") | e }}</div>
+                <div style="font-size: 10px; color: #636e72;">{{ _("Payer Signature") | e }}</div>
+            </div>
+        </div>
+    </div>
+</div>

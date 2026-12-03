@@ -39,6 +39,7 @@ AVAILABLE_CREDIT_ORIGINS = {
 	"Receipt Overpayment Adjustment": "Payment Receipt Adjustment",
 	"Conversion In": "Advance Operation",
 	"Transfer In": "Advance Operation",
+	"Combined Payment Rejection Credit": "Payment Verification",
 }
 
 CREDIT_MOVEMENT_TYPES: tuple[str, ...] = (
@@ -49,6 +50,7 @@ CREDIT_MOVEMENT_TYPES: tuple[str, ...] = (
 	"Conversion In",
 	"Billing Regularization Credit",
 	"Late Fee Credit",
+	"Combined Payment Rejection Credit",
 )
 
 DEBIT_MOVEMENT_TYPES: tuple[str, ...] = (
@@ -100,8 +102,8 @@ _IMMUTABLE_ADVANCE_FIELDS: tuple[str, ...] = (
 def on_doctype_update():
 	frappe.db.add_index(
 		"Advance Ledger Entry",
-		["entry_kind", "service_contract", "is_reversed", "posting_datetime", "name"],
-		"advance_credit_fifo",
+		["service_contract", "entry_kind", "is_reversed", "posting_datetime", "name"],
+		"advance_contract_fifo",
 	)
 
 
@@ -182,7 +184,7 @@ def _query_pool_balance_locked(service_contract: str, quantum: Decimal) -> Decim
 	rows = frappe.db.sql(
 		"""
 		SELECT remaining_amount
-		FROM `tabAdvance Ledger Entry` FORCE INDEX (advance_credit_fifo)
+		FROM `tabAdvance Ledger Entry` FORCE INDEX (advance_contract_fifo)
 		WHERE service_contract = %s
 		  AND entry_kind = 'Credit'
 		  AND is_reversed = 0
@@ -470,9 +472,9 @@ def get_eligible_credit_lots(
 	if concept is not None and concept not in ALLOWED_ADVANCE_CONCEPTS:
 		return []
 
-	# Use the credit-only range so a transaction inserting a debit does not
-	# contend with another contract's lot discovery on the contract index.
-	index_hint = "FORCE INDEX (advance_credit_fifo)" if lock else ""
+	# Prefix the credit range with the contract so the last contract's credit
+	# scan cannot lock the global gap before the first debit of another contract.
+	index_hint = "FORCE INDEX (advance_contract_fifo)" if lock else ""
 	for_update = " FOR UPDATE" if lock else ""
 	lots = frappe.db.sql(
 		f"""

@@ -30,6 +30,7 @@ from qota.treasury.doctype.cash_session.cash_session import (
 	get_and_lock_active_cash_session,
 	get_cash_session_closing_context,
 	get_cash_session_opening_context,
+	open_cash_session,
 )
 from qota.treasury.doctype.currency_denomination.currency_denomination import get_active_denominations
 from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import (
@@ -42,12 +43,6 @@ from qota.treasury.doctype.treasury_reconciliation_item.treasury_reconciliation_
 	create_reconciliation_item,
 )
 from qota.treasury.doctype.treasury_settings.treasury_settings import is_treasury_enabled
-from qota.treasury.permissions import (
-	ALL_ACCOUNT_CAPABILITIES,
-	ACTIVE_ACCOUNT_CAPABILITIES,
-	assert_account_capability,
-	has_account_capability,
-)
 
 
 def connect_disposable_site():
@@ -156,12 +151,25 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 			"account_name": f"Account {label} {self.tag}",
 			"account_type": account_type,
 			"enabled": enabled,
-			"account_permissions": permissions or [],
 		}
 		if account_type == "Bank":
 			payload["bank_name"] = bank_name or "National Bank"
 			payload["account_reference"] = f"****{self.tag[:4]}"
 		return frappe.get_doc(payload).insert()
+
+	def _restrict_user_to_record(self, user_email: str, doctype: str, record_name: str):
+		up = frappe.get_doc(
+			{
+				"doctype": "User Permission",
+				"user": user_email,
+				"allow": doctype,
+				"for_value": record_name,
+				"apply_to_all_doctypes": 1,
+			}
+		)
+		up.insert(ignore_permissions=True)
+		frappe.clear_cache(user=user_email)
+		return up
 
 	def _enable_treasury(self, cash_count_mode: str = "Total Amount", reason: str = "Operational rollout"):
 		settings = frappe.get_single("Treasury Settings")
@@ -254,16 +262,19 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 		with self.assertRaises(frappe.ValidationError):
 			self._confirm_opening_balance("Treasury Account", main_cash.name, 50)
 
-		# Reject opening Cash Session on a Collection Point without opening balance in active cycle.
+		# Reject opening Cash Session on a Collection Point without opening balance in active cycle,
+		# and reject manual direct creation outside open_cash_session.
 		frappe.set_user(cashier)
-		with self.assertRaises(frappe.ValidationError):
+		with self.assertRaises((frappe.PermissionError, frappe.ValidationError)):
 			frappe.get_doc(
 				{
 					"doctype": "Cash Session",
-					"collection_point": cp_uninit.name,
-					"counted_opening_cash": 0,
+					"collection_point": cp.name,
+					"counted_opening_cash": 250,
 				}
 			).insert()
+		with self.assertRaises(frappe.ValidationError):
+			open_cash_session(cp_uninit.name, counted_opening_cash=0)
 
 		# Disable Treasury WITH positive balances (1000.00 and 250.00) -> ALLOWED.
 		frappe.set_user(manager)
@@ -370,11 +381,8 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 		currency.number_format = "#,###"
 		currency.save()
 		frappe.set_user(operator)
-		session = frappe.get_doc({
-			"doctype": "Cash Session", "collection_point": point.name,
-			"counted_opening_cash": "0.405", "opening_denominations": rows,
-		}).insert()
-		session.submit()
+		opened = open_cash_session(point.name, counted_opening_cash="0.405", opening_denominations=rows)
+		session = frappe.get_doc("Cash Session", opened["name"])
 		with self.assertRaisesRegex(frappe.ValidationError, "must equal the sum"):
 			close_session(session.name, "0.406", closing_denominations=rows)
 		with self.assertRaisesRegex(frappe.ValidationError, "must be a nonnegative integer"):
@@ -472,12 +480,8 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 
 	def test_opening_confirmation_rechecks_permission_on_unbound_draft(self):
 		manager = self._create_user("opening-permission", ["Treasury Manager"])
-		target = self._create_treasury_account(
-			"Opening permission", permissions=[
-				{"user": manager, "can_initialize_balance": 1},
-				{"user": "Administrator", "can_initialize_balance": 1},
-			]
-		)
+		target = self._create_treasury_account("Opening permission")
+		other_acc = self._create_treasury_account("Other allowed")
 		frappe.set_user(manager)
 		draft = frappe.get_doc({
 			"doctype": "Treasury Opening Balance", "target_type": target.doctype, "target_name": target.name,
@@ -485,8 +489,7 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 		}).insert()
 		frappe.set_user("Administrator")
 		self._enable_treasury()
-		target.account_permissions = [row for row in target.account_permissions if row.user != manager]
-		target.save()
+		self._restrict_user_to_record(manager, "Treasury Account", other_acc.name)
 		frappe.set_user(manager)
 		with self.assertRaises(frappe.PermissionError):
 			draft.submit()
@@ -584,10 +587,8 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 		self._enable_treasury()
 		self._confirm_opening_balance("Collection Point", point.name, 4)
 		frappe.set_user(operator)
-		session = frappe.get_doc({
-			"doctype": "Cash Session", "collection_point": point.name, "counted_opening_cash": 4,
-		}).insert()
-		session.submit()
+		opened = open_cash_session(point.name, counted_opening_cash=4)
+		session = frappe.get_doc("Cash Session", opened["name"])
 		frappe.set_user("Administrator")
 		frappe.get_doc("User", operator).remove_roles("Collections User")
 		frappe.set_user(operator)
@@ -611,7 +612,7 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 			frappe.set_user(tuser)
 			settings = frappe.get_single("Treasury Settings")
 			settings.enable_treasury = 1
-			with self.assertRaisesRegex(frappe.PermissionError, "Only System Manager or Treasury Manager"):
+			with self.assertRaisesRegex(frappe.PermissionError, "do not have permission"):
 				settings.save(ignore_permissions=True)
 		finally:
 			frappe.set_user("Administrator")
@@ -631,32 +632,15 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 		with self.assertRaises(frappe.ValidationError):
 			self._create_collection_point("RestPoint2", "Restricted Access", assigned_users=[cu1.name])
 
-		# Account rejects invalid type & rejects enabling inactive future capabilities.
+		# Account rejects invalid type.
 		with self.assertRaises(frappe.ValidationError):
 			self._create_treasury_account("BadType", "Cash")
 
-		inactive_caps = [c for c in ALL_ACCOUNT_CAPABILITIES if c not in ACTIVE_ACCOUNT_CAPABILITIES]
-		self.assertEqual(len(inactive_caps), 10)
-		with self.assertRaises(frappe.ValidationError):
-			self._create_treasury_account(
-				"BadCap",
-				"Main Cash",
-				permissions=[{"user": mgr, "can_view": 1, inactive_caps[0]: 1}],
-			)
-
-		acc_a = self._create_treasury_account(
-			"AccA",
-			"Main Cash",
-			permissions=[
-				{"user": mgr, "can_view": 1, "can_initialize_balance": 1},
-				{"user": tuser, "can_view": 1, "can_initialize_balance": 0},
-			],
-		)
-		acc_b = self._create_treasury_account(
-			"AccB",
-			"Bank",
-			permissions=[{"user": "Administrator", "can_view": 1, "can_initialize_balance": 1}],
-		)
+		acc_a = self._create_treasury_account("AccA", "Main Cash")
+		acc_b = self._create_treasury_account("AccB", "Bank")
+		self._restrict_user_to_record(mgr, "Treasury Account", acc_a.name)
+		self._restrict_user_to_record(tuser, "Treasury Account", acc_a.name)
+		self._restrict_user_to_record(cuser2, "Collection Point", cp_open.name)
 
 		self._enable_treasury()
 		frappe.set_user(mgr)
@@ -673,11 +657,16 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 		with self.assertRaises(frappe.ValidationError):
 			acc_a.save()
 
-		# Layer 4: Treasury Manager WITHOUT permissions on AccB cannot read/initialize AccB ledger or opening balance!
+		# Collection Point name and location are immutable after first save.
+		cp_open.reload()
+		cp_open.point_name = "Renamed Point"
+		with self.assertRaises(frappe.ValidationError):
+			cp_open.save()
+		cp_open.reload()
+
+		# Native User Permission: Treasury Manager restricted to AccA cannot read/initialize AccB!
 		frappe.set_user(mgr)
-		self.assertFalse(has_account_capability(acc_b.name, "can_view", mgr))
-		with self.assertRaises(frappe.PermissionError):
-			assert_account_capability(acc_b.name, "can_initialize_balance", mgr)
+		self.assertFalse(frappe.has_permission("Treasury Account", "read", doc=acc_b.name))
 		with self.assertRaises(frappe.PermissionError):
 			get_authorized_container_balances("Treasury Account", acc_b.name)
 		self.assertFalse(frappe.has_permission("Treasury Opening Balance", "read", doc=ob_b))
@@ -689,15 +678,19 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 		self.assertIn(ob_cp.name, mgr_ob_list)
 		self.assertNotIn(ob_b.name, mgr_ob_list)
 
-		# Treasury User: sees AccA only, cannot see AccB or Collection Point ledger, cannot initialize AccA.
+		# Treasury User with User Permission on AccA: sees AccA, cannot see AccB, cannot initialize AccA.
 		frappe.set_user(tuser)
 		self.assertTrue(frappe.has_permission("Treasury Account", "read"))
 		tuser_accounts = frappe.get_list("Treasury Account", pluck="name")
 		self.assertEqual(tuser_accounts, [acc_a.name])
-		tuser_tles = frappe.get_list("Treasury Ledger Entry", pluck="container_name")
-		self.assertEqual(tuser_tles, [acc_a.name])
+		tuser_acct_tles = frappe.get_list(
+			"Treasury Ledger Entry",
+			filters={"container_type": "Treasury Account"},
+			pluck="container_name",
+		)
+		self.assertEqual(tuser_acct_tles, [acc_a.name])
 		with self.assertRaises(frappe.PermissionError):
-			get_authorized_container_balances("Collection Point", cp_open.name)
+			get_authorized_container_balances("Treasury Account", acc_b.name)
 		with self.assertRaises(frappe.PermissionError):
 			self._confirm_opening_balance("Treasury Account", acc_a.name, 10)
 
@@ -715,27 +708,16 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 		self.assertEqual(frappe.get_list("Collection Point", pluck="name"), [cp_open.name])
 		self.assertFalse(frappe.has_permission("Collection Point", "read", doc=cp_rest1.name))
 		with self.assertRaises(frappe.PermissionError):
-			frappe.get_doc(
-				{
-					"doctype": "Cash Session",
-					"collection_point": cp_rest1.name,
-					"counted_opening_cash": 100,
-				}
-			).insert()
+			open_cash_session(cp_rest1.name, counted_opening_cash=100)
 
 		# Collections User 1 opens session with shortage on RestPoint1 -> creates TRI.
 		frappe.set_user(cuser1)
-		s1 = frappe.get_doc(
-			{
-				"doctype": "Cash Session",
-				"collection_point": cp_rest1.name,
-				"counted_opening_cash": 90,
-				"opening_difference_reason": "Missing 10 bill on shift start",
-			}
+		s1_res = open_cash_session(
+			cp_rest1.name,
+			counted_opening_cash=90,
+			opening_difference_reason="Missing 10 bill on shift start",
 		)
-		s1.insert()
-		s1.submit()
-		s1.reload()
+		s1 = frappe.get_doc("Cash Session", s1_res["name"])
 		self.assertEqual(s1.status, "Open")
 		self.assertTrue(s1.opening_reconciliation_item)
 
@@ -767,9 +749,9 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 		self.assertTrue(frappe.has_permission("Treasury Reconciliation Item", "read", doc=s1.opening_reconciliation_item))
 		self.assertFalse(frappe.has_permission("Treasury Reconciliation Item", "write", doc=s1.opening_reconciliation_item))
 
-		# Collections User 1 cannot open a session impersonating cu2.
+		# Collections User 1 cannot manually insert a session outside open_cash_session.
 		frappe.set_user(cuser1)
-		with self.assertRaises(frappe.PermissionError):
+		with self.assertRaises((frappe.PermissionError, frappe.ValidationError)):
 			frappe.get_doc(
 				{
 					"doctype": "Cash Session",
@@ -866,20 +848,15 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 		self.assertEqual(Decimal(str(open_ctx["expected_opening_cash"])), Decimal("100.00"))
 		self.assertEqual(open_ctx["opening_count_mode"], "By Denomination")
 
-		s1 = frappe.get_doc(
-			{
-				"doctype": "Cash Session",
-				"collection_point": cp.name,
-				"opening_denominations": [
-					{"denomination": d100.name, "quantity": 1},
-					{"denomination": d10.name, "quantity": 3},
-				],
-				"opening_difference_reason": "Extra cash <script>alert(1)</script> & <b>tag</b> found",
-			}
+		s1_res = open_cash_session(
+			cp.name,
+			opening_denominations=[
+				{"denomination": d100.name, "quantity": 1},
+				{"denomination": d10.name, "quantity": 3},
+			],
+			opening_difference_reason="Extra cash <script>alert(1)</script> & <b>tag</b> found",
 		)
-		s1.insert()
-		s1.submit()
-		s1.reload()
+		s1 = frappe.get_doc("Cash Session", s1_res["name"])
 		self.assertEqual(s1.status, "Open")
 		self.assertEqual(Decimal(str(s1.opening_difference)), Decimal("30.00"))
 		bal_after_open = get_container_balances("Collection Point", cp.name, cycle)
@@ -925,17 +902,12 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 		# Relay: cuser2 opens Session 2 expecting 80.00 (no duplication of prior differences).
 		# Counted 20.00 -> shortage -60.00 consumes surplus cash => P=20, E=30, R_eff=20, D_reserve=10, A=0!
 		frappe.set_user(cuser2)
-		s2 = frappe.get_doc(
-			{
-				"doctype": "Cash Session",
-				"collection_point": cp.name,
-				"opening_denominations": [{"denomination": d10.name, "quantity": 2}],
-				"opening_difference_reason": "Severe shortage impacting surplus reserve",
-			}
+		s2_res = open_cash_session(
+			cp.name,
+			opening_denominations=[{"denomination": d10.name, "quantity": 2}],
+			opening_difference_reason="Severe shortage impacting surplus reserve",
 		)
-		s2.insert()
-		s2.submit()
-		s2.reload()
+		s2 = frappe.get_doc("Cash Session", s2_res["name"])
 		self.assertEqual(Decimal(str(s2.expected_opening_cash)), Decimal("80.00"))
 		self.assertEqual(Decimal(str(s2.counted_opening_cash)), Decimal("20.00"))
 		self.assertEqual(Decimal(str(s2.opening_difference)), Decimal("-60.00"))
@@ -1025,8 +997,8 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 		html_close = frappe.get_print("Cash Session", s2.name, print_format="Cash Session Closing")
 		self.assertIn(s2.name, html_close)
 		self.assertIn("Exceptional Session Closure", html_close)
-		self.assertNotIn("<img src=x onerror=alert(1)>", html_close)
-		self.assertIn("&lt;img src=x onerror=alert(1)&gt;", html_close)
+		self.assertNotIn("<img", html_close)
+		self.assertIn("&lt;img", html_close)
 
 		self.assertTrue(cu1.name)
 
@@ -1088,7 +1060,7 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 				idempotency_key=f"TRI-BAD:{self.tag}",
 			)
 
-		# Legacy Expense Category & Expense Voucher under Treasury: preserve autoname, print, 0 TLE rows.
+		# Legacy Expense Category remains operational; Expense Voucher is operationally retired while historical rows stay readable/printable with 0 TLE rows.
 		frappe.set_user("Administrator")
 		tle_count_before = frappe.db.count("Treasury Ledger Entry")
 		cat = frappe.get_doc(
@@ -1098,23 +1070,31 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 				"is_active": 1,
 			}
 		).insert()
-		ev = frappe.get_doc(
-			{
-				"doctype": "Expense Voucher",
-				"expense_category": cat.name,
-				"payee": f"Vendor {self.tag}",
-				"mode_of_payment": "Cash",
-				"amount": 125.50,
-				"remarks": "Paper and ink",
-			}
+		with self.assertRaisesRegex(frappe.ValidationError, "retired from ordinary operations"):
+			frappe.get_doc(
+				{
+					"doctype": "Expense Voucher",
+					"expense_category": cat.name,
+					"payee": f"Vendor {self.tag}",
+					"mode_of_payment": "Cash",
+					"amount": 125.50,
+					"remarks": "Paper and ink",
+				}
+			).insert()
+
+		hist_name = f"EGR-25-9{self.tag[:4]}"
+		frappe.db.sql(
+			"""
+			INSERT INTO `tabExpense Voucher`
+				(name, creation, modified, modified_by, owner, docstatus, idx, posting_date, expense_category, payee, mode_of_payment, amount, remarks, status)
+			VALUES
+				(%s, NOW(), NOW(), 'Administrator', 'Administrator', 1, 0, '2025-06-15 10:00:00', %s, %s, 'Cash', 125.50, 'Historical paper and ink', 'Paid')
+			""",
+			(hist_name, cat.name, f"Historical Vendor {self.tag}"),
 		)
-		ev.insert()
-		ev.submit()
-		self.assertTrue(ev.name.startswith("EGR-"))
-		self.assertEqual(ev.status, "Paid")
 		self.assertEqual(frappe.db.count("Treasury Ledger Entry"), tle_count_before)
-		ev_html = frappe.get_print("Expense Voucher", ev.name, print_format="Expense Voucher")
-		self.assertIn(ev.name, ev_html)
+		ev_html = frappe.get_print("Expense Voucher", hist_name, print_format="Expense Voucher")
+		self.assertIn(hist_name, ev_html)
 
 		# Collections Payment Receipt DocType remains independent of Treasury (0 TLE rows added).
 		pr_meta = frappe.get_meta("Payment Receipt")
@@ -1129,10 +1109,8 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 		cycle = self._enable_treasury().current_enablement_cycle
 		self._confirm_opening_balance("Collection Point", point.name, 2)
 		frappe.set_user(operator)
-		session = frappe.get_doc({
-			"doctype": "Cash Session", "collection_point": point.name, "counted_opening_cash": 2,
-		}).insert()
-		session.submit()
+		opened = open_cash_session(point.name, counted_opening_cash=2)
+		session = frappe.get_doc("Cash Session", opened["name"])
 
 		movement = {
 			"enablement_cycle": cycle, "container_type": "Collection Point", "container_name": point.name,
@@ -1275,7 +1253,8 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 		self.assertEqual(pr1.docstatus, 1)
 		self.assertEqual(frappe.db.count("Treasury Ledger Entry"), 0)
 
-		# 2. Enable Treasury -> submit Payment Receipt while enable_treasury == 1 -> succeeds autonomously, 0 new TLE rows.
+		# 2. Enable Treasury -> Payment Receipt without an open Cash Session is rejected;
+		# once cashier opens a valid Cash Session, Payment Receipt posts Payment Receipt Cash (+150.00) into TLE.
 		mgr = self._create_user("mgr6", ["Treasury Manager"])
 		cashier = self._create_user("csh6", ["Collections User"])
 		self._create_collection_user(cashier)
@@ -1288,7 +1267,7 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 
 		frappe.set_user("Administrator")
 		dle2 = make_debt(2, 150.0)
-		pr2 = frappe.get_doc(
+		pr2_blocked = frappe.get_doc(
 			{
 				"doctype": "Payment Receipt",
 				"service_contract": contract_name,
@@ -1306,23 +1285,23 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 				],
 			}
 		)
-		pr2.flags.ignore_links = True
-		pr2.insert(ignore_permissions=True)
+		pr2_blocked.flags.ignore_links = True
+		pr2_blocked.insert(ignore_permissions=True)
+		with self.assertRaises(Exception):
+			pr2_blocked.submit()
+
+		frappe.set_user(cashier)
+		sess_res = open_cash_session(cp.name, counted_opening_cash=200)
+		sess = frappe.get_doc("Cash Session", sess_res["name"])
+
+		pr2 = frappe.get_doc("Payment Receipt", pr2_blocked.name)
 		pr2.submit()
 		self.assertEqual(pr2.docstatus, 1)
-		self.assertEqual(frappe.db.count("Treasury Ledger Entry"), tle_after_ob)
+		self.assertEqual(pr2.cash_session, sess.name)
+		self.assertEqual(frappe.db.count("Treasury Ledger Entry"), tle_after_ob + 1)
 
 		# 3. Atomicity: mid-operation failure during session closure rolls back TLE & session status via savepoint.
-		frappe.set_user(cashier)
-		sess = frappe.get_doc(
-			{
-				"doctype": "Cash Session",
-				"collection_point": cp.name,
-				"counted_opening_cash": 200,
-			}
-		)
-		sess.insert()
-		sess.submit()
+		tle_before_failed_close = frappe.db.count("Treasury Ledger Entry")
 		frappe.db.savepoint("before_failed_close")
 		try:
 			with patch(
@@ -1332,7 +1311,7 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 				with self.assertRaises(RuntimeError):
 					close_session(
 						sess.name,
-						counted_closing_cash=180,
+						counted_closing_cash=330,
 						closing_difference_reason="Simulated failure test",
 					)
 				frappe.db.rollback(save_point="before_failed_close")
@@ -1341,7 +1320,7 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 
 		sess.reload()
 		self.assertEqual(sess.status, "Open")
-		self.assertEqual(frappe.db.count("Treasury Ledger Entry"), tle_after_ob)
+		self.assertEqual(frappe.db.count("Treasury Ledger Entry"), tle_before_failed_close)
 		self.assertEqual(frappe.db.count("Treasury Reconciliation Item"), 0)
 
 

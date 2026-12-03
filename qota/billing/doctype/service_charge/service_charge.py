@@ -20,8 +20,10 @@ from qota.billing.doctype.service_charge_rate.service_charge_rate import (
 )
 from qota.billing.regularization_history import get_effective_bill_adjustments
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
+	assert_no_pending_contract_payment_verification,
 	clear_and_delete_debt,
 	get_monthly_bill_obligations,
+	has_pending_contract_payment_verification,
 	make_debt_ledger_entry,
 )
 from qota.common.dates import local_today
@@ -83,6 +85,17 @@ class ServiceCharge(Document):
 
 	def validate(self) -> None:
 		self._validate_contract_and_service()
+		excl = (
+			self.trigger_name
+			if cint(self.is_automatic_late_surcharge) and self.trigger_doctype == "Payment Receipt"
+			else None
+		)
+		assert_no_pending_contract_payment_verification(
+			self.service_contract,
+			exclude_receipt=excl,
+			operation_label=_("Service Charge"),
+			for_update=cint(self.docstatus) == 1,
+		)
 		self._validate_charge_type_and_rate()
 
 	def on_submit(self) -> None:
@@ -94,6 +107,11 @@ class ServiceCharge(Document):
 			self.db_set("status", "Paid")
 
 	def before_cancel(self) -> None:
+		assert_no_pending_contract_payment_verification(
+			self.service_contract,
+			operation_label=_("Service Charge Cancellation"),
+			for_update=True,
+		)
 		blocking_cycle = frappe.db.exists(
 			"Service Status Cycle",
 			{
@@ -247,6 +265,7 @@ def _get_chronological_settlements(dle_name: str, quantum: Decimal) -> list[tupl
 		FROM `tabPayment Receipt Item` pri
 		INNER JOIN `tabPayment Receipt` pr ON pr.name = pri.parent
 		WHERE pr.docstatus = 1
+		  AND pr.status = 'Paid'
 		  AND pri.debt_ledger_entry = %s
 		  AND pri.amount > 0
 		ORDER BY pr.payment_date ASC, pri.idx ASC
@@ -676,6 +695,8 @@ def materialize_monthly_bill_late_surcharges(
 
 def on_automatic_monthly_advance_settlement(debt, method=None) -> None:
 	"""Materialize overdue surcharges before the monthly principal balance changes."""
+	if has_pending_contract_payment_verification(debt.service_contract, for_update=True):
+		return
 	materialize_monthly_bill_late_surcharges(debt.name, local_today(), debt.doctype, debt.name)
 
 

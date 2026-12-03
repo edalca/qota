@@ -38,6 +38,13 @@ class CashCountDenomination(Document):
 						_("Open Cash Session denomination rows can only be recorded through session closure."),
 						frappe.PermissionError,
 					)
+		elif parenttype == "Cash Session Exceptional Closure":
+			docstatus = frappe.db.get_value("Cash Session Exceptional Closure", parent, "docstatus")
+			if docstatus == 1 and self.flags.get("cash_count_write_auth") is not CASH_COUNT_WRITE_AUTH:
+				frappe.throw(
+					_("Submitted Cash Session Exceptional Closure denomination rows are immutable."),
+					frappe.PermissionError,
+				)
 
 	def db_insert(self, *args, **kwargs):
 		self._assert_parent_mutable()

@@ -24,6 +24,7 @@ from qota.treasury.doctype.cash_session import cash_session
 from qota.treasury.doctype.cash_session.cash_session import (
 	close_session,
 	close_session_exceptionally,
+	open_cash_session,
 )
 from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import (
 	get_container_balances,
@@ -64,6 +65,21 @@ def _reset_disposable_treasury_state():
 	frappe.set_user("Administrator")
 	frappe.db.rollback()
 	tables_to_clear = (
+		"tabPayment Verification",
+		"tabPayment Receipt Payment",
+		"tabPayment Receipt Item",
+		"tabPayment Receipt",
+		"tabAdvance Operation",
+		"tabAdvance Ledger Entry",
+		"tabDebt Ledger Entry",
+		"tabMonthly Bill",
+		"tabService Contract",
+		"tabSubscriber",
+		"tabIncome Receipt",
+		"tabExpense Receipt",
+		"tabIncome Category",
+		"tabTreasury Beneficiary",
+		"tabCash Session Exceptional Closure",
 		"tabCash Count Denomination",
 		"tabTreasury Reconciliation Item",
 		"tabTreasury Ledger Entry",
@@ -72,7 +88,6 @@ def _reset_disposable_treasury_state():
 		"tabCollection Point Assignment",
 		"tabCollection Point",
 		"tabCollection User",
-		"tabTreasury Account Permission",
 		"tabTreasury Account",
 		"tabCurrency Denomination",
 		"tabTreasury Enablement Cycle",
@@ -156,6 +171,7 @@ class TreasuryConcurrencyDatabaseTests(unittest.TestCase):
 				"first_name": f"Conc {label}",
 				"enabled": 1,
 				"user_type": "System User",
+				"send_welcome_email": 0,
 			}
 		)
 		doc.flags.ignore_permissions = True
@@ -215,16 +231,7 @@ class TreasuryConcurrencyDatabaseTests(unittest.TestCase):
 		self._enable_and_open_point(cp.name, 200.0)
 
 		def open_for_current():
-			doc = frappe.get_doc(
-				{
-					"doctype": "Cash Session",
-					"collection_point": cp.name,
-					"counted_opening_cash": 200.0,
-				}
-			)
-			doc.insert()
-			doc.submit()
-			return doc.name
+			return open_cash_session(cp.name, counted_opening_cash=200.0)["name"]
 
 		res_a, res_b = _run_two_threads_isolated(self.site, open_for_current, open_for_current, u1, u2)
 		statuses = [res_a[0], res_b[0]]
@@ -243,16 +250,7 @@ class TreasuryConcurrencyDatabaseTests(unittest.TestCase):
 
 		def open_point(point_name: str):
 			def _fn():
-				doc = frappe.get_doc(
-					{
-						"doctype": "Cash Session",
-						"collection_point": point_name,
-						"counted_opening_cash": 100.0,
-					}
-				)
-				doc.insert()
-				doc.submit()
-				return doc.name
+				return open_cash_session(point_name, counted_opening_cash=100.0)["name"]
 
 			return _fn
 
@@ -318,7 +316,6 @@ class TreasuryConcurrencyDatabaseTests(unittest.TestCase):
 				"account_name": f"ConcAcc {self.tag}",
 				"account_type": "Main Cash",
 				"enabled": 1,
-				"account_permissions": [{"user": u1, "can_view": 1, "can_initialize_balance": 1}],
 			}
 		).insert()
 		ts = frappe.get_single("Treasury Settings")
@@ -366,15 +363,8 @@ class TreasuryConcurrencyDatabaseTests(unittest.TestCase):
 		self._enable_and_open_point(cp.name, 200.0)
 
 		frappe.set_user(cashier)
-		session = frappe.get_doc(
-			{
-				"doctype": "Cash Session",
-				"collection_point": cp.name,
-				"counted_opening_cash": 200.0,
-			}
-		)
-		session.insert()
-		session.submit()
+		sess_res = open_cash_session(cp.name, counted_opening_cash=200.0)
+		session = frappe.get_doc("Cash Session", sess_res["name"])
 		frappe.db.commit()
 		frappe.set_user("Administrator")
 
@@ -424,16 +414,7 @@ class TreasuryConcurrencyDatabaseTests(unittest.TestCase):
 			return "disabled"
 
 		def open_fn():
-			doc = frappe.get_doc(
-				{
-					"doctype": "Cash Session",
-					"collection_point": cp.name,
-					"counted_opening_cash": 150.0,
-				}
-			)
-			doc.insert()
-			doc.submit()
-			return doc.name
+			return open_cash_session(cp.name, counted_opening_cash=150.0)["name"]
 
 		res_a, res_b = _run_two_threads_isolated(self.site, disable_fn, open_fn, mgr, cashier)
 		statuses = [res_a[0], res_b[0]]
@@ -549,21 +530,20 @@ class TreasuryConcurrencyDatabaseTests(unittest.TestCase):
 			[manager, manager],
 		)
 
-		sessions = []
-		for user, point in zip(users, points, strict=True):
-			frappe.set_user(user)
-			doc = frappe.get_doc({
-				"doctype": "Cash Session", "collection_point": point.name, "counted_opening_cash": 21,
-				"opening_difference_reason": "Independent opening surplus",
-			}).insert()
-			sessions.append(doc.name)
-			frappe.db.commit()
-		frappe.set_user("Administrator")
-
-		synchronized_pair(
-			[lambda name=name: frappe.get_doc("Cash Session", name).submit().name for name in sessions],
-			users,
+		session_results = _run_two_threads_isolated(
+			self.site,
+			*(
+				lambda p=point.name: open_cash_session(
+					p,
+					counted_opening_cash=21,
+					opening_difference_reason="Independent opening surplus",
+				)["name"]
+				for point in points
+			),
+			*users,
 		)
+		self.assertEqual([state for state, _ in session_results], ["ok", "ok"], session_results)
+		sessions = [val for _, val in session_results]
 		synchronized_pair(
 			[lambda name=name: close_session(name, 23, closing_difference_reason="Independent surplus")
 			 for name in sessions],
@@ -619,10 +599,6 @@ class TreasuryConcurrencyDatabaseTests(unittest.TestCase):
 					point.save()
 					frappe.db.commit()
 				self._enable_and_open_point(point.name, 20)
-				frappe.set_user(cashier)
-				session = frappe.get_doc({
-					"doctype": "Cash Session", "collection_point": point.name, "counted_opening_cash": 20,
-				}).insert()
 				frappe.set_user(manager)
 				opening = self._opening_draft(account)
 				frappe.set_user("Administrator")
@@ -641,17 +617,23 @@ class TreasuryConcurrencyDatabaseTests(unittest.TestCase):
 						doc.enabled = 0
 					doc.save()
 
-				draft = opening if kind == "account" else session
 				results = self._run_after_snapshot(
 					lambda: frappe.db.get_value(target_type, target_name, "enabled"),
 					change,
-					lambda: frappe.get_doc(draft.doctype, draft.name).submit(),
+					(
+						(lambda: frappe.get_doc(opening.doctype, opening.name).submit())
+						if kind == "account"
+						else (lambda: open_cash_session(point.name, counted_opening_cash=20))
+					),
 					manager if kind == "account" else cashier,
 				)
 				self.assertEqual(results[0][0], "ok", results)
 				self._assert_business_rejection(results, message, expected)
 				frappe.db.rollback()
-				self.assertEqual(frappe.db.get_value(draft.doctype, draft.name, "docstatus"), 0)
+				if kind == "account":
+					self.assertEqual(frappe.db.get_value(opening.doctype, opening.name, "docstatus"), 0)
+				else:
+					self.assertEqual(frappe.db.count("Cash Session", {"collection_point": point.name}), 0)
 				self.assertEqual(frappe.db.count("Treasury Ledger Entry"), 1)
 				if kind == "assignment":
 					self.assertFalse(frappe.db.exists("Collection Point Assignment", {"parent": point.name}))
@@ -669,19 +651,23 @@ class TreasuryConcurrencyDatabaseTests(unittest.TestCase):
 				doc.save()
 				frappe.db.commit()
 				frappe.set_user(manager if kind == "account" else cashier)
-				frappe.get_doc(draft.doctype, draft.name).submit()
+				if kind == "account":
+					frappe.get_doc(opening.doctype, opening.name).submit()
+					opened_session_name = None
+				else:
+					opened_session_name = open_cash_session(point.name, counted_opening_cash=20)["name"]
 				frappe.db.commit()
 				frappe.set_user("Administrator")
 				if kind == "account":
 					change()
 					frappe.db.commit()
-					self.assertEqual(frappe.db.get_value(draft.doctype, draft.name, "status"), "Confirmed")
+					self.assertEqual(frappe.db.get_value(opening.doctype, opening.name, "status"), "Confirmed")
 					self.assertEqual(frappe.db.get_value(target_type, target_name, "enabled"), 0)
 				else:
 					with self.assertRaisesRegex(frappe.ValidationError, "while Cash Session"):
 						change()
 					frappe.db.rollback()
-					self.assertEqual(frappe.db.get_value(draft.doctype, draft.name, "status"), "Open")
+					self.assertEqual(frappe.db.get_value("Cash Session", opened_session_name, "status"), "Open")
 
 	def test_committed_idempotent_movement_visible_from_old_snapshot(self):
 		manager = self._create_user("retry", ["Treasury Manager"])
@@ -791,10 +777,8 @@ class TreasuryConcurrencyDatabaseTests(unittest.TestCase):
 		point = self._setup_enabled_point("closing difference")
 		cycle = self._enable_and_open_point(point.name, 20)
 		frappe.set_user(operator)
-		session = frappe.get_doc({
-			"doctype": "Cash Session", "collection_point": point.name, "counted_opening_cash": 20,
-		}).insert()
-		session.submit()
+		sess_res = open_cash_session(point.name, counted_opening_cash=20)
+		session = frappe.get_doc("Cash Session", sess_res["name"])
 		frappe.db.commit()
 		frappe.set_user("Administrator")
 
@@ -905,9 +889,7 @@ class TreasuryConcurrencyDatabaseTests(unittest.TestCase):
 
 		def open_session():
 			frappe.set_user(user)
-			frappe.get_doc({
-				"doctype": "Cash Session", "collection_point": point.name, "counted_opening_cash": 20,
-			}).insert().submit()
+			open_cash_session(point.name, counted_opening_cash=20)
 
 		results = self._run_after_snapshot(
 			lambda: self.assertFalse(frappe.db.exists("Cash Session", {"collection_user": operator.name})),
@@ -1038,10 +1020,8 @@ class TreasuryConcurrencyDatabaseTests(unittest.TestCase):
 		}).insert().submit()
 		try:
 			frappe.set_user(user)
-			session = frappe.get_doc({
-				"doctype": "Cash Session", "collection_point": point,
-				"counted_opening_cash": "0.400000000", "opening_denominations": rows,
-			}).insert().submit()
+			sess_res = open_cash_session(point, counted_opening_cash="0.400000000", opening_denominations=rows)
+			session = frappe.get_doc("Cash Session", sess_res["name"])
 			frappe.db.commit()
 		finally:
 			frappe.set_user("Administrator")
@@ -1270,16 +1250,883 @@ class TreasuryConcurrencyDatabaseTests(unittest.TestCase):
 					self.assertEqual(frappe.db.get_value("Treasury Reconciliation Item", "synthetic-pending", "pending_amount"), 5)
 
 	def _create_treasury_account_committed(self, user_email: str):
-		frappe.get_doc(
+		acc = frappe.get_doc(
 			{
 				"doctype": "Treasury Account",
 				"account_name": f"ReactAcc {self.tag}-{uuid.uuid4().hex[:6]}",
 				"account_type": "Main Cash",
 				"enabled": 1,
-				"account_permissions": [{"user": user_email, "can_view": 1, "can_initialize_balance": 1}],
 			}
 		).insert()
 		frappe.db.commit()
+		return acc
+
+	def _seed_contract_and_debt_committed(self, contract_suffix: str, amount: float = 200.0) -> tuple[str, str]:
+		sub_name = f"SUB-CONC-{contract_suffix}-{self.tag}"
+		frappe.get_doc(
+			{
+				"doctype": "Subscriber",
+				"name": sub_name,
+				"full_name": f"Conc Subscriber {contract_suffix}",
+				"primary_phone": "91234567",
+				"primary_phone_region": "HN",
+				"primary_phone_national": "91234567",
+				"primary_phone_e164": "+50491234567",
+			}
+		).db_insert()
+		contract_name = f"SC-CONC-{contract_suffix}-{self.tag}"
+		frappe.get_doc(
+			{
+				"doctype": "Service Contract",
+				"name": contract_name,
+				"docstatus": 1,
+				"subscriber": sub_name,
+				"full_name": f"Conc Subscriber {contract_suffix}",
+				"status": "Active",
+				"start_date": "2026-01-01",
+			}
+		).db_insert()
+		if not frappe.db.exists("Billing Year", "2026"):
+			frappe.get_doc({"doctype": "Billing Year", "name": "2026", "year_name": "2026"}).db_insert()
+		bill_name = f"MB-CONC-{contract_suffix}-{self.tag}"
+		frappe.get_doc(
+			{
+				"doctype": "Monthly Bill",
+				"name": bill_name,
+				"service_contract": contract_name,
+				"docstatus": 1,
+				"grand_total": amount,
+				"fiscal_month": "January",
+				"fiscal_year": "2026",
+				"start_date": "2026-01-01",
+				"end_date": "2026-01-31",
+				"posting_date": "2026-01-01",
+				"status": "Unpaid",
+			}
+		).db_insert()
+		dle_name = f"DLE-CONC-{contract_suffix}-{self.tag}"
+		frappe.get_doc(
+			{
+				"doctype": "Debt Ledger Entry",
+				"name": dle_name,
+				"service_contract": contract_name,
+				"entry_type": "Monthly Fee",
+				"billing_period": "01-2026",
+				"due_date": "2026-02-05",
+				"amount": amount,
+				"outstanding_amount": amount,
+				"paid_amount": 0,
+				"status": "Unpaid",
+				"reference_doctype": "Monthly Bill",
+				"reference_name": bill_name,
+			}
+		).db_insert()
+		frappe.db.commit()
+		return contract_name, dle_name
+
+	def test_series_gap_lock_vs_atomic_counter_concurrency(self):
+		"""Empirically verify native getseries gap-lock deadlock on missing .YY. key vs atomic naming.py."""
+		from frappe.model.naming import getseries
+		from qota.treasury.naming import _increment_series
+
+		missing_native_key = f"NATGAP-{self.tag}-"
+		sync_barrier = threading.Barrier(2, timeout=10)
+
+		def native_first_claim():
+			# Both transactions acquire gap lock on missing key via SELECT ... FOR UPDATE before INSERT -> 1213 deadlock!
+			frappe.db.sql("SELECT `current` FROM `tabSeries` WHERE `name`=%s FOR UPDATE", (missing_native_key,))
+			sync_barrier.wait()
+			return getseries(missing_native_key, 5)
+
+		res_nat = _run_two_threads_isolated(self.site, native_first_claim, native_first_claim)
+		self.assertEqual([r[0] for r in res_nat].count("err"), 1, f"Expected gap-lock deadlock on missing key: {res_nat}")
+
+		atomic_key = f"ATMGAP-{self.tag}-"
+		res_atm = _run_two_threads_isolated(
+			self.site,
+			lambda: _increment_series(atomic_key, 5),
+			lambda: _increment_series(atomic_key, 5),
+		)
+		self.assertEqual([r[0] for r in res_atm], ["ok", "ok"], res_atm)
+		self.assertEqual(sorted(r[1] for r in res_atm), ["00001", "00002"])
+		frappe.db.sql("DELETE FROM `tabSeries` WHERE name IN (%s, %s)", (missing_native_key, atomic_key))
+		frappe.db.commit()
+
+	def test_concurrent_non_cash_receipts_same_contract_serialized(self):
+		"""Two concurrent non-cash Payment Receipts on the same contract allow at most 1 Pending Verification."""
+		from qota.collections.doctype.payment_verification.payment_verification import (
+			approve_payment_verification,
+			reject_payment_verification,
+		)
+
+		u1 = self._create_user("pr1", ["Collections User"])
+		u2 = self._create_user("pr2", ["Collections User"])
+		frappe.get_doc({"doctype": "Collection User", "user": u1, "enabled": 1}).insert()
+		frappe.get_doc({"doctype": "Collection User", "user": u2, "enabled": 1}).insert()
+		cp1 = self._setup_enabled_point("PRPt1")
+		cp2 = self._setup_enabled_point("PRPt2")
+		self._enable_and_open_point(cp1.name, 100.0)
+		self._enable_and_open_point(cp2.name, 100.0)
+		frappe.set_user(u1)
+		open_cash_session(cp1.name, counted_opening_cash=100.0)
+		frappe.set_user(u2)
+		open_cash_session(cp2.name, counted_opening_cash=100.0)
+		frappe.set_user("Administrator")
+		contract_name, dle_name = self._seed_contract_and_debt_committed("DUPPR", 200.0)
+
+		def submit_non_cash(ref_code: str, contract=contract_name, debt=dle_name):
+			def _fn():
+				pr = frappe.get_doc(
+					{
+						"doctype": "Payment Receipt",
+						"service_contract": contract,
+						"payment_date": today(),
+						"mode_of_payment": "Bank Transfer",
+						"reference_no": ref_code,
+						"payment_items": [{"debt_ledger_entry": debt, "amount": 200.0}],
+					}
+				)
+				pr.insert()
+				pr.submit()
+				return pr.name
+
+			return _fn
+
+		res_a, res_b = _run_two_threads_isolated(
+			self.site,
+			submit_non_cash("TRF-CONC-A"),
+			submit_non_cash("TRF-CONC-B"),
+			u1,
+			u2,
+		)
+		self.assertEqual([res_a[0], res_b[0]].count("ok"), 1, f"Expected strictly 1 pending receipt: {res_a} / {res_b}")
+		self.assertEqual(
+			frappe.db.count("Payment Receipt", {"service_contract": contract_name, "docstatus": 1, "status": "Pending Verification"}),
+			1,
+		)
+		pv_name = frappe.db.get_value("Payment Verification", {"service_contract": contract_name, "status": "Pending"}, "name")
+		self.assertTrue(pv_name)
+
+		# Now race approve vs reject on that single Payment Verification!
+		bank = frappe.get_doc(
+			{
+				"doctype": "Treasury Account",
+				"account_name": f"ConcBank {self.tag}",
+				"account_type": "Bank",
+				"bank_name": "Test Bank",
+				"enabled": 1,
+			}
+		).insert()
+		mgr = self._create_user("pvmgr", ["Treasury Manager"])
+		frappe.get_doc({
+			"doctype": "Treasury Opening Balance",
+			"target_type": "Treasury Account",
+			"target_name": bank.name,
+			"posting_date": today(),
+			"opening_amount": 0,
+			"justification": "Bank verification concurrency",
+		}).insert().submit()
+		frappe.db.commit()
+
+		res_ver = _run_two_threads_isolated(
+			self.site,
+			lambda: approve_payment_verification(pv_name, destination_account=bank.name),
+			lambda: reject_payment_verification(pv_name, "Concurrent rejection attempt"),
+			mgr,
+			mgr,
+		)
+		self.assertEqual([r[0] for r in res_ver].count("ok"), 1, f"Expected strictly 1 verification decision: {res_ver}")
+		frappe.db.rollback()
+		pv_status = frappe.db.get_value("Payment Verification", pv_name, "status")
+		self.assertIn(pv_status, ("Approved", "Rejected"))
+		if pv_status == "Approved":
+			self.assertEqual(frappe.db.get_value("Debt Ledger Entry", dle_name, "status"), "Paid")
+			self.assertEqual(
+				frappe.db.count("Treasury Ledger Entry", {"reference_doctype": "Payment Verification", "reference_name": pv_name}),
+				1,
+			)
+		else:
+			self.assertEqual(frappe.db.get_value("Debt Ledger Entry", dle_name, "status"), "Unpaid")
+			self.assertEqual(
+				frappe.db.count("Treasury Ledger Entry", {"reference_doctype": "Payment Verification", "reference_name": pv_name}),
+				0,
+			)
+
+		# Two different contracts can await verification, but the same bank
+		# reference cannot settle both, even if both read views start before approval.
+		second_contract, second_debt = self._seed_contract_and_debt_committed("BANKREF2", 200.0)
+		third_contract, third_debt = self._seed_contract_and_debt_committed("BANKREF3", 200.0)
+		refs = (
+			submit_non_cash(f" REF  {self.tag}", second_contract, second_debt),
+			submit_non_cash(f"ref {self.tag} ", third_contract, third_debt),
+		)
+		for user, create in zip((u1, u2), refs, strict=True):
+			frappe.set_user(user)
+			create()
+		frappe.set_user("Administrator")
+		frappe.db.commit()
+		verifications = [
+			frappe.db.get_value("Payment Verification", {"service_contract": contract}, "name")
+			for contract in (second_contract, third_contract)
+		]
+		gate = threading.Barrier(2, timeout=10)
+
+		def approve_from_old_snapshot(name):
+			frappe.db.get_value("Payment Verification", name, "status")
+			gate.wait()
+			return approve_payment_verification(name, destination_account=bank.name)
+
+		results = _run_two_threads_isolated(
+			self.site,
+			lambda: approve_from_old_snapshot(verifications[0]),
+			lambda: approve_from_old_snapshot(verifications[1]),
+			mgr,
+			mgr,
+		)
+		self.assertEqual(sorted(r[0] for r in results), ["err", "ok"], results)
+		self.assertIn("already registered", next(r[1][1] for r in results if r[0] == "err"))
+		frappe.db.rollback()
+		self.assertEqual(
+			sorted(frappe.db.get_value("Payment Verification", name, "status") for name in verifications),
+			["Approved", "Pending"],
+		)
+		self.assertEqual(
+			frappe.db.count("Treasury Ledger Entry", {
+				"reference_doctype": "Payment Verification", "reference_name": ("in", verifications),
+			}),
+			1,
+		)
+
+	def test_concurrent_custodial_reapplication_and_expense_vs_refund_serialized(self):
+		"""Concurrent custodial reapplications and concurrent expense vs refund never overdraw balances."""
+		from qota.collections.doctype.payment_receipt.payment_receipt import cancel_payment_receipt_with_reason
+
+		mgr = self._create_user("custmgr", ["Treasury Manager", "Collections Manager"])
+		cashier = self._create_user("custcsh", ["Collections User"])
+		frappe.get_doc({"doctype": "Collection User", "user": cashier, "enabled": 1}).insert()
+		cp = self._setup_enabled_point("CustPt")
+		cycle = self._enable_and_open_point(cp.name, 100.0)
+		bank = frappe.get_doc(
+			{
+				"doctype": "Treasury Account",
+				"account_name": f"CustBank {self.tag}",
+				"account_type": "Bank",
+				"bank_name": "Custody Bank",
+				"enabled": 1,
+			}
+		).insert()
+		frappe.get_doc(
+			{
+				"doctype": "Treasury Opening Balance",
+				"target_type": "Treasury Account",
+				"target_name": bank.name,
+				"opening_amount": 300.0,
+				"justification": "Initial bank funds",
+			}
+		).insert().submit()
+		frappe.set_user(cashier)
+		open_cash_session(cp.name, counted_opening_cash=100.0)
+		frappe.set_user("Administrator")
+
+		c_orig, dle_orig = self._seed_contract_and_debt_committed("CUSTORIG", 150.0)
+		c_a, dle_a = self._seed_contract_and_debt_committed("CUSTA", 150.0)
+		c_b, dle_b = self._seed_contract_and_debt_committed("CUSTB", 150.0)
+
+		frappe.set_user(cashier)
+		pr_orig = frappe.get_doc(
+			{
+				"doctype": "Payment Receipt",
+				"service_contract": c_orig,
+				"payment_date": today(),
+				"mode_of_payment": "Cash",
+				"payment_items": [{"debt_ledger_entry": dle_orig, "amount": 150.0}],
+			}
+		)
+		pr_orig.insert()
+		pr_orig.submit()
+		frappe.db.commit()
+
+		frappe.set_user(mgr)
+		cancel_payment_receipt_with_reason(
+			pr_orig.name,
+			"Wrong contract payment retained in custody",
+			cancellation_fund_treatment="Retain in Custody",
+			container_type="Collection Point",
+			container_name=cp.name,
+		)
+		frappe.db.commit()
+
+		def reapply_to(contract_id: str, dle_id: str):
+			def _fn():
+				doc = frappe.get_doc(
+					{
+						"doctype": "Payment Receipt",
+						"service_contract": contract_id,
+						"payment_date": today(),
+						"mode_of_payment": "Combined",
+						"payment_methods": [
+							{
+								"payment_method": "Custodial Reapplication",
+								"amount": 150.0,
+								"custodial_source_receipt": pr_orig.name,
+							}
+						],
+						"payment_items": [{"debt_ledger_entry": dle_id, "amount": 150.0}],
+					}
+				)
+				doc.insert()
+				doc.submit()
+				return doc.name
+
+			return _fn
+
+		res_cust = _run_two_threads_isolated(
+			self.site,
+			reapply_to(c_a, dle_a),
+			reapply_to(c_b, dle_b),
+			cashier,
+			cashier,
+		)
+		self.assertEqual([r[0] for r in res_cust].count("ok"), 1, f"Custodial double spend must fail: {res_cust}")
+		frappe.db.rollback()
+		self.assertEqual(Decimal(str(frappe.db.get_value("Payment Receipt", pr_orig.name, "custodial_remaining_amount"))), Decimal("0.00"))
+
+		# Now race two Expense Receipts of 200.00 each against Bank's 300.00 available balance!
+		frappe.set_user("Administrator")
+		cat = frappe.get_doc({"doctype": "Expense Category", "category_name": f"ConcCat {self.tag}", "is_active": 1}).insert()
+		ben = frappe.get_doc({"doctype": "Treasury Beneficiary", "beneficiary_name": f"ConcBen {self.tag}", "beneficiary_type": "Individual", "enabled": 1}).insert()
+		frappe.db.commit()
+
+		def submit_expense(ref_no: str):
+			def _fn():
+				exp = frappe.get_doc(
+					{
+						"doctype": "Expense Receipt",
+						"posting_date": today(),
+						"expense_category": cat.name,
+						"treasury_beneficiary": ben.name,
+						"funding_source_type": "Treasury Account",
+						"treasury_account": bank.name,
+						"payment_method": "Bank Transfer",
+						"reference_no": ref_no,
+						"amount": 200.0,
+						"description": "Concurrent expense check",
+					}
+				)
+				exp.insert()
+				exp.submit()
+				return exp.name
+
+			return _fn
+
+		res_exp = _run_two_threads_isolated(
+			self.site,
+			submit_expense("EXP-REF-1"),
+			submit_expense("EXP-REF-2"),
+			mgr,
+			mgr,
+		)
+		self.assertEqual([r[0] for r in res_exp].count("ok"), 1, f"Overdraft expense must fail: {res_exp}")
+		frappe.db.rollback()
+		self.assertEqual(get_container_balances("Treasury Account", bank.name, cycle)["available_balance"], Decimal("100.00"))
+
+	def _corrective_receipt(self, contract, debt, amount, *, methods=None):
+		return frappe.get_doc({
+			"doctype": "Payment Receipt", "service_contract": contract, "payment_date": today(),
+			"mode_of_payment": "Combined" if methods else "Cash",
+			"payment_methods": methods or [],
+			"payment_items": [{"debt_ledger_entry": debt, "amount": amount}],
+		}).insert()
+
+	def _corrective_custody(self, suffix="A"):
+		from qota.collections.doctype.payment_receipt.payment_receipt import cancel_payment_receipt_with_reason
+
+		cashier = self._create_user("corrective", ["Collections User"])
+		frappe.get_doc({"doctype": "Collection User", "user": cashier, "enabled": 1}).insert()
+		point = self._setup_enabled_point(f"Corrective {suffix}")
+		cycle = self._enable_and_open_point(point.name, 100)
+		bank = frappe.get_doc({
+			"doctype": "Treasury Account", "account_name": f"Corrections Bank {self.tag} {suffix}",
+			"account_type": "Bank", "bank_name": "Synth Bank", "enabled": 1,
+		}).insert()
+		frappe.get_doc({
+			"doctype": "Treasury Opening Balance", "target_type": "Treasury Account",
+			"target_name": bank.name, "opening_amount": 300, "justification": "Custody fixture",
+		}).insert().submit()
+		contract, debt = self._seed_contract_and_debt_committed(f"CORR-ORIG-{suffix}", 150)
+		frappe.set_user(cashier)
+		open_cash_session(point.name, counted_opening_cash=100)
+		source = self._corrective_receipt(contract, debt, 150).submit()
+		frappe.set_user("Administrator")
+		cancel_payment_receipt_with_reason(
+			source.name, "Wrong contract", "Retain in Custody", "Treasury Account", bank.name,
+		)
+		frappe.db.commit()
+		return source.name, bank.name, cycle, cashier
+
+	def test_corrective_refund_index_is_server_managed(self):
+		from frappe.permissions import setup_custom_perms
+		from qota.collections.doctype.payment_receipt.payment_receipt import refund_custodial_receipt_balance
+
+		role = frappe.get_doc({"doctype": "Role", "role_name": f"Refund Index {self.tag}"}).insert()
+		permission_filter = {"parent": "Payment Receipt"}
+		original_permissions = set(frappe.get_all("Custom DocPerm", permission_filter, pluck="name"))
+		setup_custom_perms("Payment Receipt")
+		frappe.get_doc({
+			"doctype": "Custom DocPerm", "parent": "Payment Receipt", "role": role.name,
+			"permlevel": 1, "read": 1, "write": 1,
+		}).insert()
+		added_permissions = set(frappe.get_all("Custom DocPerm", permission_filter, pluck="name")) - original_permissions
+
+		def remove_permission_fixture():
+			frappe.db.delete("Custom DocPerm", {"name": ["in", sorted(added_permissions)]})
+			frappe.delete_doc("Role", role.name)
+			frappe.db.commit()
+			frappe.clear_cache(doctype="Payment Receipt")
+
+		self.addCleanup(remove_permission_fixture)
+		frappe.clear_cache(doctype="Payment Receipt")
+		custom_user = self._create_user("refund-index", ["Collections Manager", role.name])
+		for user in ("Administrator", custom_user):
+			with self.subTest(user=user):
+				frappe.set_user("Administrator")
+				frappe.get_doc({"doctype": "Collection User", "user": user, "enabled": 1}).insert()
+				point = self._setup_enabled_point(user)
+				cycle = self._enable_and_open_point(point.name, 100)
+				contract, debt = self._seed_contract_and_debt_committed(point.name, 150)
+				first, second = uuid.uuid4(), uuid.uuid4()
+				opening_entry = frappe.db.get_value(
+					"Treasury Ledger Entry", {"collection_point": point.name}, "name",
+				)
+				self.assertTrue(opening_entry)
+				external_index = json.dumps({first.hex: opening_entry})
+
+				frappe.set_user(user)
+				open_cash_session(point.name, counted_opening_cash=100)
+				source = frappe.get_doc({
+					"doctype": "Payment Receipt", "service_contract": contract, "payment_date": today(),
+					"mode_of_payment": "Cash", "payment_items": [{"debt_ledger_entry": debt, "amount": 150}],
+					"custodial_refund_entries": "[]",
+				})
+				if user == custom_user:
+					self.assertIn(1, source.get_permlevel_access("write"))
+				source.insert().reload()
+				self.assertFalse(source.custodial_refund_entries)
+				for incoming in (external_index, "null"):
+					source.custodial_refund_entries = incoming
+					source.save().reload()
+					self.assertFalse(source.custodial_refund_entries)
+				source.custodial_refund_entries = external_index
+				source.submit().reload()
+				self.assertEqual(source.status, "Paid")
+				self.assertFalse(source.custodial_refund_entries)
+				frappe.db.commit()
+
+				source.custodial_refund_entries = external_index
+				with self.assertRaises(frappe.ValidationError):
+					source.save()
+				frappe.db.rollback()
+				source.reload()
+				self.assertFalse(source.custodial_refund_entries)
+
+				source.cancellation_reason = "Wrong contract"
+				source.cancellation_fund_treatment = "Retain in Custody"
+				source.custodial_container_type = "Collection Point"
+				source.custodial_container_name = point.name
+				source.custodial_refund_entries = external_index
+				source.cancel().reload()
+				self.assertEqual(source.status, "Cancelled")
+				self.assertEqual(source.custodial_refund_entries, "{}")
+				frappe.db.commit()
+
+				def assert_custody(remaining, entries):
+					source.reload()
+					self.assertEqual(source.custodial_remaining_amount, remaining)
+					self.assertEqual(source.custodial_pending_amount, 0)
+					balances = get_container_balances("Collection Point", point.name, cycle)
+					self.assertEqual(balances["custodial_reserved"], remaining)
+					self.assertEqual(balances["physical_balance"], 100 + remaining)
+					self.assertEqual(balances["available_balance"], 100)
+					self.assertEqual(
+						frappe.db.count("Treasury Ledger Entry", {
+							"reference_doctype": source.doctype, "reference_name": source.name,
+							"movement_type": "Custodial Refund",
+						}), len(entries),
+					)
+					self.assertEqual(json.loads(source.custodial_refund_entries or "{}"), entries)
+
+				def refund(operation):
+					result = refund_custodial_receipt_balance(source.name, 30, "Return custody", str(operation))
+					frappe.db.commit()
+					entry = frappe.get_doc("Treasury Ledger Entry", result["treasury_ledger_entry"])
+					self.assertEqual(entry.idempotency_key, f"PREC-CUST-REF:{operation.hex}")
+					self.assertEqual((entry.reference_doctype, entry.reference_name), (source.doctype, source.name))
+					self.assertEqual((entry.container_type, entry.container_name), ("Collection Point", point.name))
+					self.assertEqual((entry.amount, entry.physical_delta, entry.custodial_reserve_delta), (30, -30, -30))
+					return result
+
+				assert_custody(150, {})
+				result = refund(first)
+				entries = {first.hex: result["treasury_ledger_entry"]}
+				assert_custody(120, entries)
+
+				source.custodial_refund_entries = external_index
+				with self.assertRaises(frappe.ValidationError):
+					source.save()
+				frappe.db.rollback()
+				assert_custody(120, entries)
+
+				self.assertEqual(refund(first), result)
+				assert_custody(120, entries)
+				entries[second.hex] = refund(second)["treasury_ledger_entry"]
+				assert_custody(90, entries)
+
+	def test_corrective_refund_identity_commits_lost_response_and_rollback(self):
+		from qota.collections.doctype.payment_receipt.payment_receipt import (
+			PaymentReceipt, refund_custodial_receipt_balance,
+		)
+
+		source, bank, cycle, _ = self._corrective_custody()
+		first, second, failure = (str(uuid.uuid4()) for _ in range(3))
+
+		def refund(op_id, amount=30):
+			return refund_custodial_receipt_balance(source, amount, "Return residual custody", op_id)
+
+		def assert_state(remaining, movements):
+			frappe.db.rollback()
+			self.assertEqual(frappe.db.get_value("Payment Receipt", source, "custodial_remaining_amount"), remaining)
+			balance = get_container_balances("Treasury Account", bank, cycle)
+			self.assertEqual(balance["custodial_reserved"], remaining)
+			self.assertEqual(balance["physical_balance"], 150 + remaining)
+			self.assertEqual(frappe.db.count("Treasury Ledger Entry", {
+				"movement_type": "Custodial Refund", "reference_name": source,
+			}), movements)
+
+		# The independent caller discards the response after the first transaction commits.
+		results = self._run_after_snapshot(
+			lambda: self.assertEqual(frappe.db.get_value("Payment Receipt", source, "custodial_remaining_amount"), 150),
+			lambda: refund(first),
+			lambda: refund(first), "Administrator",
+		)
+		self.assertEqual([result[0] for result in results], ["ok", "ok"], results)
+		self.assertEqual(refund(first), results[1][1])
+		assert_state(120, 1)
+		with self.assertRaisesRegex(frappe.ValidationError, "different parameters"):
+			refund(first, 31)
+		frappe.db.rollback()
+
+		start = threading.Barrier(2, timeout=10)
+
+		def simultaneous():
+			self.assertEqual(frappe.db.get_value("Payment Receipt", source, "custodial_remaining_amount"), 120)
+			start.wait()
+			return refund(second)
+
+		results = _run_two_threads_isolated(self.site, simultaneous, simultaneous)
+		self.assertEqual([result[0] for result in results], ["ok", "ok"], results)
+		self.assertEqual(results[0][1], results[1][1])
+		self.assertEqual(refund(first)["custodial_remaining_amount"], 120)
+		assert_state(90, 2)
+		entries_before_failure = frappe.db.get_value("Payment Receipt", source, "custodial_refund_entries")
+
+		original_db_set = PaymentReceipt.db_set
+
+		def fail_before_source_update(doc, field, *args, **kwargs):
+			if isinstance(field, dict) and "custodial_refund_entries" in field:
+				raise RuntimeError("Simulated interruption after ledger append")
+			return original_db_set(doc, field, *args, **kwargs)
+
+		with patch.object(PaymentReceipt, "db_set", fail_before_source_update):
+			with self.assertRaisesRegex(RuntimeError, "after ledger append"):
+				refund(failure)
+		assert_state(90, 2)
+		self.assertEqual(frappe.db.get_value("Payment Receipt", source, "custodial_refund_entries"), entries_before_failure)
+		self.assertEqual(refund(failure)["custodial_remaining_amount"], 60)
+		frappe.db.commit()
+		assert_state(60, 3)
+
+	def test_corrective_refunds_on_independent_accounts(self):
+		from qota.collections.doctype.payment_receipt import payment_receipt
+
+		sources = [self._corrective_custody(label)[0] for label in ("A", "B")]
+		keys = [str(uuid.uuid4()) for _ in sources]
+		ready = threading.Barrier(2, timeout=10)
+		append = payment_receipt.record_treasury_movement
+
+		def together(**values):
+			ready.wait()
+			return append(**values)
+
+		def refund(idx):
+			return payment_receipt.refund_custodial_receipt_balance(
+				sources[idx], 30, "Refund from independent account", keys[idx],
+			)
+
+		with patch.object(payment_receipt, "record_treasury_movement", together):
+			results = _run_two_threads_isolated(self.site, lambda: refund(0), lambda: refund(1))
+		self.assertEqual([result[0] for result in results], ["ok", "ok"], results)
+		self.assertEqual([result[1]["custodial_remaining_amount"] for result in results], [120, 120])
+		with self.assertRaisesRegex(frappe.ValidationError, "different parameters|collision"):
+			payment_receipt.refund_custodial_receipt_balance(
+				sources[1], 30, "Refund from independent account", keys[0],
+			)
+
+
+	def test_corrective_pending_custody_uses_current_source_commitment(self):
+		from qota.collections.doctype.payment_receipt.payment_receipt import refund_custodial_receipt_balance
+		from qota.collections.doctype.payment_verification.payment_verification import reject_payment_verification
+
+		source, bank, cycle, cashier = self._corrective_custody()
+		a = self._seed_contract_and_debt_committed("CORR-CLAIM-A", 150)
+		b = self._seed_contract_and_debt_committed("CORR-CLAIM-B", 150)
+
+		def draft(record, suffix):
+			return self._corrective_receipt(*record, 150, methods=[
+				{"payment_method": "Custodial Reapplication", "amount": 100, "custodial_source_receipt": source},
+				{"payment_method": "Bank Transfer", "amount": 50, "reference_no": f"PENDING-{suffix}-{self.tag}"},
+			]).name
+
+		frappe.set_user(cashier)
+		first = draft(a, "A")
+		second = draft(b, "B")
+		frappe.db.commit()
+		frappe.set_user("Administrator")
+
+		def old_snapshot():
+			self.assertEqual(frappe.db.get_value("Payment Receipt", source, "custodial_pending_amount"), 0)
+
+		def submit_first():
+			frappe.set_user(cashier)
+			frappe.get_doc("Payment Receipt", first).submit()
+
+		results = self._run_after_snapshot(
+			old_snapshot, submit_first, lambda: frappe.get_doc("Payment Receipt", second).submit(), cashier,
+		)
+		self.assertEqual(results[0][0], "ok", results)
+		self.assertEqual(results[1][0], "err", results)
+		self.assertIn("exceeds available custodial balance", results[1][1][1])
+		frappe.db.rollback()
+		self.assertEqual(frappe.db.get_value("Payment Receipt", source, "custodial_pending_amount"), 100)
+		with self.assertRaisesRegex(frappe.ValidationError, "between"):
+			refund_custodial_receipt_balance(source, 51, "Reserved for verification", str(uuid.uuid4()))
+		frappe.db.rollback()
+		verification = frappe.db.get_value("Payment Receipt", first, "payment_verification")
+		reject_payment_verification(verification, "Failed transfer")
+		frappe.db.commit()
+		self.assertEqual(frappe.db.get_value("Payment Receipt", source, "custodial_pending_amount"), 0)
+		self.assertEqual(get_container_balances("Treasury Account", bank, cycle)["custodial_reserved"], 150)
+		frappe.set_user(cashier)
+		self.assertEqual(frappe.get_doc("Payment Receipt", second).submit().status, "Pending Verification")
+		frappe.db.commit()
+
+	def test_corrective_treasury_transitions_order_complete_receipts(self):
+		from qota.treasury.doctype.treasury_settings import treasury_settings
+
+		cashier = self._create_user("transition", ["Collections User"])
+		frappe.get_doc({"doctype": "Collection User", "user": cashier, "enabled": 1}).insert()
+		point = self._setup_enabled_point("Transition")
+		records = [self._seed_contract_and_debt_committed(f"CORR-TR-{n}", 20) for n in range(5)]
+		frappe.set_user(cashier)
+		drafts = [self._corrective_receipt(*record, 20).name for record in records]
+		frappe.db.commit()
+		frappe.set_user("Administrator")
+
+		def set_active(value):
+			settings = frappe.get_single("Treasury Settings")
+			settings.enable_treasury = value
+			settings.save()
+
+		def submit(name):
+			return frappe.get_doc("Payment Receipt", name).submit().cash_session
+
+		def disabled_snapshot():
+			self.assertFalse(treasury_settings.is_treasury_enabled())
+
+		results = self._run_after_snapshot(disabled_snapshot, lambda: set_active(1), lambda: submit(drafts[0]), cashier)
+		self.assertEqual(results[0][0], "ok", results)
+		self.assertIn("No Open Cash Session", results[1][1][1])
+		frappe.db.rollback()
+		self.assertEqual(frappe.db.get_value("Payment Receipt", drafts[0], "docstatus"), 0)
+
+		def enabled_snapshot():
+			self.assertTrue(treasury_settings.is_treasury_enabled())
+
+		results = self._run_after_snapshot(enabled_snapshot, lambda: set_active(0), lambda: submit(drafts[1]), cashier)
+		self.assertEqual(results, (("ok", None), ("ok", None)))
+
+		receipt_submitted = threading.Event()
+		activation_started = threading.Event()
+
+		def receipt_first():
+			session = submit(drafts[2])
+			receipt_submitted.set()
+			if not activation_started.wait(10):
+				raise TimeoutError("Activation did not overlap the receipt")
+			return session
+
+		def activation_second():
+			if not receipt_submitted.wait(10):
+				raise TimeoutError("The receipt did not take the shared transition lock")
+			set_active(1)
+
+		lock_transition = treasury_settings.lock_enablement_transition
+
+		def observe_activation(*args, **kwargs):
+			if not kwargs.get("shared"):
+				activation_started.set()
+			return lock_transition(*args, **kwargs)
+
+		with patch.object(treasury_settings, "lock_enablement_transition", observe_activation):
+			results = _run_two_threads_isolated(self.site, receipt_first, activation_second, cashier)
+		self.assertEqual(results, (("ok", None), ("ok", None)))
+		frappe.db.rollback()
+		self.assertEqual(frappe.db.get_value("Payment Receipt", drafts[2], "status"), "Paid")
+		self.assertEqual(frappe.db.count("Treasury Ledger Entry", {"reference_name": ["in", drafts[:3]]}), 0)
+
+		def open_session():
+			self._enable_and_open_point(point.name, 100)
+			frappe.set_user(cashier)
+			open_cash_session(point.name, counted_opening_cash=100)
+
+		set_active(0)
+		frappe.db.commit()
+		results = self._run_after_snapshot(disabled_snapshot, open_session, lambda: submit(drafts[3]), cashier)
+		self.assertEqual([result[0] for result in results], ["ok", "ok"], results)
+		self.assertTrue(results[1][1])
+		frappe.db.rollback()
+		self.assertEqual(frappe.db.get_value("Payment Receipt", drafts[3], "status"), "Paid")
+		self.assertEqual(frappe.db.count("Treasury Ledger Entry", {"reference_name": drafts[3]}), 1)
+
+		results = _run_two_threads_isolated(self.site, lambda: set_active(0), lambda: submit(drafts[4]),
+			user_b=cashier)
+		self.assertEqual(results[0][0], "err", results)
+		self.assertIn("is Open", results[0][1][1])
+		self.assertEqual(results[1][0], "ok", results)
+		self.assertTrue(results[1][1])
+
+	def test_corrective_receipt_and_same_point_opening_follow_lock_order(self):
+		cashier = self._create_user("active-cashier", ["Collections User"])
+		contender = self._create_user("contender", ["Collections User"])
+		for actor in (cashier, contender):
+			frappe.get_doc({"doctype": "Collection User", "user": actor, "enabled": 1}).insert()
+		point = self._setup_enabled_point("Opening-race")
+		self._enable_and_open_point(point.name, 100)
+		contract, debt = self._seed_contract_and_debt_committed("CORR-OPEN-RACE", 20)
+		frappe.set_user(cashier)
+		receipt = self._corrective_receipt(contract, debt, 20).name
+		frappe.db.commit()
+		frappe.set_user("Administrator")
+
+		snapshot = threading.Event()
+		opened = threading.Event()
+		point_locked = threading.Event()
+		receipt_needs_point = threading.Event()
+		assert_no_session = cash_session._assert_no_other_open_session
+		lock_point = cash_session.lock_and_validate_point_access
+
+		def at_opening_check(**args):
+			if frappe.session.user == contender and args["for_update"]:
+				point_locked.set()
+				if not receipt_needs_point.wait(10):
+					raise TimeoutError("Receipt did not reach the point lock")
+			return assert_no_session(**args)
+
+		def at_point_lock(*args, **kwargs):
+			if frappe.session.user == cashier and point_locked.is_set():
+				receipt_needs_point.set()
+			return lock_point(*args, **kwargs)
+
+		def competing_open():
+			self.assertFalse(frappe.db.exists("Cash Session", {"collection_point": point.name}))
+			snapshot.set()
+			if not opened.wait(10):
+				raise TimeoutError("Original session did not open")
+			return open_cash_session(point.name, counted_opening_cash=100)
+
+		def submit_at_open_point():
+			if not snapshot.wait(10):
+				raise TimeoutError("Competing operator did not establish the snapshot")
+			session = open_cash_session(point.name, counted_opening_cash=100)
+			frappe.db.commit()
+			opened.set()
+			if not point_locked.wait(10):
+				raise TimeoutError("Competing operator did not lock the point")
+			doc = frappe.get_doc("Payment Receipt", receipt).submit()
+			return (doc.status, bool(doc.cash_session == session["name"]))
+
+		with (
+			patch.object(cash_session, "_assert_no_other_open_session", at_opening_check),
+			patch.object(cash_session, "lock_and_validate_point_access", at_point_lock),
+		):
+			results = _run_two_threads_isolated(self.site, competing_open, submit_at_open_point, contender, cashier)
+		self.assertEqual(results[0][0], "err", results)
+		self.assertIn("already has an Open Cash Session", results[0][1][1])
+		self.assertEqual(results[1], ("ok", ("Paid", True)), results)
+
+
+	def test_corrective_daily_collection_permissions_at_desk_endpoint(self):
+		import secrets
+
+		import frappe.app
+		from frappe.utils.password import update_password
+		from werkzeug.test import Client
+
+		from qota.collections.report.daily_collection.daily_collection import execute
+
+		role = "Collections Manager"
+		actors = [self._create_user(label, [role]) for label in ("report-a", "report-b", "report-all")]
+		password = secrets.token_urlsafe(24)
+		amounts = (50, 80)
+		receipts = []
+		for idx, amount in enumerate(amounts):
+			contract, debt = self._seed_contract_and_debt_committed(f"CORR-REPORT-{idx}", amount)
+			receipts.append(self._corrective_receipt(contract, debt, amount).submit().name)
+			frappe.get_doc({
+				"doctype": "User Permission", "user": actors[idx], "allow": "Service Contract",
+				"for_value": contract, "apply_to_all_doctypes": 1,
+			}).insert()
+			frappe.db.commit()
+		for user in actors:
+			update_password(user, password)
+		frappe.db.commit()
+
+		def via_desk(user):
+			client = Client(frappe.app.application)
+			base = f"https://{self.site}"
+			response = client.post("/api/method/login", base_url=base, json={"usr": user, "pwd": password})
+			self.assertEqual(response.status_code, 200)
+			response = client.get(
+				"/api/method/frappe.desk.query_report.run", base_url=base,
+				query_string={"report_name": "Daily Collection", "ignore_prepared_report": 1},
+			)
+			self.assertEqual(response.status_code, 200)
+			return response.json["message"]
+
+		original_init = frappe.init
+
+		def init_request(site, *args, **kwargs):
+			self.assertEqual(site, self.site)
+			original_init(site, *args, **kwargs)
+			# Exercise the HTTP endpoint on only this disposable request context.
+			frappe.local.conf.maintenance_mode = 0
+
+		with (
+			patch.object(frappe.app, "_site", self.site),
+			patch.object(frappe, "init", init_request),
+			ThreadPoolExecutor(max_workers=1) as pool,
+		):
+			for idx, actor in enumerate(actors):
+				expected = set(receipts if idx == 2 else [receipts[idx]])
+				total = sum(amounts) if idx == 2 else amounts[idx]
+				frappe.set_user(actor)
+				self.assertEqual({row["name"] for row in execute()[1]}, expected)
+				result = pool.submit(via_desk, actor).result()
+				self.assertEqual({row["name"] for row in result["result"]}, expected)
+				self.assertEqual(result["chart"]["data"]["datasets"][0]["values"], [total])
+				summary = {row["label"]: row["value"] for row in result["report_summary"]}
+				self.assertEqual(summary["Net Cash Received"], total)
+				self.assertEqual(summary["Total Economic Settled"], total)
+		frappe.set_user("Administrator")
 
 
 if __name__ == "__main__":

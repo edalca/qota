@@ -17,9 +17,11 @@ from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import (
 	reverse_advance_movements_for_reference,
 )
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
+	assert_no_pending_contract_payment_verification,
 	clear_and_delete_debt,
 	make_debt_ledger_entry,
 )
+from qota.collections.doctype.payment_receipt.payment_receipt import get_receipt_tender_breakdown
 from qota.common.dates import local_today
 from qota.common.money import get_currency_quantum, to_decimal
 
@@ -102,10 +104,13 @@ class PaymentReceiptAdjustment(Document):
 			"docstatus", "status", "service_contract", "subscriber", "total_to_pay",
 			"advance_applied_total", "available_credit_applied",
 		]
-		if pr_meta.has_field("net_cash_retained"):
-			fields.append("net_cash_retained")
-		if pr_meta.has_field("cash_session"):
-			fields.append("cash_session")
+		fields.extend(
+			field for field in (
+				"net_cash_retained", "cash_session", "mode_of_payment", "settlement_snapshot",
+				"cash_portion_total", "non_cash_portion_total", "custodial_portion_total", "surplus_retained_amount",
+			)
+			if pr_meta.has_field(field)
+		)
 
 		submitting = cint(self.docstatus) == 1
 		if submitting:
@@ -122,6 +127,11 @@ class PaymentReceiptAdjustment(Document):
 		self.subscriber = pr.subscriber
 		self.cash_session = pr.get("cash_session")
 		_assert_cash_session_not_closed(self.cash_session)
+		assert_no_pending_contract_payment_verification(
+			self.service_contract,
+			operation_label=_("Payment Receipt Adjustment"),
+			for_update=submitting,
+		)
 
 		# Prevent duplicate active adjustments for the same Payment Receipt
 		dup = frappe.db.get_value(
@@ -144,11 +154,7 @@ class PaymentReceiptAdjustment(Document):
 		quantum, _prec = get_currency_quantum()
 		zero = Decimal("0").quantize(quantum)
 
-		recorded_dec = to_decimal(pr.get("net_cash_retained"), quantum)
-		if not any((recorded_dec, to_decimal(pr.advance_applied_total, quantum),
-			to_decimal(pr.available_credit_applied, quantum))):
-			# Receipts persisted before Collections did not store the separate cash total.
-			recorded_dec = to_decimal(pr.total_to_pay, quantum)
+		recorded_dec, _non_cash, _custody = get_receipt_tender_breakdown(pr, quantum)
 		actual_dec = to_decimal(self.actual_delivered_amount, quantum)
 
 		if actual_dec < zero:
@@ -216,6 +222,11 @@ class PaymentReceiptAdjustment(Document):
 		sc_status = frappe.db.get_value("Service Contract", self.service_contract, "status")
 		if sc_status == "Closed":
 			frappe.throw(_("Cannot cancel Payment Receipt Adjustment on a Closed Service Contract."))
+		assert_no_pending_contract_payment_verification(
+			self.service_contract,
+			operation_label=_("Payment Receipt Adjustment Cancellation"),
+			for_update=True,
+		)
 
 	def on_cancel(self) -> None:
 		if self.adjustment_direction == "Underpayment":

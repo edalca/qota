@@ -9,6 +9,7 @@
   "user",
   "column_break_user",
   "enabled",
+  "open_collection_point",
   "section_notes",
   "notes"
  ],
@@ -39,6 +40,16 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Enabled"
+  },
+  {
+   "fieldname": "open_collection_point",
+   "fieldtype": "Link",
+   "hidden": 1,
+   "ignore_user_permissions": 1,
+   "label": "Open Collection Point",
+   "no_copy": 1,
+   "options": "Collection Point",
+   "read_only": 1
   },
   {
    "fieldname": "section_notes",

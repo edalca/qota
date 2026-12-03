@@ -1,0 +1,102 @@
+{
+ "actions": [],
+ "creation": "2026-12-01 21:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "payment_method",
+  "amount",
+  "reference_no",
+  "destination_account",
+  "column_break_details",
+  "check_bank",
+  "check_date",
+  "custodial_source_receipt",
+  "supporting_attachment",
+  "verified_reference_key"
+ ],
+ "fields": [
+  {
+   "fieldname": "payment_method",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Payment Method",
+   "options": "Cash\nBank Transfer\nBank Deposit\nCard\nCheck\nCustodial Reapplication",
+   "reqd": 1
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Amount",
+   "reqd": 1
+  },
+  {
+   "depends_on": "eval:['Bank Transfer', 'Bank Deposit', 'Card', 'Check'].includes(doc.payment_method)",
+   "fieldname": "reference_no",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Reference / Check No."
+  },
+  {
+   "depends_on": "eval:['Bank Transfer', 'Bank Deposit', 'Card', 'Check'].includes(doc.payment_method)",
+   "fieldname": "destination_account",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Destination Account",
+   "options": "Treasury Account"
+  },
+  {
+   "fieldname": "column_break_details",
+   "fieldtype": "Column Break"
+  },
+  {
+   "depends_on": "eval:doc.payment_method == 'Check'",
+   "fieldname": "check_bank",
+   "fieldtype": "Data",
+   "label": "Issuing Bank"
+  },
+  {
+   "depends_on": "eval:doc.payment_method == 'Check'",
+   "fieldname": "check_date",
+   "fieldtype": "Date",
+   "label": "Check Date"
+  },
+  {
+   "depends_on": "eval:doc.payment_method == 'Custodial Reapplication'",
+   "fieldname": "custodial_source_receipt",
+   "fieldtype": "Link",
+   "label": "Custodial Source Receipt",
+   "options": "Payment Receipt"
+  },
+  {
+   "depends_on": "eval:['Bank Transfer', 'Bank Deposit', 'Card', 'Check'].includes(doc.payment_method)",
+   "fieldname": "supporting_attachment",
+   "fieldtype": "Attach",
+   "label": "Supporting Attachment"
+  },
+  {
+   "fieldname": "verified_reference_key",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 0,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-01 21:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Collections",
+ "name": "Payment Receipt Payment",
+ "owner": "Administrator",
+ "permissions": [],
+ "row_format": "Dynamic",
+ "sort_field": "idx",
+ "sort_order": "ASC",
+ "states": []
+}

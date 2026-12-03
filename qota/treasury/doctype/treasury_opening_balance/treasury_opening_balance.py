@@ -14,12 +14,19 @@ from frappe.utils import cint, getdate
 
 from qota.common.dates import local_now, local_today
 from qota.common.money import get_currency_quantum, validate_institutional_currency_coherence
+from qota.treasury.doctype.collection_point.collection_point import lock_collection_points
 from qota.treasury.doctype.currency_denomination.currency_denomination import (
 	lock_cash_count_denominations,
 	validate_and_compute_denomination_rows,
 )
-from qota.treasury.doctype.treasury_account.treasury_account import assert_account_permission
-from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import get_active_enablement_cycle
+from qota.treasury.doctype.treasury_account.treasury_account import (
+	get_authorized_treasury_account,
+	lock_treasury_accounts,
+)
+from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import (
+	get_active_enablement_cycle,
+	lock_active_enablement_cycle,
+)
 from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import (
 	get_container_balances,
 	record_treasury_movement,
@@ -29,9 +36,7 @@ from qota.treasury.doctype.treasury_settings.treasury_settings import (
 	assert_treasury_enabled,
 	get_cash_count_mode,
 )
-from qota.treasury.locks import lock_active_enablement_cycle, lock_collection_points, lock_treasury_accounts
 from qota.treasury.naming import next_treasury_document_name
-from qota.treasury.permissions import is_treasury_supervisor
 
 ALLOWED_TARGET_TYPES: tuple[str, ...] = ("Treasury Account", "Collection Point")
 _CYCLE_ASSIGNMENT_AUTH = object()
@@ -62,7 +67,11 @@ class TreasuryOpeningBalance(Document):
 	def check_if_latest(self):
 		if not self.is_new() and self.target_type in ALLOWED_TARGET_TYPES:
 			# A native save locks the old document and its children here.
-			lock_target = lock_treasury_accounts if self.target_type == "Treasury Account" else lock_collection_points
+			lock_target = (
+				lock_treasury_accounts
+				if self.target_type == "Treasury Account"
+				else lock_collection_points
+			)
 			lock_target([self.target_name])
 			if self.denominations:
 				self._get_persisted_state()
@@ -72,16 +81,25 @@ class TreasuryOpeningBalance(Document):
 
 	def _get_persisted_state(self):
 		return frappe.db.get_value(
-			self.doctype, self.name, ["docstatus", "status", "enablement_cycle"], as_dict=True, for_update=True
+			self.doctype,
+			self.name,
+			["docstatus", "status", "enablement_cycle"],
+			as_dict=True,
+			for_update=True,
 		)
 
 	def _assert_mutable(self, previous):
 		if previous and (cint(previous.docstatus) == 1 or previous.status == "Confirmed"):
-			frappe.throw(_("Confirmed Treasury Opening Balance records are immutable."), frappe.PermissionError)
+			frappe.throw(
+				_("Confirmed Treasury Opening Balance records are immutable."),
+				frappe.PermissionError,
+			)
 
 	def _assert_cycle_unchanged(self, supplied, persisted):
 		if (supplied or None) != (persisted or None):
-			frappe.throw(_("The Treasury Opening Balance cycle is assigned by the server and cannot be changed."))
+			frappe.throw(
+				_("The Treasury Opening Balance cycle is assigned by the server and cannot be changed.")
+			)
 
 	def validate(self) -> None:
 		if self.amended_from:
@@ -127,7 +145,8 @@ class TreasuryOpeningBalance(Document):
 		# Complete the native submit after the ledger has validated its submitted
 		# source. Saving again would fail the immutability guard.
 		frappe.db.set_value(
-			self.doctype, self.name,
+			self.doctype,
+			self.name,
 			{
 				"status": "Confirmed",
 				"confirmed_by": actor,
@@ -138,7 +157,10 @@ class TreasuryOpeningBalance(Document):
 		)
 
 	def _assert_authorized_cycle_assignment(self, previous_cycle):
-		if not previous_cycle and self.flags.get("prepared_cycle") == (_CYCLE_ASSIGNMENT_AUTH, self.enablement_cycle):
+		if not previous_cycle and self.flags.get("prepared_cycle") == (
+			_CYCLE_ASSIGNMENT_AUTH,
+			self.enablement_cycle,
+		):
 			return
 		self._assert_cycle_unchanged(self.enablement_cycle, previous_cycle)
 
@@ -159,7 +181,9 @@ class TreasuryOpeningBalance(Document):
 		previous = self._get_persisted_state()
 		self._assert_mutable(previous)
 		if "enablement_cycle" in values:
-			self._assert_cycle_unchanged(values["enablement_cycle"], previous.enablement_cycle if previous else None)
+			self._assert_cycle_unchanged(
+				values["enablement_cycle"], previous.enablement_cycle if previous else None
+			)
 		return super().db_set(fieldname, value, *args, **kwargs)
 
 	def before_cancel(self) -> None:
@@ -190,6 +214,9 @@ class TreasuryOpeningBalance(Document):
 		if not self.target_name:
 			frappe.throw(_("Target Container is required."))
 
+		self.treasury_account = self.target_name if self.target_type == "Treasury Account" else None
+		self.collection_point = self.target_name if self.target_type == "Collection Point" else None
+
 		if not self.posting_date:
 			self.posting_date = local_today()
 		self.posting_date = getdate(self.posting_date)
@@ -201,7 +228,8 @@ class TreasuryOpeningBalance(Document):
 		# Drafts also create protected references to the target container.
 		is_bank = _validate_opening_target(self.target_type, self.target_name, for_update=True)
 		active_cycle = (
-			assert_treasury_enabled(lock_mode="SHARE") if confirming
+			assert_treasury_enabled(lock_mode="SHARE")
+			if confirming
 			else lock_active_enablement_cycle(mode="SHARE")
 		)
 		active_name = active_cycle["name"] if active_cycle else None
@@ -272,22 +300,27 @@ class TreasuryOpeningBalance(Document):
 
 def _validate_opening_target(target_type: str, target_name: str, *, for_update: bool) -> bool:
 	if target_type == "Treasury Account":
-		account = assert_account_permission(
-			target_name, "can_initialize_balance", for_update=for_update, require_enabled=True,
+		account = get_authorized_treasury_account(
+			target_name,
+			ptype="read",
+			for_update=for_update,
+			require_enabled=True,
 		)
-		return account.account_type == "Bank"
+		return account["account_type"] == "Bank"
 	if target_type != "Collection Point":
 		frappe.throw(_("Target Type must be Treasury Account or Collection Point."))
-	if not is_treasury_supervisor():
-		frappe.throw(
-			_("Only System Manager or Treasury Manager can initialize a Collection Point opening balance."),
-			frappe.PermissionError,
-		)
+	if for_update:
+		lock_collection_points([target_name])
 	point = frappe.db.get_value(
-		"Collection Point", target_name, ["enabled"], as_dict=True, for_update=for_update,
+		"Collection Point",
+		target_name,
+		["enabled"],
+		as_dict=True,
+		for_update=for_update,
 	)
 	if not point:
 		frappe.throw(_("Collection Point {0} does not exist.").format(target_name))
+	frappe.has_permission("Collection Point", "write", doc=target_name, throw=True)
 	if not cint(point.enabled):
 		frappe.throw(_("Collection Point {0} is disabled.").format(target_name))
 	return False

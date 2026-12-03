@@ -33,8 +33,11 @@
   "interest_component",
   "reservation_sb",
   "is_reserved",
+  "reservation_type",
   "reserved_by_refinancing",
   "column_break_reservation",
+  "reserved_by_doctype",
+  "reserved_by_name",
   "reserved_until",
   "reference_sb",
   "reference_doctype",
@@ -204,16 +207,23 @@
    "depends_on": "eval:doc.is_reserved",
    "fieldname": "reservation_sb",
    "fieldtype": "Section Break",
-   "label": "Refinancing Reservation"
+   "label": "Obligation Reservation"
   },
   {
    "default": "0",
    "fieldname": "is_reserved",
    "fieldtype": "Check",
    "in_standard_filter": 1,
-   "label": "Reserved for Refinancing",
+   "label": "Reserved",
    "read_only": 1,
    "search_index": 1
+  },
+  {
+   "fieldname": "reservation_type",
+   "fieldtype": "Select",
+   "label": "Reservation Type",
+   "options": "\nDebt Refinancing\nPayment Verification",
+   "read_only": 1
   },
   {
    "fieldname": "reserved_by_refinancing",
@@ -226,6 +236,21 @@
   {
    "fieldname": "column_break_reservation",
    "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "reserved_by_doctype",
+   "fieldtype": "Link",
+   "label": "Reserved By DocType",
+   "options": "DocType",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reserved_by_name",
+   "fieldtype": "Dynamic Link",
+   "label": "Reserved By Document",
+   "options": "reserved_by_doctype",
+   "read_only": 1,
+   "search_index": 1
   },
   {
    "fieldname": "reserved_until",

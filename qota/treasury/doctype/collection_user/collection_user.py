@@ -5,19 +5,45 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint
 
-from qota.treasury.locks import lock_collection_users
-from qota.treasury.naming import next_treasury_document_name
+
+def lock_collection_users(names: Iterable[str] | None = None) -> list[str]:
+	"""Lock Collection User header rows in ascending name order (`L9`)."""
+	if names is None:
+		return list(
+			frappe.db.get_values(
+				"Collection User",
+				filters={},
+				fieldname="name",
+				order_by="name asc",
+				for_update=True,
+				pluck=True,
+			)
+			or ()
+		)
+	unique_names = sorted({str(name).strip() for name in names if name and str(name).strip()})
+	if not unique_names:
+		return []
+	return list(
+		frappe.db.get_values(
+			"Collection User",
+			filters={"name": ("in", unique_names)},
+			fieldname="name",
+			order_by="name asc",
+			for_update=True,
+			pluck=True,
+		)
+		or ()
+	)
 
 
 class CollectionUser(Document):
-	def autoname(self) -> None:
-		self.name = next_treasury_document_name(self)
-
 	def validate(self) -> None:
 		self.user = (self.user or "").strip()
 		if not self.user or self.user == "Guest":
@@ -29,10 +55,15 @@ class CollectionUser(Document):
 		if cint(self.enabled) and not cint(user_row["enabled"]):
 			frappe.throw(_("Cannot enable Collection User because User {0} is disabled.").format(self.user))
 
-		if not self.is_new():
+		if self.is_new():
+			self.open_collection_point = None
+		else:
 			lock_collection_users([self.name])
-			previous_user = frappe.db.get_value("Collection User", self.name, "user", for_update=True)
-			if previous_user and previous_user != self.user:
+			previous = frappe.db.get_value(
+				self.doctype, self.name, ["user", "open_collection_point"], as_dict=True, for_update=True
+			)
+			self.open_collection_point = previous.open_collection_point
+			if previous.user != self.user:
 				frappe.throw(_("User cannot be changed after Collection User creation."))
 			if not cint(self.enabled):
 				self._assert_no_open_cash_session()
@@ -126,7 +157,7 @@ def get_collection_user_for_user(
 	row = frappe.db.get_value(
 		"Collection User",
 		cu_name,
-		["name", "user", "enabled"],
+		["name", "user", "enabled", "open_collection_point"],
 		as_dict=True,
 		for_update=for_update,
 	)

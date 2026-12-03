@@ -14,6 +14,7 @@
   "column_break_container",
   "container_type",
   "container_name",
+  "treasury_account",
   "collection_point",
   "collection_user",
   "cash_session",
@@ -102,6 +103,15 @@
    "options": "container_type",
    "read_only": 1,
    "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "treasury_account",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Treasury Account",
+   "options": "Treasury Account",
+   "read_only": 1,
    "search_index": 1
   },
   {
@@ -287,6 +297,7 @@
   },
   {
    "export": 1,
+   "if_owner": 1,
    "print": 1,
    "read": 1,
    "report": 1,

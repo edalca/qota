@@ -60,6 +60,20 @@ async function load_balance_operation_context(frm) {
 		available_credit_snapshot: message.available_credit_snapshot || 0,
 		unclassified_balance_snapshot: message.unclassified_balance_snapshot || 0,
 	});
+	frm.toggle_reqd("funding_source_type", Boolean(message.treasury_enabled && frm.doc.operation_type === "Refund"));
+	frm.toggle_reqd("funding_source_name", Boolean(message.treasury_enabled && frm.doc.operation_type === "Refund"));
+	if (
+		message.treasury_enabled &&
+		frm.doc.operation_type === "Refund" &&
+		frm.doc.refund_mode === "Cash" &&
+		!frm.doc.funding_source_type &&
+		message.active_collection_point
+	) {
+		await frm.set_value({
+			funding_source_type: "Collection Point",
+			funding_source_name: message.active_collection_point,
+		});
+	}
 	await update_eligible_balance(frm);
 }
 

@@ -26,6 +26,8 @@
             {{ _("Ref") | e }}: <strong>{{ doc.name | e }}</strong>
             &nbsp;&nbsp;|&nbsp;&nbsp;
             {{ _("Date") | e }}: <strong>{{ frappe.utils.format_date(doc.payment_date, "dd/MM/yyyy") if doc.payment_date else "—" }}</strong>
+            &nbsp;&nbsp;|&nbsp;&nbsp;
+            {{ _("Status") | e }}: <strong>{{ _(doc.status or "Draft") | e }}</strong>
         </div>
     </div>
 
@@ -39,7 +41,7 @@
             <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Contract") | e }}</td>
             <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (doc.service_contract or "—") | e }}</td>
             <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Mode of Payment") | e }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (_("Available Credit") if doc.available_credit_applied and not doc.net_cash_retained else _(doc.mode_of_payment) if doc.mode_of_payment else "—") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (_("Available Credit") if doc.available_credit_applied and not (doc.net_cash_retained or doc.non_cash_portion_total or doc.custodial_portion_total) else _(doc.mode_of_payment) if doc.mode_of_payment else "—") | e }}</td>
         </tr>
         {% if subscriber_doc and subscriber_doc.id_number %}
         <tr>
@@ -57,7 +59,20 @@
             </td>
         </tr>
         {% endif %}
-        {% if doc.reference_no %}
+        {% if doc.payment_methods and doc.payment_methods | length > 1 %}
+        <tr>
+            <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Payment Breakdown") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">
+                {% for pm in doc.payment_methods %}
+                <div>
+                    <strong>{{ _(pm.payment_method) | e }}</strong>: {{ frappe.utils.fmt_money(pm.amount) | e }}
+                    {% if pm.reference_no %} ({{ pm.reference_no | e }}){% endif %}
+                    {% if pm.custodial_source_receipt %} ({{ pm.custodial_source_receipt | e }}){% endif %}
+                </div>
+                {% endfor %}
+            </td>
+        </tr>
+        {% elif doc.reference_no %}
         <tr>
             <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Reference No.") | e }}</td>
             <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">{{ doc.reference_no | e }}</td>
@@ -170,7 +185,7 @@
             <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.surplus_retained_amount) | e }}</td>
         </tr>
         {% endif %}
-        {% if doc.docstatus and doc.mode_of_payment == "Cash" and (doc.settlement_snapshot or doc.change_returned_amount > 0) %}
+        {% if doc.docstatus and doc.mode_of_payment in ("Cash", "Combined") and doc.cash_received_amount > 0 and (doc.settlement_snapshot or doc.change_returned_amount > 0) %}
         <tr>
             <td style="width: 70%; padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; color: #636e72;">{{ _("Amount Received") | e }}</td>
             <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.cash_received_amount) | e }}</td>
@@ -183,9 +198,12 @@
         {% endif %}
         {% endif %}
         {% if doc.advance_applied_total or doc.surplus_retained_amount or doc.settlement_snapshot %}
+        {% set is_cash = not doc.mode_of_payment or doc.mode_of_payment == "Cash" %}
+        {% set has_breakdown = doc.cash_portion_total or doc.non_cash_portion_total or doc.custodial_portion_total %}
+        {% set net_cash = doc.net_cash_retained if is_cash and (doc.surplus_retained_amount or not has_breakdown) else doc.cash_portion_total %}
         <tr>
-            <td style="width: 70%; padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; color: #636e72;">{{ (_("Net Amount Received") if doc.docstatus else _("Amount Due")) | e }}</td>
-            <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.net_cash_retained) | e }}</td>
+            <td style="width: 70%; padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; color: #636e72;">{{ _("Net Cash Received") | e }}</td>
+            <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(net_cash) | e }}</td>
         </tr>
         {% endif %}
         <tr>

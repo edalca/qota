@@ -193,7 +193,7 @@ def get_data_and_summary(filters):
 	# 2. Submitted Payment Receipts (cash applied + advance applied + refinancing down payments/operations)
 	receipts = frappe.get_all(
 		"Payment Receipt",
-		filters={"service_contract": contract, "docstatus": 1},
+		filters={"service_contract": contract, "docstatus": 1, "status": "Paid"},
 		fields=[
 			"name",
 			"creation",

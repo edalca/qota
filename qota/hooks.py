@@ -96,7 +96,7 @@ website_context = {
 # Installation
 # ------------
 
-# before_install = "qota.install.before_install"
+before_install = "qota.setup.before_install"
 after_install = "qota.setup.after_install"
 after_migrate = "qota.install.after_migrate"
 
@@ -130,25 +130,9 @@ after_migrate = "qota.install.after_migrate"
 
 # Permissions
 # -----------
-# Permissions evaluated in scripted ways
-
-permission_query_conditions = {
-	"Treasury Account": "qota.treasury.permissions.get_permission_query_conditions_treasury_account",
-	"Treasury Opening Balance": "qota.treasury.permissions.get_permission_query_conditions_treasury_opening_balance",
-	"Treasury Ledger Entry": "qota.treasury.permissions.get_permission_query_conditions_treasury_ledger_entry",
-	"Cash Session": "qota.treasury.permissions.get_permission_query_conditions_cash_session",
-	"Treasury Reconciliation Item": "qota.treasury.permissions.get_permission_query_conditions_treasury_reconciliation_item",
-	"Collection Point": "qota.treasury.permissions.get_permission_query_conditions_collection_point",
-}
-
-has_permission = {
-	"Treasury Account": "qota.treasury.permissions.has_permission_treasury_account",
-	"Treasury Opening Balance": "qota.treasury.permissions.has_permission_treasury_opening_balance",
-	"Treasury Ledger Entry": "qota.treasury.permissions.has_permission_treasury_ledger_entry",
-	"Cash Session": "qota.treasury.permissions.has_permission_cash_session",
-	"Treasury Reconciliation Item": "qota.treasury.permissions.has_permission_treasury_reconciliation_item",
-	"Collection Point": "qota.treasury.permissions.has_permission_collection_point",
-}
+# Native DocPerm, permlevel, User Permission, and Workflow govern authorization.
+# permission_query_conditions = {}
+# has_permission = {}
 
 # Document Events
 # ---------------
@@ -171,6 +155,9 @@ doc_events = {
 	},
 	"Monthly Bill": {
 		"before_cancel": "qota.billing.regularization_workflow.validate_bill_cancellation",
+	},
+	"Payment Receipt": {
+		"on_submit": "qota.collections.doctype.payment_verification.payment_verification.on_payment_receipt_submit",
 	},
 	"Debt Ledger Entry": {
 		"before_automatic_advance_settlement": [

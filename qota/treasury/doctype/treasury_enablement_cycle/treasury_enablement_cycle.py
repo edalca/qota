@@ -13,16 +13,56 @@ from frappe.model.document import Document
 from frappe.utils import cint, get_datetime
 
 from qota.common.dates import local_now
-from qota.treasury.locks import lock_active_enablement_cycle
-from qota.treasury.naming import next_treasury_document_name
 
 _CYCLE_WRITE_AUTH = object()
 
+_CYCLE_LOCK_MODES: dict[str, str] = {
+	"SHARE": "LOCK IN SHARE MODE",
+	"UPDATE": "FOR UPDATE",
+}
+
+
+def lock_enablement_transition(*, shared: bool = False, wait: bool = True) -> None:
+	"""Coordinate Treasury transitions with financial decisions on the existing DocType row."""
+	if shared:
+		nowait = "" if wait else " NOWAIT"
+		frappe.db.sql(
+			f"SELECT name FROM `tabDocType` WHERE name = %s LOCK IN SHARE MODE{nowait}",
+			("Treasury Enablement Cycle",),
+		)
+		return
+	frappe.db.get_value(
+		"DocType",
+		"Treasury Enablement Cycle",
+		"name",
+		for_update=True,
+		wait=wait,
+	)
+
+
+def lock_active_enablement_cycle(
+	mode: Literal["SHARE", "UPDATE"] = "SHARE", *, wait: bool = True
+) -> dict | None:
+	"""Lock and return the active Treasury Enablement Cycle row, or None when inactive."""
+	lock_clause = _CYCLE_LOCK_MODES.get(mode)
+	if not lock_clause:
+		raise ValueError(f"Invalid lock mode for Treasury Enablement Cycle: {mode!r}")
+	rows = frappe.db.sql(
+		f"""
+		SELECT name, cycle_number, status, currency, currency_precision
+		FROM `tabTreasury Enablement Cycle`
+		WHERE status = 'Active'
+		ORDER BY name ASC
+		{lock_clause}{"" if wait else " NOWAIT"}
+		""",
+		as_dict=True,
+	)
+	if len(rows) > 1:
+		frappe.throw(_("Multiple active Treasury Enablement Cycles were detected."))
+	return rows[0] if rows else None
+
 
 class TreasuryEnablementCycle(Document):
-	def autoname(self) -> None:
-		self.name = next_treasury_document_name(self)
-
 	def db_insert(self, *args, **kwargs):
 		if self.flags.get("cycle_write_auth") is not _CYCLE_WRITE_AUTH:
 			frappe.throw(
@@ -107,7 +147,7 @@ def assert_active_enablement_cycle(
 
 
 def open_enablement_cycle(currency: str, precision: int, reason: str | None = None) -> Document:
-	"""Create a new Active Treasury Enablement Cycle under the caller's coordinator lock."""
+	"""Create a new Active Treasury Enablement Cycle under the caller's transition lock."""
 	existing_active = lock_active_enablement_cycle(mode="UPDATE")
 	if existing_active:
 		frappe.throw(

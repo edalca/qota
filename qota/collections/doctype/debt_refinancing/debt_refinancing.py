@@ -25,6 +25,7 @@ from qota.billing.doctype.service_charge.service_charge import (
 from qota.collections.doctype.collections_settings.collections_settings import get_collections_settings
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
 	apply_dle_settlement,
+	assert_no_pending_contract_payment_verification,
 	clear_and_delete_debt,
 	get_monthly_bill_obligations,
 	get_operative_monthly_bill,
@@ -540,10 +541,20 @@ class DebtRefinancing(Document):
 		unissued_principal: DF.Currency
 	# end: auto-generated types
 
+	def load_doc_before_save(self, *, raise_exception: bool = False):
+		if self.service_contract:
+			frappe.db.get_value("Service Contract", self.service_contract, "name", for_update=True)
+		return super().load_doc_before_save(raise_exception=raise_exception)
+
 	def validate(self) -> None:
 		if self.docstatus == 1 and self.flags.get("_internal_refinancing_update"):
 			return
 		self._validate_contract()
+		assert_no_pending_contract_payment_verification(
+			self.service_contract,
+			operation_label=_("Debt Refinancing"),
+			for_update=cint(self.docstatus) == 1,
+		)
 		if self.docstatus == 0:
 			self.status = "Draft"
 			expire_overdue_proposals(self.service_contract)
@@ -879,6 +890,11 @@ class DebtRefinancing(Document):
 		contract_status = frappe.db.get_value("Service Contract", self.service_contract, "status", for_update=True)
 		if contract_status in ("Closed", "Cancelled"):
 			frappe.throw(_("Service Contract {0} must be open to submit a refinancing.").format(self.service_contract))
+		assert_no_pending_contract_payment_verification(
+			self.service_contract,
+			operation_label=_("Debt Refinancing"),
+			for_update=True,
+		)
 		expire_overdue_proposals(self.service_contract)
 		_check_obligation_revision(self)
 
@@ -969,6 +985,11 @@ class DebtRefinancing(Document):
 			)
 
 	def before_cancel(self) -> None:
+		assert_no_pending_contract_payment_verification(
+			self.service_contract,
+			operation_label=_("Debt Refinancing Cancellation"),
+			for_update=True,
+		)
 		if self.status in ("Restructured", "Completed"):
 			frappe.throw(
 				_("Debt Refinancing {0} in status '{1}' cannot be cancelled.").format(self.name, _(self.status))
@@ -1401,6 +1422,15 @@ def expire_overdue_proposals(service_contract: str | None = None) -> list[str]:
 		if not locked or locked[0].status != "Pending Down Payment":
 			continue
 		if get_datetime(locked[0].down_payment_expires_at) >= now_ts:
+			continue
+		if frappe.db.exists(
+			"Payment Receipt",
+			{
+				"debt_refinancing": cand.name,
+				"docstatus": 1,
+				"status": "Pending Verification",
+			},
+		):
 			continue
 
 		released = release_dles_reservation(cand.name)

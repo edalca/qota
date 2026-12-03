@@ -12,6 +12,7 @@ from qota.billing.doctype.service_charge_rate.service_charge_rate import (
 	resolve_and_validate_charge_amount,
 )
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
+	assert_no_pending_contract_payment_verification,
 	clear_and_delete_debt,
 	make_debt_ledger_entry,
 )
@@ -68,6 +69,11 @@ class ConnectionBill(Document):
 			self.db_set("status", "Paid")
 
 	def before_cancel(self) -> None:
+		assert_no_pending_contract_payment_verification(
+			self.service_contract,
+			operation_label=_("Connection Bill Cancellation"),
+			for_update=True,
+		)
 		if self.contract_service:
 			cs = frappe.db.get_value(
 				"Contract Service",

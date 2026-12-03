@@ -11,6 +11,7 @@ import re
 from calendar import month_name
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from uuid import UUID
 
 import frappe
 from frappe import _
@@ -32,12 +33,18 @@ from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import (
 	record_advance_credit,
 	reverse_advance_movements_for_reference,
 )
-from qota.collections.doctype.collections_settings.collections_settings import get_collections_settings
+from qota.collections.doctype.collections_settings.collections_settings import (
+	get_collections_settings,
+	is_payment_verification_required,
+)
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
 	apply_dle_settlement,
+	assert_no_pending_contract_payment_verification,
 	get_operative_monthly_bill,
 	get_uncovered_reconnection_obligations,
 	period_sort_key,
+	release_dles_verification_reservation,
+	reserve_dles_for_verification,
 	validate_chronological_settlement,
 )
 from qota.collections.doctype.debt_refinancing.debt_refinancing import (
@@ -52,9 +59,36 @@ from qota.collections.doctype.debt_refinancing.debt_refinancing import (
 	reverse_refinancing_formalization,
 	reverse_refinancing_operation_from_receipt,
 )
+from qota.collections.naming import next_collections_document_name
 from qota.common.dates import local_now, local_today
 from qota.common.events import queue_domain_event
+from qota.common.files import validate_private_supporting_attachment
 from qota.common.money import get_currency_quantum, to_decimal
+from qota.treasury.doctype.cash_session.cash_session import get_and_lock_active_cash_session
+from qota.treasury.doctype.collection_point.collection_point import lock_collection_points
+from qota.treasury.doctype.treasury_account.treasury_account import get_authorized_treasury_account
+from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import (
+	get_container_balances,
+	record_treasury_movement,
+)
+from qota.treasury.doctype.treasury_settings.treasury_settings import assert_treasury_enabled, is_treasury_enabled
+
+
+SINGLE_PAYMENT_METHODS = (
+	"Cash",
+	"Bank Transfer",
+	"Bank Deposit",
+	"Card",
+	"Check",
+)
+NON_CASH_PAYMENT_METHODS = (
+	"Bank Transfer",
+	"Bank Deposit",
+	"Card",
+	"Check",
+)
+ALLOWED_MODES_OF_PAYMENT = (*SINGLE_PAYMENT_METHODS, "Combined")
+ALLOWED_LINE_PAYMENT_METHODS = (*SINGLE_PAYMENT_METHODS, "Custodial Reapplication")
 
 
 REFINANCING_OP_TYPES = (
@@ -170,15 +204,54 @@ def _find_receipt_refinancing(contract, status, fields, *, for_update=False):
 	return agreements[0]
 
 
-def _assert_cash_session_not_closed(cash_session: str | None) -> None:
-	if not cash_session or not frappe.db.exists("DocType", "Cash Session"):
-		return
-	if frappe.db.get_value("Cash Session", cash_session, "status") == "Closed":
-		frappe.throw(
-			_("Cash Session {0} is Closed. Reversing or modifying receipts in closed sessions is prohibited.").format(
-				cash_session
-			)
-		)
+def get_receipt_tender_breakdown(receipt, quantum: Decimal) -> tuple[Decimal, Decimal, Decimal]:
+	"""Read net cash, non-cash tender and custody, including historical single-method receipts."""
+	cash = to_decimal(receipt.get("cash_portion_total"), quantum)
+	non_cash = to_decimal(receipt.get("non_cash_portion_total"), quantum)
+	custody = to_decimal(receipt.get("custodial_portion_total"), quantum)
+	mode = receipt.get("mode_of_payment")
+	tender = to_decimal(receipt.get("net_cash_retained"), quantum)
+	if receipt.get("surplus_retained_amount") and mode in (None, "", "Cash"):
+		# Older receipts included retained surplus in the recorded net cash.
+		cash = tender or cash
+	if any((cash, non_cash, custody)):
+		return cash, non_cash, custody
+
+	if not receipt.get("settlement_snapshot") and not any((
+		tender, to_decimal(receipt.get("advance_applied_total"), quantum),
+		to_decimal(receipt.get("available_credit_applied"), quantum),
+	)):
+		tender = to_decimal(receipt.get("total_to_pay"), quantum)
+	if mode in (*NON_CASH_PAYMENT_METHODS, "Credit Card"):
+		non_cash = tender
+	elif not mode or mode == "Cash":
+		cash = tender
+	return cash, non_cash, custody
+
+
+def _pending_custodial_allocations(source, quantum: Decimal, *, lock: bool = False) -> Decimal:
+	"""Read the commitment from the source row, already locked on financial paths."""
+	held = to_decimal(source.custodial_pending_amount, quantum)
+	if held >= 0:
+		return held
+
+	# Compatibility for custody sources created before the source carried its commitment.
+	total = frappe.db.sql(
+		f"""
+		SELECT COALESCE(SUM(prp.amount), 0)
+		FROM `tabPayment Receipt Payment` prp
+		INNER JOIN `tabPayment Receipt` pr ON pr.name = prp.parent
+		WHERE prp.parenttype = 'Payment Receipt'
+		  AND prp.parentfield = 'payment_methods'
+		  AND prp.payment_method = 'Custodial Reapplication'
+		  AND prp.custodial_source_receipt = %s
+		  AND pr.docstatus = 1
+		  AND pr.status = 'Pending Verification'
+		{"LOCK IN SHARE MODE" if lock else ""}
+		""",
+		(source.name,),
+	)[0][0]
+	return to_decimal(total, quantum)
 
 
 def _premises_location(premises: str | None) -> str:
@@ -199,6 +272,14 @@ def _premises_location(premises: str | None) -> str:
 	if location.address_reference:
 		parts.append(location.address_reference)
 	return ", ".join(parts)
+
+
+def on_doctype_update() -> None:
+	frappe.db.add_index(
+		"Payment Receipt",
+		["service_contract", "docstatus", "status"],
+		"pr_contract_status_idx",
+	)
 
 
 class PaymentReceipt(Document):
@@ -264,16 +345,38 @@ class PaymentReceipt(Document):
 		use_available_advance: DF.Check
 	# end: auto-generated types
 
+	def autoname(self) -> None:
+		self.name = next_collections_document_name(self)
+
 	def load_doc_before_save(self, *, raise_exception: bool = False):
 		# Contract closure locks this receipt after the contract. Take the
 		# contract lock before Frappe loads and locks an existing receipt.
 		if self.service_contract:
 			frappe.db.get_value("Service Contract", self.service_contract, "name", for_update=True)
+		if cint(self.docstatus) in (1, 2):
+			self.flags.treasury_active = is_treasury_enabled(for_financial_operation=True)
 		return super().load_doc_before_save(raise_exception=raise_exception)
 
 	def validate(self) -> None:
+		# Drafts and receipts being submitted have no custodial refunds.
+		self.custodial_refund_entries = None
 		submitting = cint(self.docstatus) == 1
 		self._validate_contract(for_update=True)
+		if not submitting:
+			self.flags.treasury_active = is_treasury_enabled(for_financial_operation=True)
+			if self.flags.treasury_active:
+				get_and_lock_active_cash_session(require_current_day=True, current=True)
+			# These fields identify the session that actually receives the payment.
+			self.cash_session = None
+			self.collection_point = None
+		if submitting and getdate(self.payment_date) > local_today():
+			frappe.throw(_("Payment Date cannot be in the future."))
+		assert_no_pending_contract_payment_verification(
+			self.service_contract,
+			exclude_receipt=None if self.is_new() else self.name,
+			operation_label=_("Payment Receipt"),
+			for_update=True,
+		)
 		if submitting:
 			expire_overdue_proposals(self.service_contract)
 		self._validate_and_compute_all()
@@ -533,15 +636,62 @@ class PaymentReceipt(Document):
 		total_required_cash = (total_settled - credit + adv_deposit).quantize(quantum)
 		self.total_settled = float(total_settled)
 		self.total_to_pay = float(total_settled + adv_deposit)
-		self.net_cash_retained = float(total_required_cash)
-		cash_confirmation_required = (
-			cint(cfg.get("enable_change_calculation")) and self.mode_of_payment == "Cash" and total_required_cash > zero
+
+		cash_portion, non_cash_portion, custodial_portion = self._validate_and_normalize_payment_methods(
+			total_required_cash,
+			quantum,
+			preview=preview,
+			submitting=submitting,
 		)
-		self._validate_cash_confirmation(total_required_cash, quantum, bool(cash_confirmation_required))
+		cash_confirmation_required = bool(
+			cint(cfg.get("enable_change_calculation")) and cash_portion > zero
+		)
+		self._validate_cash_confirmation(cash_portion, quantum, cash_confirmation_required)
+		self.net_cash_retained = float(cash_portion)
+		if submitting:
+			self.net_cash_retained = float(
+				to_decimal(self.cash_received_amount, quantum) - to_decimal(self.change_returned_amount, quantum)
+			)
+
+		if submitting and self.flags.treasury_active:
+			points, accounts = self.get_custodial_containers(lock=True)
+			session_doc = get_and_lock_active_cash_session(
+				require_current_day=True, additional_points=points, treasury_accounts=accounts, current=True
+			)
+			self.cash_session = session_doc.name
+			self.collection_point = session_doc.collection_point
+			change_dec = to_decimal(self.change_returned_amount, quantum)
+			if change_dec > zero:
+				cp_balances = get_container_balances(
+					"Collection Point", session_doc.collection_point, session_doc.enablement_cycle, for_update=True
+				)
+				cash_available = cp_balances["available_balance"] + to_decimal(self.cash_received_amount, quantum)
+				if cash_available < change_dec:
+					frappe.throw(
+						_(
+							"Insufficient available cash in Collection Point {0} ({1}) to return change of {2}."
+						).format(session_doc.collection_point, cash_available, change_dec)
+					)
+		elif submitting:
+			self.cash_session = None
+			self.collection_point = None
+
+		self.registered_at = local_now() if submitting else None
+		self.verified_at = None
+		self.payment_verification = None
+		self.custodial_remaining_amount = 0
 
 		self.unallocated_amount = self.new_advance_total = float(adv_deposit)
 		self.remaining_advance_balance = float(avail_adv + adv_deposit)
-		self._validate_settlement_snapshot(pending_by_id, late_quotes, charge_mode, quantum)
+		self._validate_settlement_snapshot(
+			pending_by_id,
+			late_quotes,
+			charge_mode,
+			quantum,
+			cash_portion=cash_portion,
+			non_cash_portion=non_cash_portion,
+			custodial_portion=custodial_portion,
+		)
 
 		# Compute informational snapshot total_pending (bounded applications on current_debt)
 		applied_to_current_debt = zero
@@ -629,15 +779,244 @@ class PaymentReceipt(Document):
 			frappe.throw(_("Available credit to apply must be between zero and {0}.").format(maximum))
 		return requested
 
-	def _validate_settlement_snapshot(
-		self, pending_by_id: dict, late_quotes: list, charge_mode: str, quantum: Decimal
+	def _validate_and_normalize_payment_methods(
+		self,
+		total_required: Decimal,
+		quantum: Decimal,
+		*,
+		preview: bool = False,
+		submitting: bool = False,
+	) -> tuple[Decimal, Decimal, Decimal]:
+		zero = Decimal("0").quantize(quantum)
+		mode = (self.mode_of_payment or "Cash").strip()
+		if mode not in ALLOWED_MODES_OF_PAYMENT:
+			frappe.throw(
+				_("Invalid Mode of Payment '{0}'. Choose one of: {1}.").format(
+					mode, ", ".join(ALLOWED_MODES_OF_PAYMENT)
+				)
+			)
+		self.mode_of_payment = mode
+
+		if total_required < quantum:
+			self.payment_methods = []
+			self.cash_portion_total = 0.0
+			self.non_cash_portion_total = 0.0
+			self.custodial_portion_total = 0.0
+			if mode == "Cash":
+				self.reference_no = None
+				self.destination_account = None
+				self.check_bank = None
+				self.check_date = None
+				self.supporting_attachment = None
+			return zero, zero, zero
+
+		rows = list(self.payment_methods or [])
+		if mode in SINGLE_PAYMENT_METHODS:
+			if len(rows) > 1:
+				frappe.throw(_("Select Mode of Payment 'Combined' when specifying multiple payment methods."))
+			if len(rows) == 1 and rows[0].payment_method != mode:
+				frappe.throw(
+					_("Payment Method line '{0}' does not match Mode of Payment '{1}'.").format(
+						rows[0].payment_method, mode
+					)
+				)
+			if not rows:
+				row = self.append(
+					"payment_methods",
+					{
+						"payment_method": mode,
+						"amount": float(total_required),
+						"reference_no": self.reference_no,
+						"destination_account": self.destination_account,
+						"check_bank": self.check_bank,
+						"check_date": self.check_date,
+						"supporting_attachment": self.supporting_attachment,
+					},
+				)
+				rows = [row]
+			else:
+				row = rows[0]
+				row.amount = float(total_required)
+				row.reference_no = row.reference_no or self.reference_no
+				row.destination_account = row.destination_account or self.destination_account
+				row.check_bank = row.check_bank or self.check_bank
+				row.check_date = row.check_date or self.check_date
+				row.supporting_attachment = row.supporting_attachment or self.supporting_attachment
+			if mode == "Cash":
+				self.reference_no = None
+				self.destination_account = None
+				self.check_bank = None
+				self.check_date = None
+				self.supporting_attachment = None
+			else:
+				self.reference_no = (row.reference_no or "").strip() or None
+				self.destination_account = row.destination_account or None
+				self.check_bank = (row.check_bank or "").strip() or None if mode == "Check" else None
+				self.check_date = row.check_date if mode == "Check" else None
+				self.supporting_attachment = row.supporting_attachment or None
+		else:
+			if not rows:
+				frappe.throw(_("Add at least one payment line in Payment Methods for a Combined payment."))
+			if len(rows) == 1 and rows[0].payment_method != "Custodial Reapplication":
+				frappe.throw(
+					_(
+						"Combined payments require at least two payment lines (or a Custodial Reapplication line)."
+					)
+				)
+
+		cash_total = zero
+		non_cash_total = zero
+		custodial_total = zero
+		cash_rows = 0
+		custodial_by_source: dict[str, Decimal] = {}
+
+		for idx, row in enumerate(self.payment_methods or [], 1):
+			row.idx = idx
+			row.verified_reference_key = None
+			pm = (row.payment_method or "").strip()
+			if pm not in ALLOWED_LINE_PAYMENT_METHODS:
+				frappe.throw(_("Invalid Payment Method '{0}' on row {1}.").format(pm, idx))
+			row.payment_method = pm
+			row_amt = to_decimal(row.amount, quantum)
+			if row_amt < quantum:
+				frappe.throw(_("Payment Method amount on row {0} must be greater than zero.").format(idx))
+			row.amount = float(row_amt)
+
+			if pm == "Cash":
+				cash_rows += 1
+				if cash_rows > 1:
+					frappe.throw(_("Include at most one Cash line in Payment Methods."))
+				row.reference_no = None
+				row.destination_account = None
+				row.check_bank = None
+				row.check_date = None
+				row.custodial_source_receipt = None
+				row.supporting_attachment = None
+				cash_total = (cash_total + row_amt).quantize(quantum)
+			elif pm in NON_CASH_PAYMENT_METHODS:
+				row.custodial_source_receipt = None
+				clean_ref = (row.reference_no or "").strip()
+				if not preview and not clean_ref:
+					frappe.throw(_("Reference / Check No. is required for {0} on row {1}.").format(_(pm), idx))
+				row.reference_no = clean_ref or None
+				if pm == "Check":
+					clean_bank = (row.check_bank or "").strip()
+					if not preview and (not clean_bank or not row.check_date):
+						frappe.throw(_("Issuing Bank and Check Date are required for Check payments on row {0}.").format(idx))
+					row.check_bank = clean_bank or None
+				else:
+					row.check_bank = None
+					row.check_date = None
+				if row.supporting_attachment:
+					row.supporting_attachment = validate_private_supporting_attachment(
+						row.supporting_attachment,
+						field_label=_("Supporting Attachment"),
+					)
+				if row.destination_account:
+					acc = get_authorized_treasury_account(
+						row.destination_account,
+						ptype="read",
+						require_enabled=not preview,
+						for_update=False,
+					)
+					allowed_types = ("Bank", "Main Cash") if pm == "Check" else ("Bank",)
+					if acc.get("account_type") not in allowed_types:
+						frappe.throw(
+							_("Destination Account {0} must be of type {1} for {2}.").format(
+								row.destination_account,
+								" / ".join(allowed_types),
+								_(pm),
+							)
+						)
+				non_cash_total = (non_cash_total + row_amt).quantize(quantum)
+			elif pm == "Custodial Reapplication":
+				treasury_active = is_treasury_enabled() if preview else self.flags.treasury_active
+				if not treasury_active:
+					frappe.throw(_("Custodial Reapplication requires Treasury to be enabled."))
+				row.destination_account = None
+				row.check_bank = None
+				row.check_date = None
+				row.supporting_attachment = None
+				src_name = (row.custodial_source_receipt or "").strip()
+				if not preview and not src_name:
+					frappe.throw(_("Custodial Source Receipt is required on row {0}.").format(idx))
+				row.custodial_source_receipt = src_name or None
+				if src_name:
+					custodial_by_source[src_name] = (
+						custodial_by_source.get(src_name, zero) + row_amt
+					).quantize(quantum)
+				custodial_total = (custodial_total + row_amt).quantize(quantum)
+
+		lines_sum = (cash_total + non_cash_total + custodial_total).quantize(quantum)
+		if lines_sum != total_required:
+			frappe.throw(
+				_("Total of Payment Methods ({0}) must equal the net payment amount due ({1}).").format(
+					lines_sum, total_required
+				)
+			)
+
+		if not preview and custodial_by_source:
+			self._validate_custodial_sources(custodial_by_source, quantum, lock=submitting)
+
+		self.cash_portion_total = float(cash_total)
+		self.non_cash_portion_total = float(non_cash_total)
+		self.custodial_portion_total = float(custodial_total)
+		return cash_total, non_cash_total, custodial_total
+
+	def _validate_custodial_sources(
+		self,
+		custodial_by_source: dict[str, Decimal],
+		quantum: Decimal,
+		*,
+		lock: bool = False,
 	) -> None:
+		exclude_name = None if self.is_new() else self.name
+		for src_name in sorted(custodial_by_source):
+			req_amt = custodial_by_source[src_name]
+			if exclude_name and src_name == exclude_name:
+				frappe.throw(_("A Payment Receipt cannot reference itself as a custodial source."))
+			src = self._get_custodial_source(src_name, lock=lock)
+			if (
+				not src
+				or cint(src.docstatus) != 2
+				or src.status != "Cancelled"
+				or src.cancellation_fund_treatment != "Retain in Custody"
+			):
+				frappe.throw(
+					_("Payment Receipt {0} does not hold active custodial funds for reapplication.").format(src_name)
+				)
+			rem_dec = to_decimal(src.custodial_remaining_amount, quantum)
+			held_dec = _pending_custodial_allocations(src, quantum, lock=lock)
+			if lock and to_decimal(src.custodial_pending_amount, quantum) < 0:
+				src.db_set("custodial_pending_amount", held_dec, update_modified=False)
+			usable_dec = (rem_dec - held_dec).quantize(quantum)
+			if req_amt > usable_dec:
+				frappe.throw(
+					_(
+						"Requested custodial reapplication ({0}) exceeds available custodial balance ({1}) on {2}."
+					).format(req_amt, usable_dec, src_name)
+				)
+
+	def _build_settlement_snapshot_payload(
+		self,
+		pending_by_id: dict,
+		late_quotes: list,
+		charge_mode: str,
+		quantum: Decimal,
+		*,
+		cash_portion: Decimal,
+		non_cash_portion: Decimal,
+		custodial_portion: Decimal,
+	) -> str:
 		selected_bills = {item.monthly_bill_group for item in self.payment_items or [] if item.monthly_bill_group}
 		selected_regs = {item.regularization_group for item in self.payment_items or [] if item.regularization_group}
 		selected_debts = {_obligation_key(item) for item in self.payment_items or []}
 		touched_debts = sorted(
-			(_obligation_key(entry), str(to_decimal(entry.adjustment_credit_amount, quantum)),
-			 str(to_decimal(entry.waived_amount, quantum)))
+			(
+				_obligation_key(entry),
+				str(to_decimal(entry.adjustment_credit_amount, quantum)),
+				str(to_decimal(entry.waived_amount, quantum)),
+			)
 			for entry in pending_by_id.values()
 			if _obligation_key(entry) in selected_debts
 			or entry.monthly_bill_group in selected_bills
@@ -647,17 +1026,70 @@ class PaymentReceipt(Document):
 			(_obligation_key(item), str(to_decimal(item.amount, quantum)))
 			for item in self.payment_items or []
 		]
-		snapshot = json.dumps([
-			self.service_contract, str(get_datetime(self.payment_date)), charge_mode, items, touched_debts, late_quotes,
-			self.debt_refinancing, self.refinancing_operation_type, self.refinancing_operation_amount,
-			self.capital_recalculation_mode, [row.installment_number for row in self.early_installments or []],
-			[(row.period, row.estimated_amount) for row in self.advance_estimated_periods or []],
-			self.available_credit_application, self.available_credit_applied, self.net_cash_retained,
-		])
-		self.settlement_snapshot = hashlib.sha256(snapshot.encode()).hexdigest()
+		methods_payload = [
+			{
+				"payment_method": row.payment_method,
+				"amount": str(to_decimal(row.amount, quantum)),
+				"reference_no": row.reference_no or "",
+				"custodial_source_receipt": row.custodial_source_receipt or "",
+			}
+			for row in (self.payment_methods or [])
+		]
+		payload_obj = {
+			"service_contract": self.service_contract,
+			"effective_payment_date": str(get_datetime(self.payment_date)),
+			"charge_mode": charge_mode,
+			"items": items,
+			"touched_debts": touched_debts,
+			"late_quotes": late_quotes,
+			"debt_refinancing": self.debt_refinancing,
+			"refinancing_operation_type": self.refinancing_operation_type,
+			"refinancing_operation_amount": str(to_decimal(self.refinancing_operation_amount, quantum)),
+			"capital_recalculation_mode": self.capital_recalculation_mode,
+			"early_installments": [cint(row.installment_number) for row in self.early_installments or []],
+			"advance_estimated_periods": [
+				[row.period, str(to_decimal(row.estimated_amount, quantum))]
+				for row in self.advance_estimated_periods or []
+			],
+			"available_credit_application": self.available_credit_application,
+			"available_credit_applied": str(to_decimal(self.available_credit_applied, quantum)),
+			# Preserve the existing draft snapshot format. This key stores total tender by all methods.
+			"net_cash_retained": str(cash_portion + non_cash_portion + custodial_portion),
+			"cash_portion_total": str(cash_portion),
+			"non_cash_portion_total": str(non_cash_portion),
+			"custodial_portion_total": str(custodial_portion),
+			"mode_of_payment": self.mode_of_payment,
+			"payment_methods": methods_payload,
+		}
+		canonical_json = json.dumps(payload_obj, sort_keys=True, separators=(",", ":"))
+		digest = hashlib.sha256(canonical_json.encode()).hexdigest()
+		payload_obj["digest"] = digest
+		return json.dumps(payload_obj, sort_keys=True, separators=(",", ":"))
+
+	def _validate_settlement_snapshot(
+		self,
+		pending_by_id: dict,
+		late_quotes: list,
+		charge_mode: str,
+		quantum: Decimal,
+		*,
+		cash_portion: Decimal,
+		non_cash_portion: Decimal,
+		custodial_portion: Decimal,
+	) -> None:
+		snapshot_json = self._build_settlement_snapshot_payload(
+			pending_by_id,
+			late_quotes,
+			charge_mode,
+			quantum,
+			cash_portion=cash_portion,
+			non_cash_portion=non_cash_portion,
+			custodial_portion=custodial_portion,
+		)
 		previous = self.get_doc_before_save()
-		if cint(self.docstatus) == 1 and previous and previous.settlement_snapshot != self.settlement_snapshot:
+		if cint(self.docstatus) == 1 and previous and previous.settlement_snapshot and previous.settlement_snapshot != snapshot_json:
 			frappe.throw(_("The receipt changed. Save and review the draft before submitting it again."))
+		self.settlement_snapshot = snapshot_json
 
 	def _validate_cash_confirmation(self, required: Decimal, quantum: Decimal, enabled: bool) -> None:
 		# The Desk submits the confirmation with the native Submit request.
@@ -672,7 +1104,7 @@ class PaymentReceipt(Document):
 		if cint(self.docstatus) != 1:
 			return
 		if not enabled:
-			if self.mode_of_payment == "Cash":
+			if required >= quantum:
 				self.cash_received_amount = float(required)
 			return
 
@@ -837,22 +1269,257 @@ class PaymentReceipt(Document):
 				"name",
 			)
 
+	def requires_payment_verification(self) -> bool:
+		quantum, _prec = get_currency_quantum()
+		return bool(
+			to_decimal(self.non_cash_portion_total, quantum) >= quantum
+			and is_payment_verification_required(treasury_enabled=self.flags.treasury_active)
+		)
+
 	def status_update(self) -> None:
 		if self.docstatus == 0:
 			self.status = "Draft"
 		elif self.docstatus == 1:
-			self.status = "Paid"
+			self.status = "Pending Verification" if self.requires_payment_verification() else "Paid"
 		elif self.docstatus == 2:
 			self.status = "Cancelled"
 
 	def on_submit(self) -> None:
 		quantum, _prec = get_currency_quantum()
+		cash_portion = to_decimal(self.cash_portion_total, quantum)
+		custodial_portion = to_decimal(self.custodial_portion_total, quantum)
+		treasury_active = self.flags.treasury_active
+
+		if self.status == "Pending Verification":
+			self.update_custodial_commitments(quantum, reserve=True)
+			dle_names = [item.debt_ledger_entry for item in (self.payment_items or []) if item.debt_ledger_entry]
+			if dle_names:
+				reserve_dles_for_verification(dle_names, "Payment Receipt", self.name)
+			if treasury_active and cash_portion >= quantum:
+				record_treasury_movement(
+					container_type="Collection Point",
+					container_name=self.collection_point,
+					movement_category="Collection",
+					movement_type="Combined Payment Cash Reserve",
+					amount=cash_portion,
+					physical_delta=cash_portion,
+					verification_reserve_delta=cash_portion,
+					reference_doctype="Payment Receipt",
+					reference_name=self.name,
+					idempotency_key=f"PREC-CASH-RES:{self.name}",
+					cash_session=self.cash_session,
+					cash_received=to_decimal(self.cash_received_amount, quantum),
+					change_returned=to_decimal(self.change_returned_amount, quantum),
+					remarks=_("Cash portion reserved pending non-cash verification on {0}").format(self.name),
+				)
+			self.db_set("status", "Pending Verification")
+			return
+
+		self._execute_financial_settlement(verified_at=None)
+
+		if treasury_active:
+			if cash_portion >= quantum:
+				record_treasury_movement(
+					container_type="Collection Point",
+					container_name=self.collection_point,
+					movement_category="Collection",
+					movement_type="Payment Receipt Cash",
+					amount=cash_portion,
+					physical_delta=cash_portion,
+					reference_doctype="Payment Receipt",
+					reference_name=self.name,
+					idempotency_key=f"PREC-CASH:{self.name}",
+					cash_session=self.cash_session,
+					cash_received=to_decimal(self.cash_received_amount, quantum),
+					change_returned=to_decimal(self.change_returned_amount, quantum),
+					remarks=_("Cash payment on {0}").format(self.name),
+				)
+			if custodial_portion >= quantum:
+				self._consume_custodial_reapplications(quantum)
+
+		self.db_set("status", "Paid")
+		self._queue_payment_confirmed_event()
+
+	def execute_verified_settlement(self, *, treasury_active: bool, verified_at) -> None:
+		"""Finalize debt, credit, surcharge, refinancing, and custodial settlement upon Payment Verification approval."""
+		quantum, _prec = get_currency_quantum()
+		if cint(self.docstatus) != 1 or self.status != "Pending Verification":
+			frappe.throw(_("Payment Receipt {0} is not awaiting verification.").format(self.name))
+
+		# Release verification reservations on selected Debt Ledger Entries immediately before settling them.
+		release_dles_verification_reservation("Payment Receipt", self.name)
+		if self.payment_verification:
+			release_dles_verification_reservation("Payment Verification", self.payment_verification)
+
+		# Revalidate snapshot invariants against locked obligations and available credit.
+		self._revalidate_snapshot_before_verified_settlement(quantum)
+		self._execute_financial_settlement(verified_at=verified_at)
+
+		if treasury_active and to_decimal(self.custodial_portion_total, quantum) >= quantum:
+			self.update_custodial_commitments(quantum, reserve=False)
+			self._consume_custodial_reapplications(quantum)
+
+		self.db_set("status", "Paid")
+		self.db_set("verified_at", get_datetime(verified_at))
+		self._queue_payment_confirmed_event()
+
+	def _revalidate_snapshot_before_verified_settlement(self, quantum: Decimal) -> None:
+		if not self.settlement_snapshot:
+			return
+		try:
+			snap = json.loads(self.settlement_snapshot)
+		except (TypeError, ValueError):
+			snap = None
+		if not isinstance(snap, dict):
+			return
+
+		balances = get_contract_balance_breakdown(self.service_contract, lock=True)
+		req_credit = to_decimal(self.available_credit_applied, quantum)
+		if req_credit >= quantum and balances[AVAILABLE_CREDIT] < req_credit:
+			frappe.throw(
+				_(
+					"Available Credit on Service Contract {0} changed ({1} < {2}) while awaiting verification."
+				).format(self.service_contract, balances[AVAILABLE_CREDIT], req_credit)
+			)
+
+		expected_touched = {
+			row[0]: (Decimal(row[1]).quantize(quantum), Decimal(row[2]).quantize(quantum))
+			for row in (snap.get("touched_debts") or [])
+		}
+		for item in self.payment_items or []:
+			if not item.debt_ledger_entry:
+				continue
+			dle = frappe.db.get_value(
+				"Debt Ledger Entry",
+				item.debt_ledger_entry,
+				[
+					"name",
+					"docstatus",
+					"outstanding_amount",
+					"adjustment_credit_amount",
+					"waived_amount",
+					"is_reserved",
+				],
+				as_dict=True,
+				for_update=True,
+			)
+			if not dle or cint(dle.docstatus) == 2 or cint(dle.is_reserved):
+				frappe.throw(
+					_("Obligation {0} changed state while Payment Receipt {1} was awaiting verification.").format(
+						item.debt_ledger_entry, self.name
+					)
+				)
+			if to_decimal(dle.outstanding_amount, quantum) < to_decimal(item.amount, quantum):
+				frappe.throw(
+					_("Outstanding balance on obligation {0} changed while awaiting verification.").format(
+						item.debt_ledger_entry
+					)
+				)
+			if dle.name in expected_touched:
+				exp_adj, exp_waiv = expected_touched[dle.name]
+				if (
+					to_decimal(dle.adjustment_credit_amount, quantum) != exp_adj
+					or to_decimal(dle.waived_amount, quantum) != exp_waiv
+				):
+					frappe.throw(
+						_("Obligation {0} received adjustments or waivers while awaiting verification.").format(
+							dle.name
+						)
+					)
+
+	def _get_custodial_source(self, name: str, *, lock: bool = False):
+		source = frappe.get_doc("Payment Receipt", name, for_update=lock)
+		source.check_permission("read")
+		ctype, cname = source.custodial_container_type, source.custodial_container_name
+		if ctype not in ("Collection Point", "Treasury Account") or not cname:
+			frappe.throw(_("Invalid custodial container on Payment Receipt {0}.").format(name))
+		frappe.has_permission(ctype, "read", doc=cname, throw=True)
+		return source
+
+	def get_custodial_containers(self, *, lock: bool = False) -> tuple[set[str], set[str]]:
+		"""Authorize and identify the containers behind all custody sources."""
+		points, accounts = set(), set()
+		quantum, _prec = get_currency_quantum()
+		for name in sorted(self._custodial_amounts_by_source(quantum)):
+			source = self._get_custodial_source(name, lock=lock)
+			containers = points if source.custodial_container_type == "Collection Point" else accounts
+			containers.add(source.custodial_container_name)
+		return points, accounts
+
+	def _custodial_amounts_by_source(self, quantum: Decimal) -> dict[str, Decimal]:
+		amounts = {}
+		for row in self.payment_methods or []:
+			if row.payment_method == "Custodial Reapplication" and row.custodial_source_receipt:
+				name = row.custodial_source_receipt
+				amounts[name] = amounts.get(name, Decimal(0)) + to_decimal(row.amount, quantum)
+		return amounts
+
+	def update_custodial_commitments(self, quantum: Decimal, *, reserve: bool) -> None:
+		"""Adjust pending claims under the same source lock used for disbursements."""
+		amounts = self._custodial_amounts_by_source(quantum)
+		for name in sorted(amounts):
+			source = self._get_custodial_source(name, lock=True)
+			held = _pending_custodial_allocations(source, quantum, lock=True)
+			held += amounts[name] if reserve else -amounts[name]
+			if not 0 <= held <= to_decimal(source.custodial_remaining_amount, quantum):
+				frappe.throw(_("Invalid pending custodial balance on Payment Receipt {0}.").format(name))
+			source.db_set("custodial_pending_amount", held, update_modified=False)
+
+	def _consume_custodial_reapplications(self, quantum: Decimal) -> None:
+		by_source = self._custodial_amounts_by_source(quantum)
+		zero = Decimal("0").quantize(quantum)
+		sources = {}
+		for src_name in sorted(by_source):
+			src = self._get_custodial_source(src_name, lock=True)
+			usable = to_decimal(src.custodial_remaining_amount, quantum) - _pending_custodial_allocations(
+				src, quantum, lock=True
+			)
+			if usable < by_source[src_name]:
+				frappe.throw(
+					_("Insufficient custodial balance remaining on Payment Receipt {0}.").format(src_name)
+				)
+			sources[src_name] = src
+
+		for src_name in sorted(by_source):
+			amt = by_source[src_name]
+			src = sources[src_name]
+			record_treasury_movement(
+				container_type=src.custodial_container_type,
+				container_name=src.custodial_container_name,
+				movement_category="Custody",
+				movement_type="Custodial Reapplication Release",
+				amount=amt,
+				physical_delta=zero,
+				custodial_reserve_delta=-amt,
+				reference_doctype="Payment Receipt",
+				reference_name=self.name,
+				line_key=f"REAPP:{src_name}",
+				idempotency_key=f"PREC-REAPP:{self.name}:{src_name}",
+				remarks=_("Custodial funds from {0} reapplied on {1}").format(src_name, self.name),
+			)
+			new_rem = (to_decimal(src.custodial_remaining_amount, quantum) - amt).quantize(quantum)
+			src.db_set("custodial_remaining_amount", new_rem, update_modified=False)
+
+	def _execute_financial_settlement(self, *, verified_at) -> None:
+		quantum, _prec = get_currency_quantum()
 		zero = Decimal("0").quantize(quantum)
 		pay_dt = getdate(self.payment_date or local_today())
 
+		late_debts = list(self.flags.late_charge_debts or [])
+		if not late_debts:
+			seen_late: set[str] = set()
+			for item in self.payment_items or []:
+				if item.monthly_bill_group:
+					dle_type = frappe.db.get_value("Debt Ledger Entry", item.debt_ledger_entry, "entry_type")
+					ld = item.debt_ledger_entry if dle_type == "Monthly Fee" else _late_charge_debt(item.monthly_bill_group)
+					if ld and ld not in seen_late:
+						seen_late.add(ld)
+						late_debts.append(ld)
+			late_debts.sort()
+
 		charges = [
 			charge
-			for debt in self.flags.late_charge_debts or []
+			for debt in late_debts
 			for charge in materialize_monthly_bill_late_surcharges(debt, pay_dt, "Payment Receipt", self.name)
 			if charge.get("debt_ledger_entry")
 		]
@@ -876,7 +1543,8 @@ class PaymentReceipt(Document):
 			self._consume_available_credit(credit, charge["debt_ledger_entry"])
 			credit_left -= credit
 			apply_dle_settlement(
-				charge["debt_ledger_entry"], paid_delta=amount,
+				charge["debt_ledger_entry"],
+				paid_delta=amount,
 				trigger={"doctype": "Payment Receipt", "name": self.name},
 			)
 
@@ -928,7 +1596,8 @@ class PaymentReceipt(Document):
 				reason=self.remarks or _("Advance deposit on Payment Receipt {0}").format(self.name),
 			)
 
-		self.db_set("status", "Paid")
+	def _queue_payment_confirmed_event(self) -> None:
+		ref_op = self.refinancing_operation_type or "None"
 		queue_domain_event(
 			"payment_confirmed",
 			{
@@ -953,17 +1622,35 @@ class PaymentReceipt(Document):
 			)
 
 	def before_cancel(self) -> None:
+		self.custodial_refund_entries = self.get_doc_before_save().custodial_refund_entries
 		quantum, _prec = get_currency_quantum()
-		_assert_cash_session_not_closed(self.cash_session)
 
 		if not (self.cancellation_reason or "").strip():
 			frappe.throw(_("Cancellation Reason is required to cancel a Payment Receipt."))
 
+		if self.status == "Pending Verification":
+			if not self.flags.get("_verification_rejection_cancel"):
+				frappe.throw(
+					_(
+						"Payment Receipt {0} is pending verification and must be resolved via Payment Verification {1}."
+					).format(self.name, self.payment_verification or "")
+				)
+			return
+
 		sc_status = frappe.db.get_value("Service Contract", self.service_contract, "status", for_update=True)
 		if sc_status == "Closed":
-			frappe.throw(_("Cannot cancel Payment Receipt {0} because Service Contract {1} is Closed.").format(
-				self.name, self.service_contract
-			))
+			frappe.throw(
+				_("Cannot cancel Payment Receipt {0} because Service Contract {1} is Closed.").format(
+					self.name, self.service_contract
+				)
+			)
+
+		assert_no_pending_contract_payment_verification(
+			self.service_contract,
+			exclude_receipt=self.name,
+			operation_label=_("Payment Receipt Cancellation"),
+			for_update=True,
+		)
 
 		# Block if an active Payment Receipt Adjustment exists
 		adj = frappe.db.get_value(
@@ -1075,12 +1762,140 @@ class PaymentReceipt(Document):
 					).format(self.name, dle.name, captured_reconn[0].name, _(captured_reconn[0].status))
 				)
 
+		if self.flags.treasury_active:
+			self._validate_treasury_cancellation_treatment(quantum)
+
+	def _net_external_payment_amount(self, quantum: Decimal) -> Decimal:
+		parts = (
+			to_decimal(self.cash_portion_total, quantum)
+			+ to_decimal(self.non_cash_portion_total, quantum)
+			+ to_decimal(self.custodial_portion_total, quantum)
+		).quantize(quantum)
+		if parts >= quantum:
+			return parts
+		return to_decimal(self.net_cash_retained, quantum)
+
+	def _validate_treasury_cancellation_treatment(self, quantum: Decimal) -> None:
+		net_money = self._net_external_payment_amount(quantum)
+		if net_money < quantum:
+			self.cancellation_fund_treatment = None
+			self.refund_source_type = None
+			self.refund_source_name = None
+			self.refund_treasury_account = None
+			self.refund_collection_point = None
+			self.refund_cash_session = None
+			self.custodial_container_type = None
+			self.custodial_container_name = None
+			return
+
+		treatment = (self.cancellation_fund_treatment or "").strip()
+		if treatment not in ("Effective Refund", "Retain in Custody"):
+			frappe.throw(
+				_(
+					"Select Cancellation Fund Treatment ('Effective Refund' or 'Retain in Custody') to cancel Payment Receipt {0} while Treasury is enabled."
+				).format(self.name)
+			)
+		self.cancellation_fund_treatment = treatment
+
+		if treatment == "Effective Refund":
+			src_type = (self.refund_source_type or "").strip()
+			src_name = (self.refund_source_name or "").strip()
+			if src_type not in ("Collection Point", "Treasury Account") or not src_name:
+				frappe.throw(
+					_("Specify Refund Source Type and Refund Source to execute an Effective Refund on {0}.").format(
+						self.name
+					)
+				)
+			if src_type == "Treasury Account":
+				get_authorized_treasury_account(src_name, ptype="read", require_enabled=True, for_update=True)
+				cycle = assert_treasury_enabled()
+				balances = get_container_balances("Treasury Account", src_name, cycle["name"], for_update=True)
+				if balances["available_balance"] < net_money:
+					frappe.throw(
+						_("Insufficient available balance in Treasury Account {0} ({1} < {2}) for refund.").format(
+							src_name, balances["available_balance"], net_money
+						)
+					)
+				self.refund_treasury_account = src_name
+				self.refund_collection_point = None
+				self.refund_cash_session = None
+			else:
+				frappe.has_permission("Collection Point", "read", doc=src_name, throw=True)
+				session_doc = get_and_lock_active_cash_session(require_current_day=True, current=True)
+				if session_doc.collection_point != src_name:
+					frappe.throw(
+						_(
+							"Your active Cash Session belongs to Collection Point {0}, not {1}."
+						).format(session_doc.collection_point, src_name)
+					)
+				balances = get_container_balances(
+					"Collection Point", src_name, session_doc.enablement_cycle, for_update=True
+				)
+				if balances["available_balance"] < net_money:
+					frappe.throw(
+						_("Insufficient available cash in Collection Point {0} ({1} < {2}) for refund.").format(
+							src_name, balances["available_balance"], net_money
+						)
+					)
+				self.refund_collection_point = src_name
+				self.refund_cash_session = session_doc.name
+				self.refund_treasury_account = None
+			self.custodial_container_type = None
+			self.custodial_container_name = None
+		else:
+			ctype = (self.custodial_container_type or "").strip()
+			cname = (self.custodial_container_name or "").strip()
+			if ctype not in ("Collection Point", "Treasury Account") or not cname:
+				frappe.throw(
+					_(
+						"Specify Custodial Container Type and Custodial Container to retain funds in custody on {0}."
+					).format(self.name)
+				)
+			if ctype == "Treasury Account":
+				get_authorized_treasury_account(cname, ptype="read", require_enabled=True, for_update=True)
+			else:
+				frappe.has_permission("Collection Point", "read", doc=cname, throw=True)
+				lock_collection_points([cname])
+			cycle = assert_treasury_enabled()
+			balances = get_container_balances(ctype, cname, cycle["name"], for_update=True)
+			if balances["available_balance"] < net_money:
+				frappe.throw(
+					_(
+						"Insufficient available balance in {0} {1} ({2} < {3}) to place funds in custody."
+					).format(_(ctype), cname, balances["available_balance"], net_money)
+				)
+			self.refund_source_type = None
+			self.refund_source_name = None
+			self.refund_treasury_account = None
+			self.refund_collection_point = None
+			self.refund_cash_session = None
+
 	def on_cancel(self) -> None:
 		quantum, _prec = get_currency_quantum()
+		zero = Decimal("0").quantize(quantum)
 		frappe.db.sql(
 			"SELECT name FROM `tabService Contract` WHERE name = %s FOR UPDATE",
 			(self.service_contract,),
 		)
+
+		if self.flags.get("_verification_rejection_cancel"):
+			now_ts = local_now()
+			self.db_set("status", "Cancelled")
+			self.db_set("cancelled_by", frappe.session.user)
+			self.db_set("cancelled_at", now_ts)
+			queue_domain_event(
+				"payment_reversed",
+				{
+					"service_contract": self.service_contract,
+					"payment_receipt": self.name,
+					"cancelled_by": frappe.session.user,
+					"cancellation_reason": self.cancellation_reason,
+				},
+				source_doctype="Payment Receipt",
+				source_name=self.name,
+				verify_state={"docstatus": 2, "status": "Cancelled"},
+			)
+			return
 
 		# 1. Reverse refinancing operations first (validates no downstream installments/revisions)
 		ref_op = self.refinancing_operation_type or "None"
@@ -1136,7 +1951,59 @@ class PaymentReceipt(Document):
 			reason=self.cancellation_reason,
 		)
 
+		# 5. Record compensatory Treasury movement in current effective date when Treasury is enabled
+		if self.flags.treasury_active:
+			net_money = self._net_external_payment_amount(quantum)
+			if net_money >= quantum:
+				if self.cancellation_fund_treatment == "Effective Refund":
+					record_treasury_movement(
+						container_type=self.refund_source_type,
+						container_name=self.refund_source_name,
+						movement_category="Refund",
+						movement_type="Receipt Cancellation Refund",
+						amount=net_money,
+						physical_delta=-net_money,
+						reference_doctype="Payment Receipt",
+						reference_name=self.name,
+						idempotency_key=f"PREC-CANCEL-REF:{self.name}",
+						cash_session=self.refund_cash_session if self.refund_source_type == "Collection Point" else None,
+						is_reversal=1,
+						remarks=self.cancellation_reason,
+					)
+					self.db_set("cancellation_fund_treatment", "Effective Refund")
+					self.db_set("refund_source_type", self.refund_source_type)
+					self.db_set("refund_source_name", self.refund_source_name)
+					self.db_set("refund_treasury_account", self.refund_treasury_account)
+					self.db_set("refund_collection_point", self.refund_collection_point)
+					self.db_set("refund_cash_session", self.refund_cash_session)
+				elif self.cancellation_fund_treatment == "Retain in Custody":
+					record_treasury_movement(
+						container_type=self.custodial_container_type,
+						container_name=self.custodial_container_name,
+						movement_category="Custody",
+						movement_type="Receipt Cancellation Custodial Hold",
+						amount=net_money,
+						physical_delta=zero,
+						custodial_reserve_delta=net_money,
+						reference_doctype="Payment Receipt",
+						reference_name=self.name,
+						idempotency_key=f"PREC-CANCEL-HOLD:{self.name}",
+						remarks=self.cancellation_reason,
+					)
+					self.db_set("cancellation_fund_treatment", "Retain in Custody")
+					self.db_set("custodial_container_type", self.custodial_container_type)
+					self.db_set("custodial_container_name", self.custodial_container_name)
+					self.db_set({
+						"custodial_remaining_amount": net_money,
+						"custodial_pending_amount": 0,
+						"custodial_refund_entries": "{}",
+					})
+
 		now_ts = local_now()
+		for row in self.payment_methods or []:
+			if row.verified_reference_key:
+				# Release the paid-reference claim inside the authorized cancellation.
+				row.db_set("verified_reference_key", None, update_modified=False)
 		self.db_set("status", "Cancelled")
 		self.db_set("cancelled_by", frappe.session.user)
 		self.db_set("cancelled_at", now_ts)
@@ -1487,15 +2354,33 @@ def preview_payment_receipt(receipt: str | dict, for_submission: bool = False) -
 		if cint(for_submission):
 			frappe.has_permission("Payment Receipt", "submit", throw=True)
 	if cint(for_submission) and (
-		values.get("mode_of_payment") != "Cash" or not cint(get_collections_settings().get("enable_change_calculation"))
+		values.get("mode_of_payment") not in ("Cash", "Combined")
+		or not cint(get_collections_settings().get("enable_change_calculation"))
 	):
 		return {}
 	doc = frappe.new_doc("Payment Receipt")
 	draft_fields = (
-		"service_contract", "payment_date", "mode_of_payment", "payment_items", "advance_deposit_amount",
-		"advance_authorized_destination", "advance_eligible_concepts", "advance_estimated_periods",
-		"refinancing_operation_type", "debt_refinancing", "refinancing_operation_amount",
-		"capital_recalculation_mode", "early_installments", "advance_to_apply_amount", "use_available_advance",
+		"service_contract",
+		"payment_date",
+		"mode_of_payment",
+		"reference_no",
+		"destination_account",
+		"check_bank",
+		"check_date",
+		"supporting_attachment",
+		"payment_methods",
+		"payment_items",
+		"advance_deposit_amount",
+		"advance_authorized_destination",
+		"advance_eligible_concepts",
+		"advance_estimated_periods",
+		"refinancing_operation_type",
+		"debt_refinancing",
+		"refinancing_operation_amount",
+		"capital_recalculation_mode",
+		"early_installments",
+		"advance_to_apply_amount",
+		"use_available_advance",
 		"requested_available_credit",
 	)
 	for field in draft_fields:
@@ -1506,7 +2391,7 @@ def preview_payment_receipt(receipt: str | dict, for_submission: bool = False) -
 	if cint(for_submission):
 		quantum, precision = get_currency_quantum()
 		return {
-			"required": format(to_decimal(doc.net_cash_retained, quantum), "f"),
+			"required": format(to_decimal(doc.cash_portion_total, quantum), "f"),
 			"precision": precision,
 		} if requires_confirmation else {}
 	keys = (
@@ -1515,6 +2400,7 @@ def preview_payment_receipt(receipt: str | dict, for_submission: bool = False) -
 		"new_advance_total", "remaining_advance_balance", "refinancing_operation_amount",
 		"selected_obligations_total", "available_credit_balance", "available_credit_applied",
 		"remaining_available_credit", "total_settled", "requested_available_credit", "unclassified_balance",
+		"cash_portion_total", "non_cash_portion_total", "custodial_portion_total",
 	)
 	return {
 		**{key: doc.get(key) for key in keys},
@@ -1528,8 +2414,14 @@ def preview_payment_receipt(receipt: str | dict, for_submission: bool = False) -
 
 
 @frappe.whitelist(methods=["POST"])
-def cancel_payment_receipt_with_reason(receipt_name: str, cancellation_reason: str) -> dict:
-	"""Controlled Desk cancellation helper recording mandatory cancellation_reason before cancel."""
+def cancel_payment_receipt_with_reason(
+	receipt_name: str,
+	cancellation_reason: str,
+	cancellation_fund_treatment: str | None = None,
+	container_type: str | None = None,
+	container_name: str | None = None,
+) -> dict:
+	"""Controlled Desk cancellation helper recording mandatory cancellation_reason and Treasury fund treatment before cancel."""
 	if frappe.session.user == "Guest":
 		frappe.throw(_("Authentication required."), frappe.PermissionError)
 	doc = frappe.get_doc("Payment Receipt", receipt_name)
@@ -1541,5 +2433,151 @@ def cancel_payment_receipt_with_reason(receipt_name: str, cancellation_reason: s
 	doc = frappe.get_doc("Payment Receipt", receipt_name, for_update=True)
 	doc.check_permission("cancel")
 	doc.cancellation_reason = clean_reason
+	if cancellation_fund_treatment:
+		doc.cancellation_fund_treatment = cancellation_fund_treatment
+		if cancellation_fund_treatment == "Effective Refund":
+			doc.refund_source_type = container_type
+			doc.refund_source_name = container_name
+		elif cancellation_fund_treatment == "Retain in Custody":
+			doc.custodial_container_type = container_type
+			doc.custodial_container_name = container_name
 	doc.cancel()
-	return {"name": doc.name, "status": doc.status}
+	return {
+		"name": doc.name,
+		"status": doc.status,
+		"cancellation_fund_treatment": doc.cancellation_fund_treatment,
+		"custodial_remaining_amount": flt(doc.custodial_remaining_amount),
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def refund_custodial_receipt_balance(
+	receipt_name: str,
+	amount: float | str,
+	refund_reason: str,
+	operation_id: str,
+) -> dict:
+	"""Disburse remaining custodial funds held on a cancelled Payment Receipt."""
+	if frappe.session.user == "Guest":
+		frappe.throw(_("Authentication required."), frappe.PermissionError)
+	try:
+		operation = UUID(operation_id)
+		if operation.version != 4:
+			raise ValueError
+	except (TypeError, ValueError, AttributeError):
+		frappe.throw(_("A valid custodial refund operation ID is required."))
+	key = f"PREC-CUST-REF:{operation.hex}"
+
+	clean_reason = (refund_reason or "").strip()
+	if not clean_reason:
+		frappe.throw(_("Refund reason is required."))
+
+	quantum, _prec = get_currency_quantum()
+	preview = frappe.get_doc("Payment Receipt", receipt_name)
+	preview.check_permission("cancel")
+
+	frappe.db.get_value("Service Contract", preview.service_contract, "name", for_update=True)
+	doc = frappe.get_doc("Payment Receipt", receipt_name, for_update=True)
+	doc.check_permission("cancel")
+
+	if cint(doc.docstatus) != 2 or doc.status != "Cancelled" or doc.cancellation_fund_treatment != "Retain in Custody":
+		frappe.throw(_("Payment Receipt {0} does not hold active custodial funds.").format(doc.name))
+
+	ctype = doc.custodial_container_type
+	cname = doc.custodial_container_name
+	if ctype not in ("Treasury Account", "Collection Point") or not cname:
+		frappe.throw(_("Invalid custodial container on Payment Receipt {0}.").format(doc.name))
+	frappe.has_permission(ctype, "read", doc=cname, throw=True)
+
+	treasury_active = is_treasury_enabled(for_financial_operation=True)
+	# Resolve committed replays by an existing ledger primary key. Looking up an
+	# absent unique index key FOR UPDATE locks its gap across unrelated refunds.
+	refund_entries = json.loads(doc.custodial_refund_entries or "{}")
+	entry_name = refund_entries.get(operation.hex)
+	raw_amount = format(Decimal(str(amount)), "f") if isinstance(amount, float) else str(amount)
+	if entry_name:
+		existing = frappe.get_doc("Treasury Ledger Entry", entry_name, for_update=True)
+		original_quantum = Decimal(1).scaleb(-cint(existing.currency_precision))
+		if (
+			existing.idempotency_key != key
+			or existing.reference_doctype != doc.doctype
+			or existing.reference_name != doc.name
+			or existing.movement_type != "Custodial Refund"
+			or existing.amount != _parse_cash_amount(raw_amount, original_quantum)
+			or existing.remarks != clean_reason
+		):
+			frappe.throw(_("Custodial refund operation ID was already used with different parameters."))
+		return {
+			"payment_receipt": doc.name,
+			"treasury_ledger_entry": existing.name,
+			"refunded_amount": float(existing.amount),
+			"custodial_remaining_amount": float(existing.line_key.removeprefix("CUST_REF:")),
+		}
+
+	if not treasury_active:
+		frappe.throw(_("Treasury must be enabled to disburse custodial receipt funds."))
+
+	rem_dec = to_decimal(doc.custodial_remaining_amount, quantum)
+	held_dec = _pending_custodial_allocations(doc, quantum, lock=True)
+	if to_decimal(doc.custodial_pending_amount, quantum) < 0:
+		doc.db_set("custodial_pending_amount", held_dec, update_modified=False)
+	usable_dec = (rem_dec - held_dec).quantize(quantum)
+	if usable_dec < quantum:
+		frappe.throw(_("No unallocated custodial balance remains on Payment Receipt {0}.").format(doc.name))
+
+	disburse_dec = _parse_cash_amount(raw_amount, quantum)
+	if disburse_dec < quantum or disburse_dec > usable_dec:
+		frappe.throw(
+			_("Custodial refund amount must be between {0} and {1}.").format(quantum, usable_dec)
+		)
+
+	session_name = None
+	if ctype == "Treasury Account":
+		get_authorized_treasury_account(cname, ptype="read", require_enabled=True, for_update=True)
+	elif ctype == "Collection Point":
+		session_doc = get_and_lock_active_cash_session(require_current_day=True, current=True)
+		if session_doc.collection_point != cname:
+			frappe.throw(
+				_("Your active Cash Session belongs to Collection Point {0}, not {1}.").format(
+					session_doc.collection_point, cname
+				)
+			)
+		session_name = session_doc.name
+
+	active_cycle = assert_treasury_enabled()
+	balances = get_container_balances(ctype, cname, active_cycle["name"], for_update=True)
+	if balances["physical_balance"] < disburse_dec or balances["custodial_reserved"] < disburse_dec:
+		frappe.throw(
+			_("Insufficient physical or custodial balance on {0} {1} to complete refund.").format(_(ctype), cname)
+		)
+
+	new_rem = (rem_dec - disburse_dec).quantize(quantum)
+	try:
+		tle = record_treasury_movement(
+			container_type=ctype,
+			container_name=cname,
+			movement_category="Refund",
+			movement_type="Custodial Refund",
+			amount=disburse_dec,
+			physical_delta=-disburse_dec,
+			custodial_reserve_delta=-disburse_dec,
+			reference_doctype="Payment Receipt",
+			reference_name=doc.name,
+			line_key=f"CUST_REF:{new_rem}",
+			idempotency_key=key,
+			cash_session=session_name,
+			remarks=clean_reason,
+		)
+	except frappe.UniqueValidationError:
+		frappe.throw(_("Custodial refund operation ID was already used with different parameters."))
+	refund_entries[operation.hex] = tle.name
+	doc.db_set({
+		"custodial_remaining_amount": new_rem,
+		"custodial_refund_entries": json.dumps(refund_entries, sort_keys=True),
+	}, update_modified=False)
+	return {
+		"payment_receipt": doc.name,
+		"treasury_ledger_entry": tle.name,
+		"refunded_amount": float(disburse_dec),
+		"custodial_remaining_amount": float(new_rem),
+	}

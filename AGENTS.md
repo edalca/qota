@@ -126,7 +126,8 @@ valores.
 - `Collections` is registered in `qota/modules.txt` (`qota/collections/`) as
   the third domain module and owns `Collections Settings`, `Debt Ledger Entry`,
   `Advance Ledger Entry`, `Advance Operation` (and `Advance Operation Allocation`),
-  `Payment Receipt` (and its child tables), `Payment Receipt Adjustment`,
+  `Payment Receipt` (and its child tables, including `Payment Receipt Payment`),
+  `Payment Verification`, `Payment Receipt Adjustment`,
   `Debt Refinancing` (and `Refinancing Settled Debt`, `Refinancing Projected Surcharge`,
   `Amortization Schedule Item`, `Debt Refinancing Revision`), and the Collections
   reports (`Aging Report`, `Daily Collection`, `Customer Statement`,
@@ -134,12 +135,14 @@ valores.
 - `Treasury` (`qota/treasury/`, replacing the former `Expenditures` module) is
   the fourth domain module and owns `Treasury Settings`, `Treasury Enablement Cycle`,
   `Currency Denomination`, `Collection User`, `Collection Point` (with
-  `Collection Point Assignment`), `Treasury Account` (with
-  `Treasury Account Permission`), `Treasury Opening Balance`, `Cash Session`
-  (with `Cash Count Denomination` and its `Cash Session Opening` and
-  `Cash Session Closing` print formats), `Treasury Ledger Entry`,
-  `Treasury Reconciliation Item`, and the relocated `Expense Category` and
-  `Expense Voucher` (retaining their standalone legacy behavior and print format).
+  `Collection Point Assignment`), `Treasury Account`, `Treasury Opening Balance`,
+  `Cash Session` (with `Cash Count Denomination` and its `Cash Session Opening`
+  and `Cash Session Closing` print formats), `Cash Session Exceptional Closure`,
+  `Treasury Ledger Entry`, `Treasury Reconciliation Item`, `Treasury Beneficiary`,
+  `Income Category`, `Income Receipt`, `Expense Receipt`, and the relocated
+  `Expense Category` and historical `Expense Voucher` (operationally retired in
+  favor of `Expense Receipt`, retaining read-only historical records and print
+  format pending migration).
 
 A DocType stays in the module that owns its files under
 `qota/<module>/doctype/`. Menu changes do not move DocTypes between modules:
@@ -151,6 +154,59 @@ technical ownership and visual placement in Desk sidebars are independent
 helper modules remain internal to their owning module, and cross-module
 collaboration runs through DocType controllers and their public operations
 without direct circular dependencies.
+
+## Framework-first architecture and responsibility boundaries
+
+Use Frappe as the application framework and implement only the functionality
+that belongs to Qota's business domain. Do not rebuild capabilities that Frappe
+already provides adequately.
+
+Prioritize native Frappe mechanisms:
+
+- Native document lifecycle (`insert`, `save`, `submit`, `cancel`, `delete`).
+- Native `Role` and `DocPerm` authorization in each DocType JSON, managed via
+  Role Permission Manager, allowing administrators to define custom roles.
+- Field-level restrictions via `permlevel`.
+- Record-level restrictions via native `User Permission` (for example,
+  restricting users to specific `Treasury Account` or `Collection Point`
+  records).
+- Multi-step approvals via native Frappe `Workflow`.
+- Native naming (`autoname` / `NamingSeries`), reserving custom atomic counter
+  helpers strictly for concurrent transactional series where MariaDB
+  `REPEATABLE-READ` gap locks on missing `tabSeries` keys would otherwise cause
+  deadlocks.
+- Native database transactions and row-locking APIs (`frappe.get_doc(..., for_update=True)`
+  when child rows also require locking, and `frappe.db.get_value` /
+  `frappe.db.get_values(..., for_update=True, wait=...)` or parameterized
+  locking reads when only header rows should be locked).
+- Document validations in controllers and native Desk forms, lists, dialogs,
+  and actions.
+
+Do not maintain parallel permission engines, per-account capability tables,
+custom permission types, or hardcoded role-name checks in Python controllers
+when native `DocPerm` / `User Permission` authorization applies. Preserve native
+authorization across all entry points (Desk, RPC `@frappe.whitelist()`, API,
+and internal operations) and never use `ignore_permissions` to bypass end-user
+authorization. Business invariants (such as field immutability, restricted
+collection point assignment, valid current-day open cash session, sufficient
+available funds, immutability of confirmed records, and blocks from pending
+verifications) reside in the owning controllers and apply regardless of user
+role.
+
+Distribute code responsibilities strictly:
+
+- Operations belonging to a DocType reside in its controller.
+- Operations genuinely shared across DocTypes within one module reside in that
+  module.
+- Genuinely cross-module primitives reside in `qota/common/` (or `qota/roles.py`
+  for default role provisioning coordinated by `qota/setup.py`).
+- Do not introduce generic service layers, wrappers, coordinators, or mandatory
+  snapshot frameworks without demonstrable technical or business necessity.
+- Where an operation must detect concurrent changes between preparation and
+  confirmation (such as `Payment Receipt`), use a DocType-specific,
+  server-generated persistent JSON snapshot validated under transactional locks
+  at confirmation without silently refreshing stale state or holding locks
+  across user editing.
 
 ## Desk navigation
 
@@ -184,7 +240,8 @@ microanimations run through `--icon-motion-opacity` and respect
   The glyph is a rounded horizontal wallet with a lateral clasp, an accent snap
   button, and a visible banknote tucked into the top opening that rises slightly
   on hover. Opens on Payment Receipt. Root links:
-  Payment Receipt, Debt Refinancing, Debt Ledger Entry, Payment Receipt Adjustment.
+  Payment Receipt, Payment Verification, Debt Refinancing, Debt Ledger Entry,
+  Payment Receipt Adjustment.
   Advances has Advance Operation and Advance Ledger Entry. Reports has
   Daily Collection, Customer Statement, Aging Report, Advance Payments, and
   Advances and Surpluses. Settings has Collections Settings. File:
@@ -213,11 +270,13 @@ microanimations run through `--icon-motion-opacity` and respect
   glyph is a rounded safe with an interior door seam, lateral hinges, bottom
   supports, a three-spoke accent dial that rotates on hover, and a corner
   accent coin bearing a vector dollar sign that rises slightly on hover. Opens
-  on Cash Session. Root links: Cash Session, Collection Point, Treasury Account
-  and Expense Voucher. Operations has Treasury Opening Balance, Treasury Ledger
-  Entry and Treasury Enablement Cycle. Reconciliation has Treasury Reconciliation
-  Item. Settings has Collection User, Currency Denomination, Expense Category
-  and Treasury Settings. File: `qota/treasury/sidebar/treasury/treasury.json`.
+  on Cash Session. Root links: Cash Session, Collection Point, Treasury Account,
+  Income Receipt and Expense Receipt. Operations has Treasury Opening Balance,
+  Cash Session Exceptional Closure, Treasury Ledger Entry and Treasury
+  Enablement Cycle. Reconciliation has Treasury Reconciliation Item. Settings
+  has Collection User, Treasury Beneficiary, Currency Denomination, Income
+  Category, Expense Category and Treasury Settings. File:
+  `qota/treasury/sidebar/treasury/treasury.json`.
 
 The Service Management workspace is available at `/desk/service-management`.
 Contract Service remains accessible from links on Service Contract and related
@@ -336,8 +395,18 @@ suspensions and artificial bills have no role in representing an exclusion.
 
 ## Collections
 
+The native Payment Receipt list shows institutional daily collection and receipt
+counts, the operator's cash session when Treasury is enabled, and quick filters
+that combine with the native filter dialog. Daily confirmed funds
+use the effective payment date and the tender breakdown shared with Daily
+Collection. The pending verification amount is the new non-cash amount of
+authorized pending receipts. The daily receipt count and Today filter use the
+record's creation date. Native read and record permissions constrain each
+population before aggregation.
+
 `Collections Settings` (Single with `Payments` and `Refinancing` tabs) governs partial cash payment authorization (`allow_partial_payments`, default `0`),
 optional cash change calculation on submit (`enable_change_calculation`, default `0`),
+optional non-cash payment verification (`enable_payment_verification`, default `0`, effectively forced on whenever `Treasury Settings.enable_treasury == 1`),
 and refinancing policies (`installment_due_days`,
 down payment requirement/minimum percentage/validity days, and interest/capitalization policies).
 `allow_partial_payments` restricts cash partial payments only and never blocks
@@ -353,8 +422,9 @@ settlement decomposition (`paid_amount`, `advance_applied_amount`,
 origin references (`reference_doctype`, `reference_name`), uniform `Period` (`MM-YYYY`
 stored in `billing_period`), scheduled refinancing installment metadata
 (`scheduled_date`, `scheduled_period`, `refinancing_installment_id`, `installment_number`,
-`principal_component`, `interest_component`), temporary refinancing reservation state
-(`is_reserved`, `reserved_by_refinancing`, `reserved_until`), and payment status
+`principal_component`, `interest_component`), temporary reservation state
+(`is_reserved`, `reservation_type`, `reserved_by_doctype`, `reserved_by_name`,
+`reserved_by_refinancing`, `reserved_until`), and payment status
 derived from the ledger. Each new obligation matches the contract and amount
 of a submitted source. Settlement components are nonnegative and their sum cannot exceed the charge.
 Operational orders retain their `Executed` status.
@@ -374,9 +444,66 @@ In automatic mode the receipt uses available credit first. Manual mode accepts a
 explicit amount up to the available balance and the selected obligations. An entirely credit-funded settlement records zero cash.
 `Advance Operation` (`ADV-.YY.-.#####`) converts monthly advances into available
 credit, transfers authorized balances as available credit at the destination,
-refunds money or records voluntary renunciation. The institution explicitly
+refunds money or records voluntary renunciation. When `Treasury` is enabled,
+`Refund` requires an authorized origin container (`Collection Point` with a
+valid open `Cash Session` or `Treasury Account` accessible under native
+permissions) with sufficient available funds, atomically recording the `Advance
+Ledger Entry` debit and `Treasury Ledger Entry` outflow (never creating an
+`Expense Receipt`), while `Conversion`, `Transfer`, and `Renunciation` generate
+zero `Treasury Ledger Entry` movements. The institution explicitly
 enables transfers, recipient classes and partial transfers. Historical manual
 applications remain available for audit.
+
+`Payment Receipt` supports five closed native payment methods (`Cash`,
+`Bank Transfer`, `Bank Deposit`, `Card`, `Check`) plus authorized custodial
+re-application on single or combined payments (`Payment Receipt Payment`),
+distinguishing the backed effective payment date (`payment_date`, used for late
+surcharge evaluation) from registration (`registered_at`) and verification
+(`verified_at`). With `Treasury` enabled, every new `Payment Receipt`—including
+100% non-cash and combined receipts—requires an authorized `Collection Point`
+and a valid current-day `Open` `Cash Session` to create, save or submit the
+receipt. When the operator lacks a valid session, Desk shows an informational
+message in the receipt list and directs a direct new-form visit back to that
+list. The operator opens a session or closes a prior-day session using the
+corresponding list action. A current session permits immediate access to the
+form. With Treasury disabled, Desk allows the normal add flow and hides the
+cash-session banner. The controller validates the session requirement
+transactionally on each draft write and submission. Non-cash
+components never increase physical cash in the session count. Cash change validation checks
+available cash plus cash tendered ($A_{\text{CP}} + \text{received} \ge \text{change}$)
+and records only `net_cash_retained` in `Treasury Ledger Entry` alongside
+`cash_received` and `change_returned`.
+
+When verification applies (`enable_treasury == 1` or
+`enable_payment_verification == 1`) and a receipt includes any non-cash
+component, submission places the indivisible receipt in `Pending Verification`
+and creates `Payment Verification` (`PVER-.YY.-.#####`, `Pending` → `Approved` |
+`Rejected`) via `doc_events` in the same transaction:
+- While `Pending`, obligations are reserved (`reservation_type = 'Payment Verification'`),
+  committed `Available Credit` is held, combined physical cash is encumbered in
+  the `Collection Point` as `verification_reserve_delta` ($R^{\text{verif}}$),
+  and the `Service Contract` (not other contracts of the same subscriber) is
+  blocked under canonical locks from any new `Payment Receipt`, any suspension
+  or fine (`Service Status Cycle`, `Service Charge`), and any modification to
+  existing obligations (`Monthly Bill` / `Connection Bill` / `Service Charge`
+  cancellation, `Debt Refinancing`, `Billing Regularization`, `Advance Operation`,
+  `Payment Receipt Adjustment`), while ordinary monthly billing and read queries
+  continue normally.
+- Approving `Payment Verification` validates native permissions and `User Permission`
+  access on the destination `Treasury Account`. A unique server-managed key on
+  `Payment Receipt Payment` arbitrates concurrent claims of the same normalized
+  `(account, method, reference)`. Authorized cancellation releases that claim
+  in the same transaction. Approval credits non-cash funds directly
+  to the `Treasury Account`, releases $R^{\text{verif}} \to A$ in the
+  `Collection Point` without a second physical cash entry, settles the receipt
+  at its effective `payment_date`, and never alters historical closed sessions.
+- Rejecting `Payment Verification` (mandatory reason) atomically cancels the
+  `Payment Receipt` (`docstatus = 2`), releases reserved obligations and held
+  credit, leaves the rejected non-cash component unapplied, and converts any net
+  cash actually retained by the institution into free `Available Credit`
+  (`Advance Ledger Entry`) on the original `Service Contract` (releasing
+  $R^{\text{verif}} \to A$ in `Treasury Ledger Entry` without fictitious refunds
+  or double income counting).
 
 `Payment Receipt` enforces chronological order per concept, with the exception
 that newer `Monthly Fee` bills covering `Active` services may be paid even when older
@@ -385,10 +512,41 @@ service on the same contract. It supports configurable partial payments, cash ch
 and refinancing operations (down payment formalization, early installments, extraordinary
 principal payments, and early settlement). It derives `current_debt` and `total_pending`
 server-side as informational snapshots and blocks cancellation when downstream financial
-or operational dependencies exist. `Payment Receipt Adjustment` (`PRA-.YY.-.#####`) records
+or operational dependencies exist. When `Treasury` is enabled, cancelling a
+confirmed `Paid` receipt (including receipts from prior closed sessions or
+periods) never mutates historical sessions, counts, or original ledger entries;
+instead it executes in the current effective date under either `Effective Refund`
+(outflow from an authorized container with sufficient available funds) or
+`Retain in Custody` (retaining $R^{\text{cust}}$ and `custodial_remaining_amount`
+for traced re-application or refund without automatic `Advance Ledger Entry`
+credit). `Payment Receipt Adjustment` (`PRA-.YY.-.#####`) records
 verified subscriber cash-delivery differences (`Underpayment` creating a `Payment Difference`
-obligation; `Overpayment` crediting `Advance Ledger Entry`) without mutating the original
+obligation; `Overpayment` crediting `Advance Ledger Entry`) only while the
+originating `Cash Session` is not closed, without mutating the original
 receipt or shifting cashier shortages onto the subscriber.
+
+A pending verification commits its custodial reapplication amounts on the
+cancelled source receipts under the same row locks used for refunds and
+reapplications. Rejection releases the commitment. Approval releases it and
+consumes the source balance and ledger reserve in the same transaction. A
+custodial refund uses an operation UUID established before confirmation. Its
+unique immutable `Treasury Ledger Entry` records the request and the balance
+after the refund. The locked source receipt links the UUID to that entry in
+the same transaction. Replaying the same UUID with matching parameters returns
+the original result. A separate refund requires a new UUID.
+
+`Daily Collection` applies native document and report restrictions before it
+aggregates. Its rows separate net physical cash, non-cash tender, reapplications
+of custody, prior advances and available credit, change, and total settlement.
+New receipts store physical cash net of change in `net_cash_retained`. The
+report interprets older receipts using their recorded tender breakdown or
+historical payment mode.
+
+Verification detail and decisions require native access to the verification,
+receipt, and every involved collection point, treasury account and custody
+source. Restricted verification snapshots are excluded from standard
+read permissions. Operators can obtain authorized payment lines through the
+verification detail operation.
 
 The receipt uses one native Desk form. Choosing the contract loads subscriber and
 premises information, available advances and the full outstanding amount of each
@@ -457,12 +615,20 @@ and `Period` renders as `Período`.
 on clean installations and updated sites. While disabled, `Service Management`,
 `Billing`, and `Collections` operate without requiring collection points, cash
 sessions, or treasury accounts, while Treasury configuration and historical
-records remain readable according to role and container permissions. `Treasury`
+records remain readable according to native role and `User Permission` rules. `Treasury`
 reuses the single institutional currency (`qota/common/money.py`, validating
 coherence between System Defaults and `Billing Settings.default_currency`) and
 snapshots `currency` and `currency_precision` onto every cycle and financial
-record. Native currency changes and cycle activation share a transaction
-coordinator. Later precision changes apply to new cycles. A cycle already in
+record. Native currency changes and cycle activation share a native row-lock
+transition coordinator on the `Treasury Enablement Cycle` `DocType` record
+without writing auxiliary rows to `tabSeries`. Receipt confirmation,
+cancellation and payment verification take a shared transition lock before
+their financial decision and read the current enablement setting. Activation
+and deactivation take the exclusive transition lock before their catalog and
+cycle locks. Cash session opening and closure maintain the point of the open
+session on the locked Collection User. Receipt submission resolves the point
+from that row and validates the authoritative session under its point and
+session locks. Later precision changes apply to new cycles. A cycle already in
 progress keeps its frozen currency and precision for counts and reprints.
 DocType controllers under `qota/treasury/` have zero imports into
 `Service Management`, `Billing`, or `Collections`.
@@ -470,12 +636,13 @@ DocType controllers under `qota/treasury/` have zero imports into
 Each continuous activation period is tracked as an immutable-history
 `Treasury Enablement Cycle` (`TCYC-.####`, `Active` → `Closed`). Enabling
 `Treasury` (`0 → 1`) requires at least one operational unit ready (an enabled
-`Treasury Account` with user permissions or an enabled `Collection Point` with
+`Treasury Account` accessible to an enabled user or an enabled `Collection Point` with
 an enabled authorized `Collection User`, plus active `Currency Denomination`
 records when `cash_count_mode == "By Denomination"`) and opens a new `Active`
 cycle. Administrative deactivation (`1 → 0`) is permitted even when containers
 hold positive balances provided zero `Cash Session` records are `Open`, zero
-`Treasury Reconciliation Item` records have pending balances, and zero active
+`Treasury Reconciliation Item` records have pending balances, zero
+`Payment Verification` records are `Pending`, and zero active
 ledger reserves exist; deactivation closes the current cycle while preserving
 all historical records and closing balances. Reactivating `Treasury` (`0 → 1`)
 opens a new cycle without carrying prior cycle balances forward, without
@@ -487,22 +654,22 @@ differences; every container used in the new cycle requires its own confirmed
 `Collection User` (`CUSR-.####`) enrolls native Frappe `User` accounts as cash
 operators without duplicating user profile fields or depending on HR modules.
 `Collection Point` (`CPNT-.####`) models physical cash custody directly without
-creating a mirror `Treasury Account`, supporting `Open Access` and
-`Restricted Access` (via `Collection Point Assignment` to `Collection User`,
-enforcing at most one `Restricted Access` point per operator under `FOR UPDATE`
-locks and blocking disablement or access removal while a `Cash Session` is
-`Open`). `Treasury Account` (`TACC-.####`) supports `Main Cash` and `Bank`
-accounts only. `account_type` is immutable from the first persisted save,
-including before any financial movement. `Main Cash` holds cash directly
-under Treasury custody. `Bank` holds funds in an institutional bank account.
-Each collection point holds its own cash independently of Treasury accounts.
-Correcting a classification requires creating a separate account. The
-original account may be disabled or deleted under the existing rules.
-Account permissions are governed server-side (`permission_query_conditions`,
-`has_permission`, controllers, and whitelisted endpoints) by per-account
-`Treasury Account Permission` rows (`can_view` and `can_initialize_balance`
-currently active; future operational capability flags remain hidden, read-only,
-and rejected by server validation). `Auditor` holds read-only transversal
+creating a mirror `Treasury Account`; `point_name` and `location` are immutable
+from the first persisted save in both Desk and server, preserving historical
+identity while supporting `Open Access` and `Restricted Access` (via
+`Collection Point Assignment` to `Collection User`, enforcing at most one
+`Restricted Access` point per operator under `FOR UPDATE` locks and blocking
+disablement or access removal while a `Cash Session` is `Open`). `Treasury Account`
+(`TACC-.####`) supports `Main Cash` and `Bank` accounts only. `account_type` is
+immutable from the first persisted save, including before any financial
+movement. `Main Cash` holds cash directly under Treasury custody. `Bank` holds
+funds in an institutional bank account. Each collection point holds its own
+cash independently of Treasury accounts. Correcting a classification requires
+creating a separate account. Authorization across Treasury and Collections uses
+native Frappe `DocPerm` (including `if_owner`), `permlevel`, `User Permission`
+(enforced via explicit `treasury_account` and `collection_point` `Link` fields
+and server `has_permission` checks), and `Workflow`, without parallel
+capability tables or hardcoded role checks. `Auditor` holds read-only
 visibility with zero mutation privileges.
 
 `Currency Denomination` (`CDEN-.####`, `Bill` | `Coin`) defines configurable
@@ -539,27 +706,42 @@ funds, and subsequent shortages that erode cash associated with prior pending
 surpluses reflect true physical cash $P$ and reserve impairment $D^{\text{reserve}}$
 while keeping $A \in [0, P]$ and preserving original pool items intact.
 
-`Cash Session` (`CSES-.YY.-.#####`, Submittable, non-cancellable, `Draft` →
-`Open` → `Closed`) enforces at most one `Open` session per `Collection Point`
-and at most one `Open` session per `Collection User`, distinguishes container
-cycle initialization (`Treasury Opening Balance`) from `expected_opening_cash`
-and counted opening/closing cash, supports direct ordinary closure by the
-responsible custodian (`close_session`) with current write permission and
-operational access, without treasurer approval or forced cash handover, and
-supports supervisory `close_session_exceptionally`
-(`System Manager` / `Treasury Manager` with mandatory justification, preserving
-`collection_user` and recording `closed_by_user`). Both stages freeze immutable
-JSON snapshots rendered by the standard `Cash Session Opening` and
-`Cash Session Closing` Jinja print formats. Concurrent operations serialize
-deterministically under canonical `FOR UPDATE` / `LOCK IN SHARE MODE` ordering
-(`Collection User` → `Collection Point` → `Cash Session` → `Treasury Account`
-→ `Treasury Reconciliation Item` → `Treasury Enablement Cycle`).
+`Cash Session` (`CSES-.YY.-.#####`, Submittable, non-cancellable, `Open` →
+`Closed`, generated exclusively through authorized opening and closing
+procedures rather than manual form creation) enforces at most one `Open`
+session per `Collection Point`, at most one `Open` session per `Collection User`,
+and institutional daily validity (`America/Tegucigalpa`: an `Open` session from
+a previous institutional calendar day blocks new payments until closed with a
+real count, differences, and justification and followed by a new opening, with
+zero automatic midnight closures and allowing legitimate close-and-reopen on
+the same day). Ordinary opening and closing use the dedicated actions in the
+`Payment Receipt` list view. Supervisory closure when the
+original custodian is unavailable is recorded through the independent
+Submittable DocType `Cash Session Exceptional Closure` (`CSEC-.YY.-.#####`,
+non-cancellable, governed by native `DocPerm`), which invokes the shared
+session-closing business logic, preserves the original `collection_user`,
+records `closed_by_user`, mandatory reason, count, differences, and financial
+references, and frees the `Collection Point` for subsequent opening. Both
+stages freeze immutable JSON snapshots rendered by the standard
+`Cash Session Opening` and `Cash Session Closing` Jinja print formats.
+Concurrent operations serialize deterministically under canonical header-level
+`FOR UPDATE` / `LOCK IN SHARE MODE` ordering (`L1`..`L15`).
 
-`Expense Category` and `Expense Voucher` (`EGR-.YY.-.#####`) reside in
-`Treasury`, preserving existing records, permissions, print format, and
-standalone behavior without generating `Treasury Ledger Entry` movements.
-`Payment Receipt` in `Collections` continues operating independently without
-generating `Treasury Ledger Entry` movements.
+`Treasury Beneficiary` (`TBEN-.####`, `Individual` | `Legal Entity`) provides
+the unified lightweight payee/beneficiary registry. `Income Category` and
+`Income Receipt` (`IRC-.YY.-.#####`, Submittable) record non-Collections
+institutional income directly into an authorized `Treasury Account`. `Expense
+Category` and `Expense Receipt` (`ERC-.YY.-.#####`, Submittable, `Draft` →
+`Submitted`, compatible with native Frappe `Workflow` when prior approval is
+desired and generating financial movements strictly on `Submit`) record direct
+institutional expenses from an authorized `Treasury Account` (`Main Cash` or
+`Bank`, never independently from a `Collection Point`). Direct receipts
+use the currency and precision of the active cycle. Supporting files for
+institutional receipts and non-cash payments must be registered private files
+readable by the acting user. `Expense Voucher` (`EGR-.YY.-.#####`) is
+operationally retired in favor of `Expense Receipt`, keeping existing historical
+records and print format read-only without retroactive `Treasury Ledger Entry`
+movements pending historical migration.
 
 ## Service Management
 
@@ -682,10 +864,12 @@ assigns only missing regions without invoking `Subscriber.save` or altering
 phone numbers, preserves invalid historical numbers for later correction, and
 records counts, actor, date, and region in `Version`.
 
-`qota/setup.py` (`after_install`) idempotently ensures the fixed seven weekdays and
-the nine native Qota domain roles without the `QOTA` prefix (`Governance Manager`, `Governance User`,
-`Billing Manager`, `Billing User`, `Collections Manager`, `Collections User`,
-`Treasury Manager`, `Treasury User`, `Auditor`), the unique native `Connection` and
+`qota/roles.py` centralizes the nine default Qota domain roles without the `QOTA` prefix
+(`Governance Manager`, `Governance User`, `Billing Manager`, `Billing User`,
+`Collections Manager`, `Collections User`, `Treasury Manager`, `Treasury User`,
+`Auditor`) and is invoked idempotently by `qota/setup.py` (`before_install` and
+`after_install`, without overwriting existing role configurations). `qota/setup.py`
+also idempotently ensures the fixed seven weekdays, the unique native `Connection` and
 `Reconnection` `Service Charge Type` records, the `Service Status Cycle` and
 `Service Incident Report` links inside Operations on the `Service Management` sidebar,
 the Institutional Settings link in Settings, the `Service Management` and `Treasury`
@@ -817,12 +1001,18 @@ Spanish translation CSVs are retired.
   `Collection User` → `Usuario de cobro`, `Collection Point` → `Punto de cobro`,
   `Collection Point Assignment` → `Asignación de punto de cobro`,
   `Treasury Account` → `Cuenta de tesorería`,
-  `Treasury Account Permission` → `Permiso de cuenta de tesorería`,
   `Treasury Opening Balance` → `Saldo inicial de tesorería`,
   `Cash Session` → `Sesión de caja`,
+  `Cash Session Exceptional Closure` → `Cierre excepcional de sesión de caja`,
   `Cash Count Denomination` → `Desglose de denominaciones de arqueo`,
   `Treasury Ledger Entry` → `Registro de movimiento de tesorería`,
-  `Treasury Reconciliation Item` → `Partida pendiente de conciliación`.
+  `Treasury Reconciliation Item` → `Partida pendiente de conciliación`,
+  `Payment Verification` → `Verificación de pago`,
+  `Payment Receipt Payment` → `Medio de pago del recibo`,
+  `Treasury Beneficiary` → `Beneficiario de tesorería`,
+  `Income Category` → `Categoría de ingreso`,
+  `Income Receipt` → `Recibo de ingreso`,
+  `Expense Receipt` → `Recibo de egreso`.
 - Preserve `msgctxt` contexts and exact format placeholders (`{0}`, `{1}`,
   `%(...)s`, `%s`), resolve and clear every `fuzzy` flag, never rerun
   `bench migrate-csv-to-po`, and compile `.mo` catalogs with

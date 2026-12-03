@@ -24,7 +24,10 @@ frappe.query_reports["Daily Collection"] = {
 				{ "value": "Cash", "label": __("Cash") },
 				{ "value": "Available Credit", "label": __("Available Credit") },
 				{ "value": "Bank Transfer", "label": __("Bank Transfer") },
+				{ "value": "Bank Deposit", "label": __("Bank Deposit") },
+				{ "value": "Card", "label": __("Card") },
 				{ "value": "Check", "label": __("Check") },
+				{ "value": "Combined", "label": __("Combined") },
 				{ "value": "Credit Card", "label": __("Credit Card") }
 			]
 		}

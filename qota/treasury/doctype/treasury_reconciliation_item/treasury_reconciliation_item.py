@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from decimal import Decimal, InvalidOperation
 
 import frappe
@@ -14,7 +15,9 @@ from frappe.utils import cint, get_datetime
 
 from qota.common.dates import local_now
 from qota.common.money import to_decimal
-from qota.treasury.locks import lock_active_enablement_cycle
+from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import (
+	lock_active_enablement_cycle,
+)
 from qota.treasury.naming import next_treasury_document_name
 
 _RECONCILIATION_INSERT_AUTH = object()
@@ -23,6 +26,24 @@ _RECONCILIATION_UPDATE_AUTH = object()
 ACTIVE_ITEM_TYPES: tuple[str, ...] = ("Cash Shortage", "Cash Surplus")
 ACTIVE_ORIGIN_STAGES: tuple[str, ...] = ("Opening", "Closing")
 ALLOWED_CONTAINER_TYPES: tuple[str, ...] = ("Collection Point", "Treasury Account")
+
+
+def lock_reconciliation_items(names: Iterable[str]) -> list[str]:
+	"""Lock Treasury Reconciliation Item header rows in ascending name order (`L14`)."""
+	unique_names = sorted({str(name).strip() for name in names if name and str(name).strip()})
+	if not unique_names:
+		return []
+	return list(
+		frappe.db.get_values(
+			"Treasury Reconciliation Item",
+			filters={"name": ("in", unique_names)},
+			fieldname="name",
+			order_by="name asc",
+			for_update=True,
+			pluck=True,
+		)
+		or ()
+	)
 
 
 def on_doctype_update() -> None:
@@ -108,27 +129,43 @@ def create_reconciliation_item(
 		frappe.throw(_("Treasury Ledger Entry is required for Treasury Reconciliation Item."))
 
 	if (
-		container_type != "Collection Point" or collection_point != container_name
-		or reference_doctype != "Cash Session" or reference_name != cash_session
+		container_type != "Collection Point"
+		or collection_point != container_name
+		or reference_doctype != "Cash Session"
+		or reference_name != cash_session
 	):
 		frappe.throw(_("Treasury movement does not match its source document."))
 	if not frappe.db.get_value(container_type, container_name, "name", for_update=True):
 		frappe.throw(_("Container name is required."))
 	stage = origin_stage.lower()
 	source = frappe.db.get_value(
-		"Cash Session", cash_session,
+		"Cash Session",
+		cash_session,
 		["collection_user", f"{stage}_reconciliation_item"],
-		as_dict=True, for_update=True,
+		as_dict=True,
+		for_update=True,
 	)
 	expected_key = f"TRI:CSES-{'OPEN' if origin_stage == 'Opening' else 'CLOSE'}:{cash_session}"
 	if not source or source.collection_user != collection_user or idempotency_key != expected_key:
 		frappe.throw(_("Treasury movement does not match its source document."))
 
 	tle_row = frappe.db.get_value(
-		"Treasury Ledger Entry", treasury_ledger_entry,
-		["enablement_cycle", "container_type", "container_name", "currency", "currency_precision",
-		 "amount", "movement_type", "reference_doctype", "reference_name", "cash_session"],
-		as_dict=True, for_update=True,
+		"Treasury Ledger Entry",
+		treasury_ledger_entry,
+		[
+			"enablement_cycle",
+			"container_type",
+			"container_name",
+			"currency",
+			"currency_precision",
+			"amount",
+			"movement_type",
+			"reference_doctype",
+			"reference_name",
+			"cash_session",
+		],
+		as_dict=True,
+		for_update=True,
 	)
 	if not tle_row:
 		frappe.throw(_("Treasury Ledger Entry {0} does not exist.").format(treasury_ledger_entry))
@@ -199,6 +236,7 @@ def create_reconciliation_item(
 	item.origin_stage = origin_stage
 	item.container_type = container_type
 	item.container_name = container_name
+	item.treasury_account = container_name if container_type == "Treasury Account" else None
 	item.collection_point = collection_point
 	item.collection_user = collection_user
 	item.cash_session = cash_session

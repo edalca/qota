@@ -24,10 +24,23 @@ from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import (
 	reverse_advance_movements_for_reference,
 )
 from qota.collections.doctype.collections_settings.collections_settings import get_collections_settings
-from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import apply_dle_settlement
+from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
+	apply_dle_settlement,
+	assert_no_pending_contract_payment_verification,
+)
 from qota.collections.naming import next_advance_document_name
 from qota.common.events import queue_domain_event
 from qota.common.money import get_currency_quantum, to_decimal
+from qota.treasury.doctype.cash_session.cash_session import (
+	get_and_lock_active_cash_session,
+	get_operator_cash_session_status,
+)
+from qota.treasury.doctype.treasury_account.treasury_account import get_authorized_treasury_account
+from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import (
+	get_container_balances,
+	record_treasury_movement,
+)
+from qota.treasury.doctype.treasury_settings.treasury_settings import is_treasury_enabled
 
 
 OPERATION_TYPES = ("Conversion", "Transfer", "Refund", "Renunciation")
@@ -59,12 +72,22 @@ class AdvanceOperation(Document):
 
 		submitting = cint(self.docstatus) == 1
 		source = self._validate_contract(self.service_contract, _("Service Contract"), for_update=submitting)
+		assert_no_pending_contract_payment_verification(
+			self.service_contract,
+			operation_label=_("Advance Operation"),
+			for_update=submitting,
+		)
 		self.subscriber = source.subscriber
 		settings = get_collections_settings()
 		self.allocations = []
 		self.no_cash_outflow_acknowledged = int(self.operation_type == "Renunciation")
 		if self.operation_type == "Transfer":
 			self._validate_transfer(settings, for_update=submitting)
+			assert_no_pending_contract_payment_verification(
+				self.destination_contract,
+				operation_label=_("Advance Operation"),
+				for_update=submitting,
+			)
 			self.source_balance_type = BOTH_BALANCES
 		else:
 			self.destination_contract = None
@@ -75,7 +98,13 @@ class AdvanceOperation(Document):
 				self.source_balance_type = BOTH_BALANCES
 		if self.source_balance_type not in (*BALANCE_TYPES, BOTH_BALANCES):
 			frappe.throw(_("Select a valid source balance."))
-		if self.operation_type == "Refund" and self.refund_mode not in ("Cash", "Bank Transfer", "Check"):
+		if self.operation_type == "Refund" and self.refund_mode not in (
+			"Cash",
+			"Bank Transfer",
+			"Bank Deposit",
+			"Card",
+			"Check",
+		):
 			frappe.throw(_("Select how the refund was paid."))
 
 		quantum, _precision = get_currency_quantum()
@@ -94,6 +123,7 @@ class AdvanceOperation(Document):
 
 		if submitting:
 			self._check_draft_balances(balances, quantum)
+		self._validate_treasury_refund_source(amount, submitting=submitting)
 		self.amount = float(amount)
 		self.available_balance_snapshot = float(available)
 		self.monthly_advance_snapshot = float(balances[MONTHLY_ADVANCE])
@@ -103,6 +133,70 @@ class AdvanceOperation(Document):
 		self.cash_outflow = self.amount if self.operation_type == "Refund" else 0
 		if not submitting:
 			self.status = "Draft"
+
+	def _validate_treasury_refund_source(self, amount: Decimal, *, submitting: bool) -> None:
+		if self.operation_type != "Refund" or not is_treasury_enabled():
+			self.funding_source_type = None
+			self.funding_source_name = None
+			self.treasury_account = None
+			self.collection_point = None
+			self.cash_session = None
+			return
+
+		src_type = (self.funding_source_type or "").strip()
+		src_name = (self.funding_source_name or "").strip()
+		if not src_type and self.refund_mode == "Cash":
+			status_info = get_operator_cash_session_status()
+			if status_info.get("state") == "open_valid" and status_info.get("session"):
+				src_type = "Collection Point"
+				src_name = status_info["session"]["collection_point"]
+				self.funding_source_type = src_type
+				self.funding_source_name = src_name
+
+		if src_type not in ("Collection Point", "Treasury Account") or not src_name:
+			frappe.throw(
+				_("Specify Funding Source Type and Funding Source to process an Advance Refund while Treasury is enabled.")
+			)
+
+		if src_type == "Collection Point":
+			if self.refund_mode != "Cash":
+				frappe.throw(_("Non-cash refunds cannot be disbursed from a Collection Point."))
+			frappe.has_permission("Collection Point", "read", doc=src_name, throw=True)
+			self.collection_point = src_name
+			self.treasury_account = None
+			if submitting:
+				session_doc = get_and_lock_active_cash_session(collection_point=src_name, require_current_day=True)
+				self.cash_session = session_doc.name
+				cp_balances = get_container_balances("Collection Point", src_name)
+				if cp_balances["available_balance"] < amount:
+					frappe.throw(
+						_("Insufficient available cash in Collection Point {0} ({1} < {2}) for refund.").format(
+							src_name, cp_balances["available_balance"], amount
+						)
+					)
+		else:
+			acc = get_authorized_treasury_account(src_name, ptype="read", require_enabled=True, for_update=submitting)
+			if self.refund_mode in ("Bank Transfer", "Bank Deposit", "Card") and acc.get("account_type") != "Bank":
+				frappe.throw(
+					_("Treasury Account {0} must be of type Bank for {1} refunds.").format(
+						src_name, _(self.refund_mode)
+					)
+				)
+			if self.refund_mode == "Cash" and acc.get("account_type") != "Main Cash":
+				frappe.throw(
+					_("Treasury Account {0} must be of type Main Cash for Cash refunds.").format(src_name)
+				)
+			self.treasury_account = src_name
+			self.collection_point = None
+			self.cash_session = None
+			if submitting:
+				ta_balances = get_container_balances("Treasury Account", src_name)
+				if ta_balances["available_balance"] < amount:
+					frappe.throw(
+						_("Insufficient available balance in Treasury Account {0} ({1} < {2}) for refund.").format(
+							src_name, ta_balances["available_balance"], amount
+						)
+					)
 
 	def _check_draft_balances(self, balances: dict, quantum: Decimal) -> None:
 		previous = self.get_doc_before_save()
@@ -167,6 +261,24 @@ class AdvanceOperation(Document):
 					counterparty_contract=self.service_contract if operation == "Transfer" else None,
 					reason=self.reason,
 				)
+		if operation == "Refund" and is_treasury_enabled():
+			quantum, _prec = get_currency_quantum()
+			amt_dec = to_decimal(self.amount, quantum)
+			tle = record_treasury_movement(
+				container_type=self.funding_source_type,
+				container_name=self.funding_source_name,
+				movement_category="Refund",
+				movement_type="Subscriber Advance Refund",
+				amount=amt_dec,
+				physical_delta=-amt_dec,
+				reference_doctype="Advance Operation",
+				reference_name=self.name,
+				idempotency_key=f"ADV-REFUND:{self.name}",
+				cash_session=self.cash_session if self.funding_source_type == "Collection Point" else None,
+				remarks=self.reason,
+			)
+			self.db_set("treasury_ledger_entry", tle.name)
+
 		self.db_set("status", "Executed")
 		queue_domain_event(
 			EVENTS[operation],
@@ -193,10 +305,35 @@ class AdvanceOperation(Document):
 		sc_status = statuses[self.service_contract]
 		if sc_status in ("Closed", "Cancelled"):
 			frappe.throw(_("Cannot cancel Advance Operation on a Closed or Cancelled Service Contract."))
+		assert_no_pending_contract_payment_verification(
+			self.service_contract,
+			operation_label=_("Advance Operation Cancellation"),
+			for_update=True,
+		)
 		if self.operation_type == "Transfer" and self.destination_contract:
 			dest_status = statuses[self.destination_contract]
 			if dest_status in ("Closed", "Cancelled"):
 				frappe.throw(_("Cannot cancel Transfer because Destination Contract is Closed or Cancelled."))
+			assert_no_pending_contract_payment_verification(
+				self.destination_contract,
+				operation_label=_("Advance Operation Cancellation"),
+				for_update=True,
+			)
+
+		if self.operation_type == "Refund" and self.treasury_ledger_entry:
+			if not is_treasury_enabled():
+				frappe.throw(_("Cannot cancel a Treasury-disbursed Advance Refund while Treasury is disabled."))
+			if self.funding_source_type == "Treasury Account":
+				get_authorized_treasury_account(
+					self.funding_source_name, ptype="read", require_enabled=True, for_update=True
+				)
+			elif self.funding_source_type == "Collection Point":
+				frappe.has_permission("Collection Point", "read", doc=self.funding_source_name, throw=True)
+				session_doc = get_and_lock_active_cash_session(
+					collection_point=self.funding_source_name,
+					require_current_day=True,
+				)
+				self.flags._reversal_cash_session = session_doc.name
 
 		if self.operation_type == "Application":
 			quantum, _prec = get_currency_quantum()
@@ -240,6 +377,28 @@ class AdvanceOperation(Document):
 			actor_user=frappe.session.user,
 			reason=_("Cancellation of Advance Operation {0}").format(self.name),
 		)
+		if self.operation_type == "Refund" and self.treasury_ledger_entry and is_treasury_enabled():
+			amt_dec = to_decimal(self.amount, quantum)
+			rev_tle = record_treasury_movement(
+				container_type=self.funding_source_type,
+				container_name=self.funding_source_name,
+				movement_category="Refund",
+				movement_type="Subscriber Advance Refund Reversal",
+				amount=amt_dec,
+				physical_delta=amt_dec,
+				reference_doctype="Advance Operation",
+				reference_name=self.name,
+				idempotency_key=f"ADV-REFUND-REV:{self.name}",
+				cash_session=(
+					self.flags.get("_reversal_cash_session")
+					if self.funding_source_type == "Collection Point"
+					else None
+				),
+				is_reversal=1,
+				reverses_entry=self.treasury_ledger_entry,
+				remarks=_("Cancellation of Advance Operation {0}").format(self.name),
+			)
+			self.db_set("reversal_ledger_entry", rev_tle.name)
 		self.db_set("status", "Cancelled")
 
 
@@ -248,11 +407,18 @@ def get_advance_operation_context(service_contract: str | None = None) -> dict:
 	if not (frappe.has_permission("Advance Operation", "create") or frappe.has_permission("Advance Operation", "write")):
 		frappe.throw(_("Not permitted to manage Advance Operations."), frappe.PermissionError)
 	settings = get_collections_settings()
+	session_status = get_operator_cash_session_status()
 	totals = {
 		"allow_balance_transfer": cint(settings.allow_balance_transfer),
 		"allow_own_contract_transfer": cint(settings.allow_own_contract_transfer),
 		"allow_third_party_transfer": cint(settings.allow_third_party_transfer),
 		"allow_partial_balance_transfer": cint(settings.allow_partial_balance_transfer),
+		"treasury_enabled": bool(session_status.get("treasury_enabled")),
+		"active_collection_point": (
+			session_status["session"]["collection_point"]
+			if session_status.get("state") == "open_valid" and session_status.get("session")
+			else None
+		),
 	}
 	if service_contract:
 		frappe.has_permission("Service Contract", "read", doc=service_contract, throw=True)

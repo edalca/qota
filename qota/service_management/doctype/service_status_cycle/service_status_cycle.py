@@ -20,9 +20,11 @@ from qota.billing.doctype.service_charge_rate.service_charge_rate import (
 from qota.service_management.doctype.service_charge_type.service_charge_type import get_native_charge_type
 from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import get_eligible_credit_lots
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
+	assert_no_pending_contract_payment_verification,
 	get_captured_debt_obligations,
 	get_operative_monthly_bill,
 	has_live_reservation,
+	has_pending_contract_payment_verification,
 	make_debt_ledger_entry,
 )
 from qota.collections.doctype.debt_refinancing.debt_refinancing import expire_overdue_proposals
@@ -275,6 +277,11 @@ class ServiceStatusCycle(Document):
 
 		if cint(contract.docstatus) != 1 or contract.status != "Active":
 			frappe.throw(_("Service Contract {0} must be submitted and Active.").format(self.service_contract))
+		assert_no_pending_contract_payment_verification(
+			self.service_contract,
+			operation_label=_("Service Suspension"),
+			for_update=for_submit,
+		)
 		if cs.service_contract != self.service_contract:
 			frappe.throw(
 				_("Contract Service {0} does not belong to Service Contract {1}.").format(
@@ -583,6 +590,16 @@ def evaluate_service_suspension_eligibility(
 
 	if not economic_only:
 		expire_overdue_proposals(cs.service_contract)
+
+	if has_pending_contract_payment_verification(cs.service_contract, for_update=lock_obligations):
+		return {
+			"eligible": False,
+			"reason": _("Service Contract {0} has a Payment Receipt pending verification.").format(
+				cs.service_contract
+			),
+			"policy": {},
+			"captured_obligations": [],
+		}
 
 	as_of = getdate(eval_date or today())
 	now = local_now()
@@ -1372,6 +1389,11 @@ def execute_suspension(
 
 	# Synchronously expire any overdue refinancing reservations before validating execution
 	expire_overdue_proposals(doc.service_contract)
+	assert_no_pending_contract_payment_verification(
+		doc.service_contract,
+		operation_label=_("Service Suspension Execution"),
+		for_update=True,
+	)
 
 	# Lock and verify captured obligations remain completely unsettled and unreserved since capture
 	if doc.captured_obligations:
@@ -1716,6 +1738,11 @@ def schedule_reconnection(cycle_name: str, scheduled_date: str | None = None) ->
 			)
 		)
 
+	assert_no_pending_contract_payment_verification(
+		doc.service_contract,
+		operation_label=_("Reconnection Scheduling"),
+		for_update=True,
+	)
 	_assert_reconnection_economically_cleared(doc)
 
 	sched_date = getdate(scheduled_date or today())
@@ -1778,6 +1805,11 @@ def execute_reconnection(
 			)
 		)
 
+	assert_no_pending_contract_payment_verification(
+		doc.service_contract,
+		operation_label=_("Reconnection Execution"),
+		for_update=True,
+	)
 	_assert_reconnection_economically_cleared(doc)
 
 	exec_date = getdate(executed_date or today())

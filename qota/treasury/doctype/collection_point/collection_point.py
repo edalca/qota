@@ -1,20 +1,58 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
-"""Physical cash collection points with direct custody and access controls."""
+"""Physical cash collection points with direct custody, immutable identity, and access controls."""
 
 from __future__ import annotations
+
+from collections.abc import Iterable
 
 import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint
 
-from qota.treasury.doctype.collection_user.collection_user import get_collection_user_for_user
-from qota.treasury.locks import lock_collection_points, lock_collection_users
-from qota.treasury.naming import next_treasury_document_name
+from qota.treasury.doctype.collection_user.collection_user import (
+	get_collection_user_for_user,
+	lock_collection_users,
+)
 
 ALLOWED_ACCESS_MODES: tuple[str, ...] = ("Open Access", "Restricted Access")
+
+
+def lock_collection_points(names: Iterable[str] | None = None) -> list[str]:
+	"""Lock Collection Point header rows in ascending name order (`L10`)."""
+	if names is None:
+		return list(
+			frappe.db.get_values(
+				"Collection Point",
+				filters={},
+				fieldname="name",
+				order_by="name asc",
+				for_update=True,
+				pluck=True,
+			)
+			or ()
+		)
+	unique_names = sorted({str(name).strip() for name in names if name and str(name).strip()})
+	if not unique_names:
+		return []
+	return list(
+		frappe.db.get_values(
+			"Collection Point",
+			filters={"name": ("in", unique_names)},
+			fieldname="name",
+			order_by="name asc",
+			for_update=True,
+			pluck=True,
+		)
+		or ()
+	)
+
+
+def _normalize_location(value: str | None) -> str | None:
+	cleaned = (value or "").strip()
+	return cleaned or None
 
 
 class CollectionPoint(Document):
@@ -24,13 +62,26 @@ class CollectionPoint(Document):
 		values.pop("ledger_head", None)
 		return values
 
-	def db_set(self, fieldname, *args, **kwargs):
-		if "ledger_head" in (fieldname if isinstance(fieldname, dict) else (fieldname,)):
-			frappe.throw(_("The Treasury ledger head is maintained by Treasury operations."), frappe.PermissionError)
-		return super().db_set(fieldname, *args, **kwargs)
+	def db_update(self):
+		self._validate_identity_immutability(self.point_name, self.location)
+		return super().db_update()
 
-	def autoname(self) -> None:
-		self.name = next_treasury_document_name(self)
+	def db_set(self, fieldname, value=None, *args, **kwargs):
+		values = fieldname if isinstance(fieldname, dict) else {fieldname: value}
+		if "ledger_head" in values:
+			frappe.throw(
+				_("The Treasury ledger head is maintained by Treasury operations."),
+				frappe.PermissionError,
+			)
+		if "point_name" in values or "location" in values:
+			self._validate_identity_immutability(
+				values.get("point_name", self.point_name),
+				values.get("location", self.location),
+			)
+		return super().db_set(fieldname, value, *args, **kwargs)
+
+	def before_rename(self, *args, **kwargs):
+		frappe.throw(_("Collection Point records cannot be renamed."), frappe.PermissionError)
 
 	def check_if_latest(self):
 		if not self.is_new():
@@ -47,10 +98,14 @@ class CollectionPoint(Document):
 
 	def validate(self) -> None:
 		self.point_name = (self.point_name or "").strip()
+		self.location = _normalize_location(self.location)
 		if not self.point_name:
 			frappe.throw(_("Point Name is required."))
 		if self.access_mode not in ALLOWED_ACCESS_MODES:
 			frappe.throw(_("Access Mode must be Open Access or Restricted Access."))
+
+		if not self.is_new():
+			self._validate_identity_immutability(self.point_name, self.location)
 
 		new_assigned: list[str] = []
 		seen: set[str] = set()
@@ -79,6 +134,21 @@ class CollectionPoint(Document):
 
 		if not self.is_new():
 			self._validate_against_open_session(new_assigned)
+
+	def _validate_identity_immutability(self, requested_name: str | None, requested_location: str | None) -> None:
+		previous = frappe.db.get_value(
+			"Collection Point",
+			self.name,
+			["point_name", "location"],
+			as_dict=True,
+			for_update=True,
+		)
+		if not previous:
+			frappe.throw(_("Collection Point {0} does not exist.").format(self.name))
+		if (requested_name or "").strip() != (previous.point_name or "").strip():
+			frappe.throw(_("Point Name cannot be modified after the Collection Point is saved."))
+		if _normalize_location(requested_location) != _normalize_location(previous.location):
+			frappe.throw(_("Location cannot be modified after the Collection Point is saved."))
 
 	def _validate_single_restricted_point_per_operator(self, assigned_users: list[str]) -> None:
 		placeholders = ", ".join(["%s"] * len(assigned_users))
@@ -143,68 +213,36 @@ class CollectionPoint(Document):
 
 	def on_trash(self) -> None:
 		lock_collection_points([self.name])
-		if frappe.db.exists("DocType", "Treasury Opening Balance"):
-			rows = frappe.db.sql(
-				"""
-				SELECT name
-				FROM `tabTreasury Opening Balance`
-				WHERE target_type = 'Collection Point' AND target_name = %s
-				LIMIT 1 LOCK IN SHARE MODE
-				""",
-				(self.name,),
-			)
-			if rows:
-				frappe.throw(
-					_(
-						"Cannot delete Collection Point {0} because it is referenced by Treasury Opening Balance {1}."
-					).format(self.name, rows[0][0])
-				)
-		if frappe.db.exists("DocType", "Treasury Ledger Entry"):
-			rows = frappe.db.sql(
-				"""
-				SELECT name
-				FROM `tabTreasury Ledger Entry`
-				WHERE container_type = 'Collection Point' AND container_name = %s
-				LIMIT 1 LOCK IN SHARE MODE
-				""",
-				(self.name,),
-			)
-			if rows:
-				frappe.throw(
-					_(
-						"Cannot delete Collection Point {0} because it is referenced by Treasury Ledger Entry {1}."
-					).format(self.name, rows[0][0])
-				)
-		if frappe.db.exists("DocType", "Cash Session"):
-			rows = frappe.db.sql(
+		for ref_doctype, query in (
+			(
+				"Treasury Opening Balance",
+				"SELECT name FROM `tabTreasury Opening Balance` WHERE target_type = 'Collection Point' AND target_name = %s LIMIT 1 LOCK IN SHARE MODE",
+			),
+			(
+				"Treasury Ledger Entry",
+				"SELECT name FROM `tabTreasury Ledger Entry` WHERE container_type = 'Collection Point' AND container_name = %s LIMIT 1 LOCK IN SHARE MODE",
+			),
+			(
+				"Cash Session",
 				"SELECT name FROM `tabCash Session` WHERE collection_point = %s LIMIT 1 LOCK IN SHARE MODE",
-				(self.name,),
-			)
-			if rows:
-				frappe.throw(
-					_(
-						"Cannot delete Collection Point {0} because it is referenced by Cash Session {1}."
-					).format(self.name, rows[0][0])
-				)
-		if frappe.db.exists("DocType", "Treasury Reconciliation Item"):
-			rows = frappe.db.sql(
-				"""
-				SELECT name
-				FROM `tabTreasury Reconciliation Item`
-				WHERE container_type = 'Collection Point' AND container_name = %s
-				LIMIT 1 LOCK IN SHARE MODE
-				""",
-				(self.name,),
-			) or frappe.db.sql(
+			),
+			(
+				"Cash Session Exceptional Closure",
+				"SELECT name FROM `tabCash Session Exceptional Closure` WHERE collection_point = %s LIMIT 1 LOCK IN SHARE MODE",
+			),
+			(
+				"Treasury Reconciliation Item",
 				"SELECT name FROM `tabTreasury Reconciliation Item` WHERE collection_point = %s LIMIT 1 LOCK IN SHARE MODE",
-				(self.name,),
-			)
-			if rows:
-				frappe.throw(
-					_(
-						"Cannot delete Collection Point {0} because it is referenced by Treasury Reconciliation Item {1}."
-					).format(self.name, rows[0][0])
-				)
+			),
+		):
+			if frappe.db.exists("DocType", ref_doctype):
+				rows = frappe.db.sql(query, (self.name,))
+				if rows:
+					frappe.throw(
+						_(
+							"Cannot delete Collection Point {0} because it is referenced by {1} {2}."
+						).format(self.name, _(ref_doctype), rows[0][0])
+					)
 
 
 def lock_and_validate_point_access(
@@ -216,6 +254,9 @@ def lock_and_validate_point_access(
 	point_name = (point_name or "").strip()
 	if not point_name:
 		frappe.throw(_("Collection Point is required."))
+
+	resolved_user = (user or getattr(frappe.session, "user", None) or "").strip()
+	frappe.has_permission("Collection Point", "read", doc=point_name, user=resolved_user or None, throw=True)
 
 	cu_row = get_collection_user_for_user(user=user, require_enabled=True, for_update=True)
 	if expected_collection_user and cu_row["name"] != expected_collection_user:
@@ -230,7 +271,7 @@ def lock_and_validate_point_access(
 	cp_row = frappe.db.get_value(
 		"Collection Point",
 		point_name,
-		["name", "point_name", "enabled", "access_mode"],
+		["name", "point_name", "location", "enabled", "access_mode"],
 		as_dict=True,
 		for_update=True,
 	)

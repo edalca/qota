@@ -30,6 +30,7 @@ from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import (
 )
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
 	apply_dle_settlement,
+	assert_no_pending_contract_payment_verification,
 	get_monthly_bill_obligations,
 	get_operative_monthly_bill,
 	make_debt_ledger_entry,
@@ -516,6 +517,11 @@ def prepare_contract(operation, contract_name, sources, *, lock=False):
 		)
 	plans = []
 	try:
+		assert_no_pending_contract_payment_verification(
+			contract_name,
+			operation_label=_("Billing Regularization"),
+			for_update=lock,
+		)
 		for source in sources:
 			if operation.mode == PERIOD_EXCLUSION:
 				row = _exclusion(contract, source, lock=lock)
@@ -722,6 +728,11 @@ def reverse_operation(operation, rows):
 		contract = _contract(name, lock=True)
 		if not contract or contract.docstatus != 1 or contract.status in ("Closed", "Cancelled"):
 			frappe.throw(_("Reversal requires an open service contract ({0}).").format(name))
+		assert_no_pending_contract_payment_verification(
+			name,
+			operation_label=_("Billing Regularization Reversal"),
+			for_update=True,
+		)
 	for name, items in grouped.items():
 		if operation.mode == PERIOD_EXCLUSION:
 			references[name] = {"billing_cycles": [row.billing_cycle for row in items]}
@@ -783,6 +794,11 @@ def validate_bill_cancellation(bill, method=None):
 		return
 	quantum, _precision = get_currency_quantum()
 	frappe.db.get_value("Service Contract", bill.service_contract, "name", for_update=True)
+	assert_no_pending_contract_payment_verification(
+		bill.service_contract,
+		operation_label=_("Monthly Bill Cancellation"),
+		for_update=True,
+	)
 	try:
 		_replacement_dependencies(
 			bill, get_monthly_bill_obligations(bill.name, for_update=True), quantum, lock=True,
