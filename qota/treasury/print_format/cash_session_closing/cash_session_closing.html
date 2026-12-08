@@ -1,6 +1,7 @@
 {% set snap = frappe.utils.parse_json(doc.closing_snapshot_json) if doc.closing_snapshot_json else {} %}
 {% set meta = snap.get("session_metadata") or {} %}
 {% set opening = snap.get("opening_summary") or {} %}
+{% set movements = snap.get("cash_movements_summary") or {} %}
 {% set closing = snap.get("closing_count") or {} %}
 {% set audit = snap.get("closure_audit") or {} %}
 {% set balances = snap.get("balances_after_closing") or {} %}
@@ -82,6 +83,29 @@
 				<td>{{ _("Counted Opening Cash") }}</td>
 				<td class="text-right">{{ frappe.utils.fmt_money(opening.get("counted_opening_cash") if opening.get("counted_opening_cash") is not none else (doc.counted_opening_cash or 0), precision=precision, currency=currency) | e }}</td>
 			</tr>
+			{% if movements.get("transfer_inflows") is not none %}
+			<tr>
+				<td>{{ _("Cash Received in Treasury Transfers") }}</td>
+				<td class="text-right">{{ frappe.utils.fmt_money(movements.get("transfer_inflows"), precision=precision, currency=currency) | e }}</td>
+			</tr>
+			<tr>
+				<td>{{ _("Cash Sent in Treasury Transfers") }}</td>
+				<td class="text-right">{{ frappe.utils.fmt_money(movements.get("transfer_outflows"), precision=precision, currency=currency) | e }}</td>
+			</tr>
+			{% endif %}
+			{% for key, label in [
+				("fund_advance_disbursements", _("Fund Advance Disbursements")),
+				("fund_advance_reversals", _("Fund Advance Reversals")),
+				("fund_settlement_returns", _("Fund Settlement Returns")),
+				("fund_settlement_return_reversals", _("Fund Settlement Return Reversals"))
+			] %}
+			{% if movements.get(key) is not none %}
+			<tr>
+				<td>{{ label | e }}</td>
+				<td class="text-right">{{ frappe.utils.fmt_money(movements.get(key), precision=precision, currency=currency) | e }}</td>
+			</tr>
+			{% endif %}
+			{% endfor %}
 			<tr>
 				<td>{{ _("Expected Closing Cash") }}</td>
 				<td class="text-right">{{ frappe.utils.fmt_money(closing.get("expected_closing_cash") if closing.get("expected_closing_cash") is not none else (doc.expected_closing_cash or 0), precision=precision, currency=currency) | e }}</td>

@@ -75,15 +75,29 @@ class NavigationStructureTest(unittest.TestCase):
                 treasury_sections[current].append(row['link_to'])
         self.assertEqual(
             treasury_sections['root'],
-            ['Cash Session', 'Collection Point', 'Treasury Account', 'Income Receipt', 'Expense Receipt'],
+            ['Treasury', 'Cash Session', 'Collection Point', 'Treasury Account', 'Income Receipt', 'Expense Receipt'],
         )
         self.assertEqual(
             treasury_sections['Operations'],
-            ['Treasury Opening Balance', 'Cash Session Exceptional Closure', 'Treasury Ledger Entry', 'Treasury Enablement Cycle'],
+            [
+                'Treasury Opening Balance', 'Cash Session Exceptional Closure', 'Treasury Ledger Entry',
+                'Treasury Enablement Cycle', 'Treasury Transfer', 'Fund Advance', 'Fund Settlement',
+            ],
         )
         self.assertEqual(
             treasury_sections['Reconciliation'],
-            ['Treasury Reconciliation Item'],
+            [
+                'Treasury Reconciliation Item', 'Treasury Reconciliation Operation',
+                'Treasury Account Reconciliation', 'Treasury Period Lock',
+            ],
+        )
+        self.assertEqual(
+            treasury_sections['Reports'],
+            [
+                'Treasury Account Statement', 'Collection Point Statement', 'Cash Session Summary',
+                'Income and Expenses', 'Treasury Fund Status', 'Pending Fund Advances',
+                'Treasury Reconciliation Status', 'Treasury Transfer History',
+            ],
         )
         self.assertEqual(
             treasury_sections['Settings'],
@@ -96,3 +110,15 @@ class NavigationStructureTest(unittest.TestCase):
         self.assertEqual([r['custom_block_name'] for r in workspace['custom_blocks']], ['Billing Continuity Monitor'])
         content = json.loads(workspace['content'])
         self.assertEqual([r['data']['custom_block_name'] for r in content if r['type'] == 'custom_block'], ['Billing Continuity Monitor'])
+
+    def test_treasury_workspace_contains_monitor(self):
+        workspace = load('treasury/workspace/treasury/treasury.json')
+        self.assertEqual(workspace['name'], 'Treasury')
+        self.assertEqual([r['custom_block_name'] for r in workspace['custom_blocks']], ['Treasury Monitor'])
+        content = json.loads(workspace['content'])
+        self.assertEqual(
+            [r['data']['custom_block_name'] for r in content if r['type'] == 'custom_block'],
+            ['Treasury Monitor'],
+        )
+        monitor = next(r for r in load('fixtures/custom_html_block.json') if r['name'] == 'Treasury Monitor')
+        self.assertIn('/assets/qota/js/treasury_monitor.js', monitor['script'])

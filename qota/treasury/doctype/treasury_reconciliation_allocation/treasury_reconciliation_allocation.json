@@ -1,0 +1,67 @@
+{
+ "doctype": "DocType",
+ "name": "Treasury Reconciliation Allocation",
+ "module": "Treasury",
+ "engine": "InnoDB",
+ "field_order": [
+  "reconciliation_item",
+  "amount",
+  "currency",
+  "treasury_ledger_entry",
+  "reversal_ledger_entry",
+  "resolution_applied"
+ ],
+ "fields": [
+  {
+   "fieldname": "reconciliation_item",
+   "fieldtype": "Link",
+   "label": "Reconciliation Item",
+   "in_list_view": 1,
+   "options": "Treasury Reconciliation Item",
+   "reqd": 1
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "label": "Amount",
+   "in_list_view": 1,
+   "options": "currency",
+   "reqd": 1
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "hidden": 1,
+   "options": "Currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "treasury_ledger_entry",
+   "fieldtype": "Link",
+   "label": "Treasury Ledger Entry",
+   "no_copy": 1,
+   "options": "Treasury Ledger Entry",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reversal_ledger_entry",
+   "fieldtype": "Link",
+   "label": "Reversal Ledger Entry",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Treasury Ledger Entry"
+  },
+  {
+   "fieldname": "resolution_applied",
+   "fieldtype": "Check",
+   "label": "Resolution Applied",
+   "read_only": 1,
+   "no_copy": 1,
+   "hidden": 1,
+   "default": "0"
+  }
+ ],
+ "istable": 1,
+ "editable_grid": 1
+}

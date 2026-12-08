@@ -37,6 +37,7 @@ from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import (
 	get_container_balances,
 	record_treasury_movement,
 )
+from qota.treasury.doctype.treasury_period_lock.treasury_period_lock import assert_period_open
 from qota.treasury.doctype.treasury_reconciliation_item.treasury_reconciliation_item import (
 	create_reconciliation_item,
 )
@@ -137,6 +138,7 @@ def _serialize_balances(balances: dict) -> dict:
 		"custodial_reserved": str(balances["custodial_reserved"]),
 		"surplus_reserved": str(balances["surplus_reserved"]),
 		"expense_held": str(balances["expense_held"]),
+		"transfer_reserved": str(balances["transfer_reserved"]),
 		"encumbered_balance": str(balances["encumbered_balance"]),
 		"effective_reserved": str(balances["effective_reserved"]),
 		"impaired_reserve": str(balances["impaired_reserve"]),
@@ -144,29 +146,25 @@ def _serialize_balances(balances: dict) -> dict:
 	}
 
 
-def _assert_no_pending_incoming_transfers(doc) -> None:
-	"""Hook for future incoming transfer validation before session closure."""
+def assert_no_pending_session_transfers(session_name: str) -> None:
+	"""Check both indexed session links under the Collection Point and session locks."""
 	if not frappe.db.exists("DocType", "Treasury Transfer"):
 		return
-	pending = frappe.db.sql(
-		"""
-		SELECT name
-		FROM `tabTreasury Transfer`
-		WHERE docstatus = 1
-			AND status = 'Pending Receipt'
-			AND destination_type = 'Collection Point'
-			AND destination_name = %s
-		ORDER BY name ASC
-		LIMIT 1
-		""",
-		(doc.collection_point,),
-	)
-	if pending:
-		frappe.throw(
-			_(
-				"Cannot close Cash Session {0} while incoming Treasury Transfer {1} is Pending Receipt."
-			).format(doc.name, pending[0][0])
+	for field in ("origin_session", "destination_session"):
+		pending = frappe.db.sql(
+			f"""
+			SELECT name FROM `tabTreasury Transfer`
+			WHERE {field} = %s AND docstatus = 1 AND status = 'Pending Receipt'
+			ORDER BY name ASC LIMIT 1 LOCK IN SHARE MODE
+			""",
+			(session_name,),
 		)
+		if pending:
+			frappe.throw(
+				_("Cannot close Cash Session {0} while Treasury Transfer {1} is Pending Receipt.").format(
+					session_name, pending[0][0]
+				)
+			)
 
 
 def _assert_no_other_open_session(
@@ -299,7 +297,7 @@ class CashSession(Document):
 
 	def on_submit(self) -> None:
 		ctx = self._validate_and_prepare_opening(for_update=True)
-		opened_at = local_now()
+		opened_at = self.flags.session_effective_opening
 		actor = (frappe.session.user or "").strip() or "Administrator"
 
 		quantum = ctx["quantum"]
@@ -493,7 +491,7 @@ class CashSession(Document):
 		if not self.collection_point:
 			frappe.throw(_("Collection Point is required."))
 
-		# Acquire canonical locks: L9 (Collection User) -> L10 (Collection Point) -> L15 SHARE.
+		# Acquire the operator and point before checking the period and cycle.
 		expected_cu = (self.collection_user or "").strip() or None
 		cu_row, cp_row = lock_and_validate_point_access(
 			self.collection_point,
@@ -501,6 +499,13 @@ class CashSession(Document):
 			expected_collection_user=expected_cu,
 		)
 		self.collection_user = cu_row["name"]
+
+		if (for_update or self.flags.session_opening_auth is _SESSION_OPENING_AUTH) and not (
+			self.flags.session_effective_opening
+		):
+			opened_at = local_now()
+			assert_period_open(getdate(opened_at))
+			self.flags.session_effective_opening = opened_at
 
 		active_cycle = assert_treasury_enabled(lock_mode="SHARE")
 		assert_active_cycle_currency(active_cycle)
@@ -623,22 +628,36 @@ def _summarize_session_movements_and_receipts(session_name: str, quantum: Decima
 	"""Summarize physical cash movements and informational non-cash receipts for closing snapshot."""
 	tle_rows = frappe.db.sql(
 		"""
-		SELECT physical_delta
+		SELECT physical_delta, movement_type
 		FROM `tabTreasury Ledger Entry`
 		WHERE cash_session = %s
 			AND movement_category != 'Session Difference'
+		LOCK IN SHARE MODE
 		""",
 		(session_name,),
 		as_dict=True,
 	)
 	inflows = zero
 	outflows = zero
+	detail_by_movement = {
+		"Transfer In": "transfer_inflows",
+		"Transfer Out": "transfer_outflows",
+		"Fund Advance Disbursement": "fund_advance_disbursements",
+		"Fund Advance Reversal": "fund_advance_reversals",
+		"Fund Settlement Return": "fund_settlement_returns",
+		"Fund Settlement Return Reversal": "fund_settlement_return_reversals",
+	}
+	movement_totals = dict.fromkeys(detail_by_movement.values(), zero)
 	for row in tle_rows:
 		delta = to_decimal(row["physical_delta"], quantum)
 		if delta > zero:
 			inflows = (inflows + delta).quantize(quantum)
 		elif delta < zero:
 			outflows = (outflows + abs(delta)).quantize(quantum)
+		if detail := detail_by_movement.get(row.movement_type):
+			# The existing transfer output is a magnitude. The four new advance
+			# and settlement amounts preserve their physical ledger signs.
+			movement_totals[detail] += -delta if row.movement_type == "Transfer Out" else delta
 
 	non_cash_total = zero
 	by_method: list[dict] = []
@@ -690,7 +709,10 @@ def _summarize_session_movements_and_receipts(session_name: str, quantum: Decima
 			).quantize(quantum)
 
 	return (
-		{"cash_inflows": str(inflows), "cash_outflows": str(outflows)},
+		{
+			"cash_inflows": str(inflows), "cash_outflows": str(outflows),
+			**{key: str(value) for key, value in movement_totals.items()},
+		},
 		{"total_amount": str(non_cash_total), "by_method": by_method},
 		{"count": pending_verif_count, "total_amount": str(pending_verif_total)},
 	)
@@ -805,7 +827,7 @@ def execute_authorized_session_closure(
 	if not meta_row:
 		frappe.throw(_("Cash Session {0} does not exist.").format(session_name))
 
-	# Acquire canonical locks in strict order: L9 -> L10 -> L11 -> L15 SHARE.
+	# Check the transfer links after the container/session locks, before the cycle.
 	if is_exceptional:
 		frappe.has_permission("Collection Point", "read", doc=meta_row["collection_point"], throw=True)
 		lock_collection_users([meta_row["collection_user"]])
@@ -817,7 +839,6 @@ def execute_authorized_session_closure(
 			expected_collection_user=meta_row["collection_user"],
 		)
 	lock_cash_sessions([session_name])
-	active_cycle = assert_treasury_enabled(lock_mode="SHARE")
 
 	# Read the locked, current header. Loading the child table FOR UPDATE
 	# would lock empty denomination ranges before inserting the closing count.
@@ -843,14 +864,16 @@ def execute_authorized_session_closure(
 			)
 		doc.check_permission("write")
 
+	assert_no_pending_session_transfers(doc.name)
+	closed_at = local_now()
+	assert_period_open(getdate(closed_at))
+	active_cycle = assert_treasury_enabled(lock_mode="SHARE")
 	if doc.enablement_cycle != active_cycle["name"]:
 		frappe.throw(
 			_(
 				"Cash Session {0} belongs to cycle {1}, which does not match active cycle {2}."
 			).format(doc.name, doc.enablement_cycle, active_cycle["name"])
 		)
-
-	_assert_no_pending_incoming_transfers(doc)
 
 	closing_mode = get_cash_count_mode(current=True)
 	precision = cint(doc.currency_precision)
@@ -911,7 +934,6 @@ def execute_authorized_session_closure(
 			)
 		)
 
-	closed_at = local_now()
 	closing_tle_name = None
 	closing_tri_name = None
 
@@ -1074,8 +1096,7 @@ def execute_authorized_session_closure(
 			"opening_reconciliation_item": doc.opening_reconciliation_item,
 		},
 		"cash_movements_summary": {
-			"cash_inflows": cash_flows["cash_inflows"],
-			"cash_outflows": cash_flows["cash_outflows"],
+			**cash_flows,
 			"session_differences": {
 				"opening_difference": str(opening_diff_dec),
 				"closing_difference": str(diff_dec),

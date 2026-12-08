@@ -17,6 +17,7 @@ from qota.treasury.doctype.cash_count_denomination.cash_count_denomination impor
 )
 from qota.treasury.doctype.cash_session.cash_session import (
 	EXCEPTIONAL_CLOSURE_EXEC_AUTH,
+	assert_no_pending_session_transfers,
 	execute_authorized_session_closure,
 	lock_cash_sessions,
 )
@@ -59,7 +60,10 @@ class CashSessionExceptionalClosure(Document):
 		self.name = next_treasury_document_name(self)
 
 	def check_if_latest(self):
-		if not self.is_new() and cint(frappe.db.get_value(self.doctype, self.name, "docstatus")) == 0:
+		submitting = cint(self.docstatus) == 1
+		if submitting or (
+			not self.is_new() and cint(frappe.db.get_value(self.doctype, self.name, "docstatus")) == 0
+		):
 			session_meta = frappe.db.get_value(
 				"Cash Session",
 				self.cash_session,
@@ -70,6 +74,8 @@ class CashSessionExceptionalClosure(Document):
 				lock_collection_users([session_meta["collection_user"]])
 				lock_collection_points([session_meta["collection_point"]])
 				lock_cash_sessions([self.cash_session])
+				if submitting:
+					assert_no_pending_session_transfers(self.cash_session)
 			if self.closing_denominations:
 				assert_treasury_enabled(lock_mode="SHARE")
 				lock_cash_count_denominations(self.closing_denominations)

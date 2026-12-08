@@ -48,8 +48,19 @@ class TreasuryArchitectureAndBoundariesTests(unittest.TestCase):
 				assignments[node.targets[0].id] = ast.literal_eval(node.value)
 		self.assertEqual(assignments.get("required_apps"), [])
 		self.assertEqual(assignments.get("before_install"), "qota.setup.before_install")
-		self.assertNotIn("permission_query_conditions", assignments)
-		self.assertNotIn("has_permission", assignments)
+		treasury_permission_hooks = (
+			"Treasury Transfer",
+			"Treasury Reconciliation Item",
+			"Treasury Reconciliation Operation",
+			"Treasury Account Reconciliation",
+		)
+		for hook_name in ("permission_query_conditions", "has_permission"):
+			method = "get_permission_query_conditions" if hook_name == "permission_query_conditions" else hook_name
+			expected = {}
+			for doctype in treasury_permission_hooks:
+				module = doctype.lower().replace(" ", "_")
+				expected[doctype] = f"qota.treasury.doctype.{module}.{module}.{method}"
+			self.assertEqual(assignments.get(hook_name), expected)
 		self.assertFalse((TREASURY_ROOT / "permissions.py").exists())
 		self.assertFalse((TREASURY_ROOT / "locks.py").exists())
 		self.assertFalse((TREASURY_ROOT / "doctype" / "treasury_account_permission").exists())

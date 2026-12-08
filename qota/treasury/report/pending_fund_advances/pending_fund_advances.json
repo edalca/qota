@@ -1,0 +1,32 @@
+{
+ "doctype": "Report",
+ "name": "Pending Fund Advances",
+ "report_name": "Pending Fund Advances",
+ "report_type": "Script Report",
+ "module": "Treasury",
+ "ref_doctype": "Fund Advance",
+ "is_standard": "Yes",
+ "disabled": 0,
+ "prepared_report": 0,
+ "add_total_row": 0,
+ "add_translate_data": 0,
+ "roles": [
+  {
+   "role": "System Manager"
+  },
+  {
+   "role": "Treasury Manager"
+  },
+  {
+   "role": "Treasury User"
+  },
+  {
+   "role": "Auditor"
+  },
+  {
+   "role": "Collections User"
+  }
+ ],
+ "columns": [],
+ "filters": []
+}

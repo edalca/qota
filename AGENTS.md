@@ -138,11 +138,14 @@ valores.
   `Collection Point Assignment`), `Treasury Account`, `Treasury Opening Balance`,
   `Cash Session` (with `Cash Count Denomination` and its `Cash Session Opening`
   and `Cash Session Closing` print formats), `Cash Session Exceptional Closure`,
-  `Treasury Ledger Entry`, `Treasury Reconciliation Item`, `Treasury Beneficiary`,
-  `Income Category`, `Income Receipt`, `Expense Receipt`, and the relocated
-  `Expense Category` and historical `Expense Voucher` (operationally retired in
-  favor of `Expense Receipt`, retaining read-only historical records and print
-  format pending migration).
+  `Treasury Ledger Entry`, `Treasury Beneficiary`, `Income Category`,
+  `Income Receipt`, `Expense Receipt`, `Treasury Transfer`, `Fund Advance`,
+  `Fund Settlement` (with `Fund Settlement Expense`), `Treasury Reconciliation Item`,
+  `Treasury Reconciliation Operation` (with `Treasury Reconciliation Allocation`),
+  `Treasury Account Reconciliation` (with `Treasury Account Reconciliation Item`
+  and `Cash Count Denomination`), and `Treasury Period Lock`. Treasury owns its
+  monitor, eight reports, the relocated `Expense Category`, and the historical
+  `Expense Voucher` records and print format retained for read-only use.
 
 A DocType stays in the module that owns its files under
 `qota/<module>/doctype/`. Menu changes do not move DocTypes between modules:
@@ -270,13 +273,18 @@ microanimations run through `--icon-motion-opacity` and respect
   glyph is a rounded safe with an interior door seam, lateral hinges, bottom
   supports, a three-spoke accent dial that rotates on hover, and a corner
   accent coin bearing a vector dollar sign that rises slightly on hover. Opens
-  on Cash Session. Root links: Cash Session, Collection Point, Treasury Account,
-  Income Receipt and Expense Receipt. Operations has Treasury Opening Balance,
-  Cash Session Exceptional Closure, Treasury Ledger Entry and Treasury
-  Enablement Cycle. Reconciliation has Treasury Reconciliation Item. Settings
-  has Collection User, Treasury Beneficiary, Currency Denomination, Income
-  Category, Expense Category and Treasury Settings. File:
-  `qota/treasury/sidebar/treasury/treasury.json`.
+  on Treasury Monitor (`/desk/treasury`), the first root link. The other root
+  links are Cash Session, Collection Point, Treasury Account, Income Receipt
+  and Expense Receipt. Operations has Treasury Opening Balance,
+  Cash Session Exceptional Closure, Treasury Ledger Entry, Treasury Enablement
+  Cycle, Treasury Transfer, Fund Advance and Fund Settlement. Reconciliation
+  has Treasury Reconciliation Item, Treasury Reconciliation Operation, Treasury
+  Account Reconciliation and Treasury Period Lock. Reports has Treasury Account
+  Statement, Collection Point Statement, Cash Session Summary, Income and Expenses, Treasury Fund Status,
+  Pending Fund Advances, Treasury Reconciliation Status and Treasury Transfer
+  History. Settings has Collection User, Treasury Beneficiary, Currency
+  Denomination, Income Category, Expense Category and Treasury Settings. The
+  sidebar is `qota/treasury/sidebar/treasury/treasury.json`.
 
 The Service Management workspace is available at `/desk/service-management`.
 Contract Service remains accessible from links on Service Contract and related
@@ -642,9 +650,10 @@ records when `cash_count_mode == "By Denomination"`) and opens a new `Active`
 cycle. Administrative deactivation (`1 → 0`) is permitted even when containers
 hold positive balances provided zero `Cash Session` records are `Open`, zero
 `Treasury Reconciliation Item` records have pending balances, zero
-`Payment Verification` records are `Pending`, and zero active
-ledger reserves exist; deactivation closes the current cycle while preserving
-all historical records and closing balances. Reactivating `Treasury` (`0 → 1`)
+`Payment Verification` records are `Pending`, zero `Treasury Transfer` records
+are `Pending Receipt`, zero `Fund Advance` records have a positive pending
+balance, and zero active ledger reserves exist. Deactivation closes the current
+cycle and preserves historical records and closing balances. Reactivating `Treasury` (`0 → 1`)
 opens a new cycle without carrying prior cycle balances forward, without
 requiring prior account reconciliation, and without generating fictitious
 movements, shortages, surpluses, incomes, or expenses for inter-cycle balance
@@ -732,16 +741,93 @@ the unified lightweight payee/beneficiary registry. `Income Category` and
 `Income Receipt` (`IRC-.YY.-.#####`, Submittable) record non-Collections
 institutional income directly into an authorized `Treasury Account`. `Expense
 Category` and `Expense Receipt` (`ERC-.YY.-.#####`, Submittable, `Draft` →
-`Submitted`, compatible with native Frappe `Workflow` when prior approval is
-desired and generating financial movements strictly on `Submit`) record direct
-institutional expenses from an authorized `Treasury Account` (`Main Cash` or
-`Bank`, never independently from a `Collection Point`). Direct receipts
-use the currency and precision of the active cycle. Supporting files for
-institutional receipts and non-cash payments must be registered private files
-readable by the acting user. `Expense Voucher` (`EGR-.YY.-.#####`) is
-operationally retired in favor of `Expense Receipt`, keeping existing historical
-records and print format read-only without retroactive `Treasury Ledger Entry`
-movements pending historical migration.
+`Submitted`) record institutional expenses and support native Frappe `Workflow`.
+Direct expenses require an authorized `Treasury Account` (`Main Cash` or
+`Bank`) and post their funds on submission. An expense funded by an advance
+identifies the disbursed advance and its beneficiary. It serves as evidence
+for one `Fund Settlement` and produces zero additional cash or bank movement.
+Receipts use the currency and precision of the active cycle. Supporting files
+for institutional receipts and non-cash payments must be registered private
+files readable by the acting user. `Expense Voucher` (`EGR-.YY.-.#####`)
+retains its historical records and print format for read-only use.
+
+`Treasury Transfer` submits an internal request as `Pending Receipt` between
+different authorized points or accounts in the active cycle. Its ledger
+reservation reduces availability at the origin while custody stays there.
+An authorized destination operator other than the issuer confirms receipt of
+the full amount. Acceptance releases the reservation and posts the origin
+outflow and destination inflow together. Rejecting at the destination or
+cancelling at the origin requires a reason. Cancellation also confirms
+continued origin custody. Either action releases the reserve with zero physical or bank
+movement. A point participates through its recorded cash session. Ordinary
+and exceptional session closure reject a pending transfer involving that
+session in either direction. Ledger reserves and physical or bank balances
+remain separate. New closing snapshots and vouchers show transfer receipts and
+dispatches, advance disbursements and reversals, and settlement returns and
+reversals. The breakdown uses the session's frozen precision and existing
+ledger movements. Older closing snapshots render with the amounts they contain.
+
+`Fund Advance` (`FADV-.YY.-.#####`) records actual funds disbursed to a
+`Treasury Beneficiary`. The authorized origin requires an opening balance and
+enough available funds. A collection point also requires
+`allow_fund_advances` and the operator's current-day open session. The advance
+stores the issuer, date, purpose and due date. Treasury Settings govern the
+settlement deadline and whether a beneficiary can receive several ordinary
+outstanding advances. Drafts carry no disbursement. The remaining amount
+determines `Pending Settlement`, `Partially Settled` or `Settled`.
+
+`Fund Settlement` (`FSET-.YY.-.#####`) checks an explicit partial or full amount
+against the locked outstanding balance and uniquely claims each submitted
+expense receipt. Spend above the amount to settle requires the unique
+complementary advance created by the settlement for the exact difference and
+the same beneficiary. The complementary advance chooses its own authorized
+origin, records its own disbursement and must be disbursed before the
+settlement closes both amounts. Spend below the amount to settle requires
+explicit confirmation of the exact money received at an authorized destination,
+which can differ from the original origin. The receiving operator, time and
+unique destination reference accompany the return movement. Returns can
+repay the entire portion and post as `Fund Settlement Return`. Submission,
+receipt claims and derived balances are atomic. An authorized cancellation
+reopens the affected amounts, releases the expense claims and reverses any
+return if the receiving container can fund the reversal. The original advance
+retains its disbursement history. Financial operations check native document
+permissions and access to the container used in the operation.
+
+`Treasury Reconciliation Item` keeps each pending difference separately and
+derives `Open`, `Partially Resolved` or `Resolved` from its remaining balance.
+`Treasury Reconciliation Operation` allocates and can reverse authorized
+resolutions. `Recovery` credits funds actually recovered on a cash shortage.
+`Surplus Recognition` releases the surplus reserve. `Compensation` applies
+equal amounts to shortages and surpluses, releasing the allocated surplus
+reserve. `Write-off` settles a loss with zero new outflow. `Reinstatement`
+requires evidence of an actual return of funds backing a historical rejected
+transfer with an unreversed debit. Rejected transfer requests record only the
+release of their reservation. Allocations and ledger effects post atomically.
+
+`Treasury Account Reconciliation` records the comparison between the ledger
+balance as of the posting date and the observed balance from a bank statement
+or physical count. It keeps the difference and supporting references and
+leaves ledger balances intact. `Treasury Period Lock` activates an inclusive
+date range with an actor and reason. Active ranges cannot overlap. The
+financial posting and period administration share a transactional lock.
+Authorized release records its own actor, date and reason. The effective
+posting date governs new reconciliation operations on historical items.
+
+The Treasury Monitor shows the active cycle's authorized available balances,
+reserves, pending advances and cash differences, outstanding transfers and
+payment verifications, open sessions and overdue advances. It identifies
+reserve impairment separately from physical cash. The eight Treasury reports
+use native document permissions and the viewer's account or point access
+before presenting movements, balances or totals. `Cash Session Summary` and
+`Collection Point Statement` require report permission on `Collection Point`
+and respect `Cash Session` read permissions, including the default
+`if_owner` rule for `Collections User`. An authorized operator without ledger
+read access sees custody totals for visible sessions at the selected point.
+Ledger-level statement rows require ledger read access and access to the
+point. Treasury reports use the selected cycle's frozen currency precision.
+When a counterparty is restricted, the transfer projection retains the
+authorized amount and status and suppresses references that disclose the
+other endpoint.
 
 ## Service Management
 
@@ -1012,7 +1098,12 @@ Spanish translation CSVs are retired.
   `Treasury Beneficiary` → `Beneficiario de tesorería`,
   `Income Category` → `Categoría de ingreso`,
   `Income Receipt` → `Recibo de ingreso`,
-  `Expense Receipt` → `Recibo de egreso`.
+  `Expense Receipt` → `Recibo de egreso`, `Treasury Transfer` →
+  `Transferencia de tesorería`, `Fund Advance` → `Anticipo de fondos`,
+  `Fund Settlement` → `Liquidación de fondos`, `Treasury Reconciliation Operation` →
+  `Operación de conciliación de tesorería`, `Treasury Account Reconciliation` →
+  `Conciliación de cuenta de tesorería`, `Treasury Period Lock` →
+  `Bloqueo de período de tesorería`, `Treasury Monitor` → `Monitor de tesorería`.
 - Preserve `msgctxt` contexts and exact format placeholders (`{0}`, `{1}`,
   `%(...)s`, `%s`), resolve and clear every `fuzzy` flag, never rerun
   `bench migrate-csv-to-po`, and compile `.mo` catalogs with

@@ -198,7 +198,8 @@ class TreasurySettings(Document):
 					COALESCE(SUM(verification_reserve_delta), 0) AS verif,
 					COALESCE(SUM(custodial_reserve_delta), 0) AS cust,
 					COALESCE(SUM(surplus_reserve_delta), 0) AS surplus,
-					COALESCE(SUM(expense_hold_delta), 0) AS exp_hold
+					COALESCE(SUM(expense_hold_delta), 0) AS exp_hold,
+					COALESCE(SUM(transfer_reserve_delta), 0) AS transfer_hold
 				FROM `tabTreasury Ledger Entry`
 				WHERE enablement_cycle = %s
 				GROUP BY container_type, container_name
@@ -210,7 +211,7 @@ class TreasurySettings(Document):
 			for row in reserves:
 				if any(
 					Decimal(str(row[key] or 0)) > Decimal("0")
-					for key in ("verif", "cust", "surplus", "exp_hold")
+					for key in ("verif", "cust", "surplus", "exp_hold", "transfer_hold")
 				):
 					frappe.throw(
 						_("Cannot disable Treasury while active reserves exist on {0} {1}.").format(
@@ -224,7 +225,7 @@ class TreasurySettings(Document):
 				SELECT name
 				FROM `tabTreasury Transfer`
 				WHERE docstatus = 1 AND status = 'Pending Receipt'
-				LIMIT 1
+				LIMIT 1 LOCK IN SHARE MODE
 				"""
 			)
 			if pending_transfers:

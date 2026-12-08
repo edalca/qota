@@ -1,0 +1,315 @@
+{
+ "doctype": "DocType",
+ "name": "Treasury Account Reconciliation",
+ "module": "Treasury",
+ "engine": "InnoDB",
+ "field_order": [
+  "target_type",
+  "target_name",
+  "posting_date",
+  "column_break_target",
+  "status",
+  "result",
+  "section_balances",
+  "count_mode",
+  "registered_balance",
+  "observed_balance",
+  "difference",
+  "denominations",
+  "section_evidence",
+  "supporting_attachment",
+  "reference_no",
+  "remarks",
+  "items",
+  "section_reconciliation_audit",
+  "enablement_cycle",
+  "currency",
+  "reconciled_by",
+  "reconciled_at",
+  "cancellation_reason",
+  "cancelled_by",
+  "cancelled_at",
+  "currency_precision",
+  "treasury_account",
+  "collection_point"
+ ],
+ "fields": [
+  {
+   "fieldname": "target_type",
+   "fieldtype": "Select",
+   "label": "Target Type",
+   "options": "Collection Point\nTreasury Account",
+   "reqd": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "target_name",
+   "fieldtype": "Dynamic Link",
+   "label": "Target Name",
+   "options": "target_type",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "posting_date",
+   "fieldtype": "Date",
+   "label": "Posting Date",
+   "default": "Today",
+   "in_standard_filter": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_target",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "default": "Draft",
+   "in_list_view": 1,
+   "no_copy": 1,
+   "options": "Draft\nReconciled\nCancelled",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "result",
+   "fieldtype": "Select",
+   "label": "Result",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "\nMatched\nDiscrepancy Identified",
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "section_balances",
+   "fieldtype": "Section Break",
+   "label": "Balances"
+  },
+  {
+   "fieldname": "count_mode",
+   "fieldtype": "Select",
+   "label": "Count Mode",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Total Amount\nBy Denomination",
+   "default": "Total Amount"
+  },
+  {
+   "fieldname": "registered_balance",
+   "fieldtype": "Currency",
+   "label": "Registered Balance",
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "observed_balance",
+   "fieldtype": "Currency",
+   "label": "Observed Balance",
+   "options": "currency",
+   "reqd": 0,
+   "mandatory_depends_on": "eval:doc.count_mode !== 'By Denomination'"
+  },
+  {
+   "fieldname": "difference",
+   "fieldtype": "Currency",
+   "label": "Difference",
+   "in_list_view": 1,
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "denominations",
+   "fieldtype": "Table",
+   "label": "Denominations",
+   "options": "Cash Count Denomination",
+   "depends_on": "eval:doc.count_mode === 'By Denomination'"
+  },
+  {
+   "fieldname": "section_evidence",
+   "fieldtype": "Section Break",
+   "label": "Evidence"
+  },
+  {
+   "fieldname": "supporting_attachment",
+   "fieldtype": "Attach",
+   "label": "Supporting Attachment"
+  },
+  {
+   "fieldname": "reference_no",
+   "fieldtype": "Data",
+   "label": "Reference No"
+  },
+  {
+   "fieldname": "remarks",
+   "fieldtype": "Small Text",
+   "label": "Remarks"
+  },
+  {
+   "fieldname": "items",
+   "fieldtype": "Table",
+   "label": "Items",
+   "options": "Treasury Account Reconciliation Item"
+  },
+  {
+   "fieldname": "section_reconciliation_audit",
+   "fieldtype": "Section Break",
+   "label": "Audit",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "enablement_cycle",
+   "fieldtype": "Link",
+   "label": "Enablement Cycle",
+   "no_copy": 1,
+   "options": "Treasury Enablement Cycle",
+   "read_only": 1
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "no_copy": 1,
+   "options": "Currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reconciled_by",
+   "fieldtype": "Link",
+   "label": "Reconciled By",
+   "no_copy": 1,
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reconciled_at",
+   "fieldtype": "Datetime",
+   "label": "Reconciled At",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "cancellation_reason",
+   "fieldtype": "Small Text",
+   "label": "Cancellation Reason",
+   "read_only": 1,
+   "no_copy": 1,
+   "depends_on": "eval:doc.docstatus === 2"
+  },
+  {
+   "fieldname": "cancelled_by",
+   "fieldtype": "Link",
+   "label": "Cancelled By",
+   "read_only": 1,
+   "no_copy": 1,
+   "depends_on": "eval:doc.docstatus === 2",
+   "options": "User"
+  },
+  {
+   "fieldname": "cancelled_at",
+   "fieldtype": "Datetime",
+   "label": "Cancelled At",
+   "read_only": 1,
+   "no_copy": 1,
+   "depends_on": "eval:doc.docstatus === 2"
+  },
+  {
+   "fieldname": "currency_precision",
+   "fieldtype": "Int",
+   "label": "Currency Precision",
+   "read_only": 1,
+   "no_copy": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "treasury_account",
+   "fieldtype": "Link",
+   "label": "Treasury Account",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Treasury Account",
+   "hidden": 1
+  },
+  {
+   "fieldname": "collection_point",
+   "fieldtype": "Link",
+   "label": "Collection Point",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Collection Point",
+   "hidden": 1
+  }
+ ],
+ "autoname": "TAR-.YY.-.#####",
+ "allow_rename": 0,
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "track_changes": 1,
+ "is_submittable": 1,
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "print": 1,
+   "export": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 0
+  },
+  {
+   "role": "Treasury Manager",
+   "read": 1,
+   "report": 1,
+   "print": 1,
+   "export": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 0
+  },
+  {
+   "role": "Treasury User",
+   "read": 1,
+   "report": 1,
+   "print": 1,
+   "export": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 0
+  },
+  {
+   "role": "Auditor",
+   "read": 1,
+   "report": 1,
+   "print": 1,
+   "export": 1
+  }
+ ],
+ "title_field": "target_name",
+ "states": [
+  {
+   "title": "Draft",
+   "color": "Orange"
+  },
+  {
+   "title": "Reconciled",
+   "color": "Green"
+  },
+  {
+   "title": "Cancelled",
+   "color": "Red"
+  }
+ ]
+}

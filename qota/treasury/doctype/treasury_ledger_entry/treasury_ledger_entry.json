@@ -29,6 +29,7 @@
   "custodial_reserve_delta",
   "surplus_reserve_delta",
   "expense_hold_delta",
+  "transfer_reserve_delta",
   "section_balances_after",
   "physical_balance_after",
   "encumbered_balance_after",
@@ -239,6 +240,13 @@
    "fieldname": "expense_hold_delta",
    "fieldtype": "Currency",
    "label": "Expense Hold Delta",
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "transfer_reserve_delta",
+   "fieldtype": "Currency",
+   "label": "Transfer Reserve Delta",
    "options": "currency",
    "read_only": 1
   },

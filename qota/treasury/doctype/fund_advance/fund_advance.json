@@ -1,0 +1,258 @@
+{
+ "doctype": "DocType",
+ "name": "Fund Advance",
+ "module": "Treasury",
+ "engine": "InnoDB",
+ "field_order": [
+  "status",
+  "treasury_beneficiary",
+  "origin_type",
+  "origin_name",
+  "amount",
+  "posting_date",
+  "purpose",
+  "reference_no",
+  "supporting_attachment",
+  "enablement_cycle",
+  "currency",
+  "currency_precision",
+  "due_date",
+  "pending_amount",
+  "origin_session",
+  "emitted_by",
+  "emitted_at",
+  "complement_for",
+  "treasury_ledger_entry",
+  "reversal_ledger_entry",
+  "cancellation_reason"
+ ],
+ "fields": [
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "default": "Draft",
+   "in_list_view": 1,
+   "no_copy": 1,
+   "options": "Draft\nPending Settlement\nPartially Settled\nSettled\nCancelled",
+   "read_only": 1
+  },
+  {
+   "fieldname": "treasury_beneficiary",
+   "fieldtype": "Link",
+   "label": "Treasury Beneficiary",
+   "in_list_view": 1,
+   "options": "Treasury Beneficiary",
+   "reqd": 1,
+   "in_standard_filter": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "origin_type",
+   "fieldtype": "Select",
+   "label": "Origin Type",
+   "options": "Collection Point\nTreasury Account"
+  },
+  {
+   "fieldname": "origin_name",
+   "fieldtype": "Dynamic Link",
+   "label": "Origin Name",
+   "options": "origin_type",
+   "search_index": 1
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "label": "Amount",
+   "in_list_view": 1,
+   "options": "currency",
+   "reqd": 1
+  },
+  {
+   "fieldname": "posting_date",
+   "fieldtype": "Date",
+   "label": "Posting Date",
+   "default": "Today",
+   "in_standard_filter": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "purpose",
+   "fieldtype": "Small Text",
+   "label": "Purpose",
+   "reqd": 1
+  },
+  {
+   "fieldname": "reference_no",
+   "fieldtype": "Data",
+   "label": "Reference No"
+  },
+  {
+   "fieldname": "supporting_attachment",
+   "fieldtype": "Attach",
+   "label": "Supporting Attachment"
+  },
+  {
+   "fieldname": "enablement_cycle",
+   "fieldtype": "Link",
+   "label": "Enablement Cycle",
+   "no_copy": 1,
+   "options": "Treasury Enablement Cycle",
+   "read_only": 1
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "no_copy": 1,
+   "options": "Currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "currency_precision",
+   "fieldtype": "Int",
+   "label": "Currency Precision",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "due_date",
+   "fieldtype": "Date",
+   "label": "Due Date",
+   "no_copy": 1,
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "pending_amount",
+   "fieldtype": "Currency",
+   "label": "Pending Amount",
+   "no_copy": 1,
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "origin_session",
+   "fieldtype": "Link",
+   "label": "Origin Session",
+   "no_copy": 1,
+   "options": "Cash Session",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "emitted_by",
+   "fieldtype": "Link",
+   "label": "Emitted By",
+   "no_copy": 1,
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "emitted_at",
+   "fieldtype": "Datetime",
+   "label": "Emitted At",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "complement_for",
+   "fieldtype": "Link",
+   "label": "Complement For",
+   "no_copy": 1,
+   "unique": 1,
+   "options": "Fund Settlement",
+   "read_only": 1
+  },
+  {
+   "fieldname": "treasury_ledger_entry",
+   "fieldtype": "Link",
+   "label": "Treasury Ledger Entry",
+   "no_copy": 1,
+   "options": "Treasury Ledger Entry",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reversal_ledger_entry",
+   "fieldtype": "Link",
+   "label": "Reversal Ledger Entry",
+   "no_copy": 1,
+   "options": "Treasury Ledger Entry",
+   "read_only": 1
+  },
+  {
+   "fieldname": "cancellation_reason",
+   "fieldtype": "Small Text",
+   "label": "Cancellation Reason",
+   "no_copy": 1,
+   "read_only": 1
+  }
+ ],
+ "autoname": "FADV-.YY.-.#####",
+ "allow_rename": 0,
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "track_changes": 1,
+ "is_submittable": 1,
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "print": 1,
+   "export": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 0
+  },
+  {
+   "role": "Treasury Manager",
+   "read": 1,
+   "report": 1,
+   "print": 1,
+   "export": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 0
+  },
+  {
+   "role": "Treasury User",
+   "read": 1,
+   "report": 1,
+   "print": 1,
+   "export": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 0
+  },
+  {
+   "role": "Auditor",
+   "read": 1,
+   "report": 1,
+   "print": 1,
+   "export": 1
+  },
+  {
+   "role": "Collections User",
+   "read": 1,
+   "report": 1,
+   "print": 1,
+   "export": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 0
+  }
+ ]
+}

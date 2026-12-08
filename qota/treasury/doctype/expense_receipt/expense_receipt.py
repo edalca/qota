@@ -15,12 +15,15 @@ from frappe.utils import cint, getdate
 from qota.common.dates import local_today
 from qota.common.files import validate_private_supporting_attachment
 from qota.common.money import to_decimal
+from qota.treasury.doctype.fund_advance.fund_advance import get_fund_advance, lock_fund_beneficiary
 from qota.treasury.doctype.treasury_account.treasury_account import get_authorized_treasury_account
+from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import lock_enablement_transition
 from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import (
 	get_container_balances,
 	record_treasury_movement,
 )
 from qota.treasury.doctype.treasury_settings.treasury_settings import assert_treasury_enabled
+from qota.treasury.doctype.treasury_period_lock.treasury_period_lock import assert_period_open
 from qota.treasury.naming import next_treasury_document_name
 
 ALLOWED_PAYMENT_METHODS: tuple[str, ...] = (
@@ -71,6 +74,19 @@ class ExpenseReceipt(Document):
 	def autoname(self) -> None:
 		self.name = next_treasury_document_name(self)
 
+	def check_if_latest(self):
+		# Settlement locks the advance before checking or claiming its receipts.
+		# Use the same order before Frappe takes the receipt's previous state lock.
+		if self.funding_source_type == "Fund Advance":
+			self._lock_funding_advance()
+		return super().check_if_latest()
+
+	def _lock_funding_advance(self):
+		lock_enablement_transition(shared=True)
+		advance = get_fund_advance(self.fund_advance)
+		lock_fund_beneficiary(advance.treasury_beneficiary)
+		return get_fund_advance(self.fund_advance, for_update=True)
+
 	def validate(self) -> None:
 		if not frappe.flags.get("in_patch") and (
 			cint(self.is_historical_migrated) or self.legacy_expense_voucher
@@ -81,6 +97,7 @@ class ExpenseReceipt(Document):
 		self.treasury_ledger_entry = None
 		self.reversal_ledger_entry = None
 		self.cancellation_reason = None
+		self.fund_settlement = None
 		self.status = "Draft"
 
 		self.posting_date = getdate(self.posting_date or local_today())
@@ -108,32 +125,34 @@ class ExpenseReceipt(Document):
 			frappe.throw(
 				_("Direct institutional expenses cannot be paid from a Collection Point. Use an active Treasury Account.")
 			)
-		if funding_type == "Fund Advance":
-			frappe.throw(
-				_("Fund Advance expense settlement is not enabled yet. Select Treasury Account for direct expenses.")
-			)
-		if funding_type != "Treasury Account":
+		if funding_type not in ("Treasury Account", "Fund Advance"):
 			frappe.throw(_("Invalid Funding Source Type '{0}'.").format(funding_type))
-		self.funding_source_type = "Treasury Account"
+		self.funding_source_type = funding_type
+		account = advance = None
+		if funding_type == "Fund Advance":
+			self.treasury_account = None
+			advance = self._lock_funding_advance()
+		else:
+			self.fund_advance = None
+			if not self.treasury_account:
+				frappe.throw(_("Paying Treasury Account is required."))
+			if frappe.db.exists("Collection Point", self.treasury_account):
+				frappe.throw(
+					_("Direct institutional expenses cannot be paid from a Collection Point. Use an active Treasury Account.")
+				)
 
-		if not self.treasury_account:
-			frappe.throw(_("Paying Treasury Account is required."))
-		if frappe.db.exists("Collection Point", self.treasury_account):
-			frappe.throw(
-				_("Direct institutional expenses cannot be paid from a Collection Point. Use an active Treasury Account.")
-			)
-
-		acc = get_authorized_treasury_account(
-			self.treasury_account,
-			ptype="read",
-			require_enabled=True,
-			for_update=submitting,
-		)
+			account = get_authorized_treasury_account(self.treasury_account, for_update=submitting)
 
 		active_cycle = assert_treasury_enabled(lock_mode="SHARE")
 		self.enablement_cycle = active_cycle["name"]
 		self.currency = active_cycle["currency"]
 		self.currency_precision = cint(active_cycle["currency_precision"])
+		if advance and (
+			cint(advance.docstatus) != 1 or not advance.treasury_ledger_entry or not advance.pending_amount
+			or advance.treasury_beneficiary != self.treasury_beneficiary
+			or advance.enablement_cycle != self.enablement_cycle or getdate(advance.posting_date) > self.posting_date
+		):
+			frappe.throw(_("The Expense Receipt requires a disbursed, pending Fund Advance for the same beneficiary and cycle."))
 
 		pm = (self.payment_method or "").strip()
 		if pm not in ALLOWED_PAYMENT_METHODS:
@@ -142,7 +161,7 @@ class ExpenseReceipt(Document):
 
 		clean_ref = (self.reference_no or "").strip() or None
 		if pm == "Cash":
-			if acc.get("account_type") != "Main Cash":
+			if account and account.account_type != "Main Cash":
 				frappe.throw(
 					_("Paying Treasury Account {0} must be of type Main Cash for Cash expenses.").format(
 						self.treasury_account
@@ -150,7 +169,7 @@ class ExpenseReceipt(Document):
 				)
 			self.reference_no = None
 		else:
-			if acc.get("account_type") != "Bank":
+			if account and account.account_type != "Bank":
 				frappe.throw(
 					_("Paying Treasury Account {0} must be of type Bank for {1} expenses.").format(
 						self.treasury_account, _(pm)
@@ -188,7 +207,9 @@ class ExpenseReceipt(Document):
 
 		# Financial funds validation and ledger posting occur strictly on submission (docstatus == 1),
 		# so saving drafts or traversing intermediate native Frappe Workflow states produces zero financial movements.
-		if submitting:
+		if submitting and advance:
+			assert_period_open(self.posting_date)
+		if submitting and account:
 			balances = get_container_balances(
 				"Treasury Account", self.treasury_account, self.enablement_cycle, for_update=True
 			)
@@ -200,6 +221,9 @@ class ExpenseReceipt(Document):
 				)
 
 	def on_submit(self) -> None:
+		if self.funding_source_type == "Fund Advance":
+			self.db_set("status", "Submitted")
+			return
 		quantum = Decimal(1).scaleb(-self.currency_precision)
 		amt_dec = to_decimal(self.amount, quantum)
 		tle = record_treasury_movement(
@@ -223,6 +247,22 @@ class ExpenseReceipt(Document):
 		if not (self.cancellation_reason or "").strip():
 			frappe.throw(_("Cancellation Reason is required to cancel an Expense Receipt."))
 
+		previous = self.get_doc_before_save()
+		if previous.funding_source_type != self.funding_source_type or previous.fund_advance != self.fund_advance:
+			frappe.throw(_("The funding source of a submitted Expense Receipt is immutable."))
+		if self.funding_source_type == "Fund Advance":
+			if previous.fund_settlement:
+				frappe.throw(_("Cancel the Fund Settlement before cancelling its Expense Receipt."))
+			cycle = assert_treasury_enabled()
+			if previous.enablement_cycle != cycle.name:
+				frappe.throw(_("The Expense Receipt belongs to a closed Treasury enablement cycle."))
+			assert_period_open(previous.posting_date)
+			assert_period_open(local_today())
+			for field in self.meta.fields:
+				if field.fieldname != "cancellation_reason":
+					self.set(field.fieldname, previous.get(field.fieldname))
+			return
+
 		get_authorized_treasury_account(
 			self.treasury_account,
 			ptype="read",
@@ -232,6 +272,9 @@ class ExpenseReceipt(Document):
 		assert_treasury_enabled(lock_mode="SHARE")
 
 	def on_cancel(self) -> None:
+		if self.funding_source_type == "Fund Advance":
+			self.db_set("status", "Cancelled")
+			return
 		quantum = Decimal(1).scaleb(-self.currency_precision)
 		amt_dec = to_decimal(self.amount, quantum)
 		rev_tle = record_treasury_movement(
@@ -253,6 +296,20 @@ class ExpenseReceipt(Document):
 		self.db_set("cancellation_reason", (self.cancellation_reason or "").strip())
 		self.db_set("status", "Cancelled")
 
+	def apply_fund_settlement(self, settlement, *, reversing=False):
+		"""Claim or release this receipt under the settlement's advance and receipt locks."""
+		self.check_permission("read")
+		settlement.check_permission("cancel" if reversing else "submit")
+		if (
+			cint(self.docstatus) != 1 or self.funding_source_type != "Fund Advance"
+			or self.fund_advance not in (settlement.fund_advance, settlement.complementary_advance)
+			or (self.fund_settlement != settlement.name if reversing else bool(self.fund_settlement))
+		):
+			frappe.throw(_("Expense Receipt {0} is not available for this Fund Settlement.").format(self.name))
+		# The financial source is otherwise immutable and can be reviewed by an
+		# authorized settler who lacks write permission on the original receipt.
+		self.db_set("fund_settlement", None if reversing else settlement.name)
+
 
 @frappe.whitelist(methods=["POST"])
 def cancel_expense_receipt_with_reason(receipt_name: str, cancellation_reason: str) -> dict:
@@ -262,7 +319,7 @@ def cancel_expense_receipt_with_reason(receipt_name: str, cancellation_reason: s
 	clean_reason = (cancellation_reason or "").strip()
 	if not clean_reason:
 		frappe.throw(_("Cancellation Reason is required."))
-	doc = frappe.get_doc("Expense Receipt", receipt_name, for_update=True)
+	doc = frappe.get_doc("Expense Receipt", receipt_name)
 	doc.check_permission("cancel")
 	doc.cancellation_reason = clean_reason
 	doc.cancel()

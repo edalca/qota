@@ -1,0 +1,30 @@
+// Copyright (c) 2026, Edwin Carrillo and Contributors
+// For license information, please see license.txt
+
+frappe.query_reports["Treasury Account Statement"] = {
+	filters: [
+		{
+			fieldname: "treasury_account",
+			label: __("Treasury Account"),
+			fieldtype: "Link",
+			options: "Treasury Account",
+			reqd: 1,
+		},
+		{
+			fieldname: "enablement_cycle",
+			label: __("Enablement Cycle"),
+			fieldtype: "Link",
+			options: "Treasury Enablement Cycle",
+		},
+		{
+			fieldname: "from_date",
+			label: __("From Posting Date"),
+			fieldtype: "Date",
+		},
+		{
+			fieldname: "to_date",
+			label: __("To Posting Date"),
+			fieldtype: "Date",
+		},
+	],
+};

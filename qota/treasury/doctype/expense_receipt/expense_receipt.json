@@ -13,6 +13,8 @@
   "status",
   "workflow_state",
   "funding_source_type",
+  "fund_advance",
+  "fund_settlement",
   "treasury_account",
   "payment_method",
   "reference_no",
@@ -103,9 +105,27 @@
    "fieldname": "funding_source_type",
    "fieldtype": "Select",
    "label": "Funding Source Type",
-   "options": "Treasury Account",
-   "read_only": 1,
+   "options": "Treasury Account\nFund Advance",
+   "read_only": 0,
    "reqd": 1
+  },
+  {
+   "fieldname": "fund_advance",
+   "fieldtype": "Link",
+   "label": "Fund Advance",
+   "depends_on": "eval:doc.funding_source_type == 'Fund Advance'",
+   "options": "Fund Advance",
+   "mandatory_depends_on": "eval:doc.funding_source_type == 'Fund Advance'",
+   "search_index": 1
+  },
+  {
+   "fieldname": "fund_settlement",
+   "fieldtype": "Link",
+   "label": "Fund Settlement",
+   "no_copy": 1,
+   "options": "Fund Settlement",
+   "read_only": 1,
+   "search_index": 1
   },
   {
    "depends_on": "eval:doc.funding_source_type == 'Treasury Account'",

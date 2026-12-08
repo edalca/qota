@@ -1,0 +1,38 @@
+{
+ "doctype": "DocType",
+ "name": "Fund Settlement Expense",
+ "module": "Treasury",
+ "engine": "InnoDB",
+ "field_order": [
+  "expense_receipt",
+  "amount",
+  "currency"
+ ],
+ "fields": [
+  {
+   "fieldname": "expense_receipt",
+   "fieldtype": "Link",
+   "label": "Expense Receipt",
+   "in_list_view": 1,
+   "options": "Expense Receipt",
+   "reqd": 1
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "label": "Amount",
+   "in_list_view": 1,
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "hidden": 1,
+   "options": "Currency",
+   "read_only": 1
+  }
+ ],
+ "istable": 1
+}

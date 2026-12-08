@@ -1,0 +1,286 @@
+{
+ "doctype": "DocType",
+ "name": "Treasury Transfer",
+ "module": "Treasury",
+ "engine": "InnoDB",
+ "field_order": [
+  "status",
+  "origin_type",
+  "origin_name",
+  "destination_type",
+  "destination_name",
+  "amount",
+  "reference_no",
+  "remarks",
+  "enablement_cycle",
+  "currency",
+  "origin_session",
+  "destination_session",
+  "emitted_by",
+  "emitted_at",
+  "decided_by",
+  "decided_at",
+  "decision_reason",
+  "reservation_entry",
+  "origin_entry",
+  "destination_entry",
+  "custody_confirmed",
+  "release_entry"
+ ],
+ "fields": [
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "default": "Draft",
+   "in_list_view": 1,
+   "no_copy": 1,
+   "options": "Draft\nPending Receipt\nReceived\nRejected\nCancelled",
+   "read_only": 1,
+   "allow_on_submit": 1
+  },
+  {
+   "fieldname": "origin_type",
+   "fieldtype": "Select",
+   "label": "Origin Type",
+   "options": "Collection Point\nTreasury Account",
+   "reqd": 1
+  },
+  {
+   "fieldname": "origin_name",
+   "fieldtype": "Dynamic Link",
+   "label": "Origin Name",
+   "options": "origin_type",
+   "reqd": 1
+  },
+  {
+   "fieldname": "destination_type",
+   "fieldtype": "Select",
+   "label": "Destination Type",
+   "options": "Collection Point\nTreasury Account",
+   "reqd": 1
+  },
+  {
+   "fieldname": "destination_name",
+   "fieldtype": "Dynamic Link",
+   "label": "Destination Name",
+   "options": "destination_type",
+   "reqd": 1
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "label": "Amount",
+   "in_list_view": 1,
+   "options": "currency",
+   "reqd": 1
+  },
+  {
+   "fieldname": "reference_no",
+   "fieldtype": "Data",
+   "label": "Reference No"
+  },
+  {
+   "fieldname": "remarks",
+   "fieldtype": "Small Text",
+   "label": "Remarks"
+  },
+  {
+   "fieldname": "enablement_cycle",
+   "fieldtype": "Link",
+   "label": "Enablement Cycle",
+   "no_copy": 1,
+   "options": "Treasury Enablement Cycle",
+   "read_only": 1
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "no_copy": 1,
+   "options": "Currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "origin_session",
+   "fieldtype": "Link",
+   "label": "Origin Session",
+   "no_copy": 1,
+   "options": "Cash Session",
+   "read_only": 1,
+   "ignore_user_permissions": 1
+  },
+  {
+   "fieldname": "destination_session",
+   "fieldtype": "Link",
+   "label": "Destination Session",
+   "no_copy": 1,
+   "options": "Cash Session",
+   "read_only": 1,
+   "ignore_user_permissions": 1
+  },
+  {
+   "fieldname": "emitted_by",
+   "fieldtype": "Link",
+   "label": "Emitted By",
+   "no_copy": 1,
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "emitted_at",
+   "fieldtype": "Datetime",
+   "label": "Emitted At",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "decided_by",
+   "fieldtype": "Link",
+   "label": "Decided By",
+   "no_copy": 1,
+   "options": "User",
+   "read_only": 1,
+   "allow_on_submit": 1
+  },
+  {
+   "fieldname": "decided_at",
+   "fieldtype": "Datetime",
+   "label": "Decided At",
+   "no_copy": 1,
+   "read_only": 1,
+   "allow_on_submit": 1
+  },
+  {
+   "fieldname": "decision_reason",
+   "fieldtype": "Small Text",
+   "label": "Decision Reason",
+   "no_copy": 1,
+   "read_only": 1,
+   "allow_on_submit": 1
+  },
+  {
+   "fieldname": "reservation_entry",
+   "fieldtype": "Link",
+   "label": "Reservation Entry",
+   "no_copy": 1,
+   "options": "Treasury Ledger Entry",
+   "read_only": 1
+  },
+  {
+   "fieldname": "origin_entry",
+   "fieldtype": "Link",
+   "label": "Origin Entry",
+   "no_copy": 1,
+   "options": "Treasury Ledger Entry",
+   "read_only": 1,
+   "allow_on_submit": 1
+  },
+  {
+   "fieldname": "destination_entry",
+   "fieldtype": "Link",
+   "label": "Destination Entry",
+   "no_copy": 1,
+   "options": "Treasury Ledger Entry",
+   "read_only": 1,
+   "allow_on_submit": 1
+  },
+  {
+   "fieldname": "custody_confirmed",
+   "fieldtype": "Check",
+   "label": "Origin Custody Confirmed",
+   "default": "0",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "release_entry",
+   "fieldtype": "Link",
+   "label": "Reservation Release Entry",
+   "options": "Treasury Ledger Entry",
+   "read_only": 1,
+   "no_copy": 1,
+   "allow_on_submit": 1
+  }
+ ],
+ "autoname": "TTR-.YY.-.#####",
+ "allow_rename": 0,
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "track_changes": 1,
+ "is_submittable": 1,
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "print": 1,
+   "export": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 0
+  },
+  {
+   "role": "Treasury Manager",
+   "read": 1,
+   "report": 1,
+   "print": 1,
+   "export": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 0
+  },
+  {
+   "role": "Treasury User",
+   "read": 1,
+   "report": 1,
+   "print": 1,
+   "export": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 0
+  },
+  {
+   "role": "Auditor",
+   "read": 1,
+   "report": 1,
+   "print": 1,
+   "export": 1
+  },
+  {
+   "role": "Collections User",
+   "read": 1,
+   "report": 1,
+   "print": 1,
+   "export": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 0
+  },
+  {
+   "role": "Collections Manager",
+   "read": 1,
+   "report": 1,
+   "print": 1,
+   "export": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 0
+  }
+ ]
+}

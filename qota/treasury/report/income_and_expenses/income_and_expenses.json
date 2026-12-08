@@ -1,0 +1,29 @@
+{
+ "doctype": "Report",
+ "name": "Income and Expenses",
+ "report_name": "Income and Expenses",
+ "report_type": "Script Report",
+ "module": "Treasury",
+ "ref_doctype": "Treasury Ledger Entry",
+ "is_standard": "Yes",
+ "disabled": 0,
+ "prepared_report": 0,
+ "add_total_row": 0,
+ "add_translate_data": 0,
+ "roles": [
+  {
+   "role": "System Manager"
+  },
+  {
+   "role": "Treasury Manager"
+  },
+  {
+   "role": "Treasury User"
+  },
+  {
+   "role": "Auditor"
+  }
+ ],
+ "columns": [],
+ "filters": []
+}

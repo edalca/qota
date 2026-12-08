@@ -131,8 +131,18 @@ after_migrate = "qota.install.after_migrate"
 # Permissions
 # -----------
 # Native DocPerm, permlevel, User Permission, and Workflow govern authorization.
-# permission_query_conditions = {}
-# has_permission = {}
+permission_query_conditions = {
+	"Treasury Transfer": "qota.treasury.doctype.treasury_transfer.treasury_transfer.get_permission_query_conditions",
+	"Treasury Reconciliation Item": "qota.treasury.doctype.treasury_reconciliation_item.treasury_reconciliation_item.get_permission_query_conditions",
+	"Treasury Reconciliation Operation": "qota.treasury.doctype.treasury_reconciliation_operation.treasury_reconciliation_operation.get_permission_query_conditions",
+	"Treasury Account Reconciliation": "qota.treasury.doctype.treasury_account_reconciliation.treasury_account_reconciliation.get_permission_query_conditions",
+}
+has_permission = {
+	"Treasury Transfer": "qota.treasury.doctype.treasury_transfer.treasury_transfer.has_permission",
+	"Treasury Reconciliation Item": "qota.treasury.doctype.treasury_reconciliation_item.treasury_reconciliation_item.has_permission",
+	"Treasury Reconciliation Operation": "qota.treasury.doctype.treasury_reconciliation_operation.treasury_reconciliation_operation.has_permission",
+	"Treasury Account Reconciliation": "qota.treasury.doctype.treasury_account_reconciliation.treasury_account_reconciliation.has_permission",
+}
 
 # Document Events
 # ---------------

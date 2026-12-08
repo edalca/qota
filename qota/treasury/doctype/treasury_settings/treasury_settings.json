@@ -10,7 +10,11 @@
   "column_break_enablement",
   "cash_count_mode",
   "section_audit",
-  "status_change_reason"
+  "status_change_reason",
+  "fund_advance_section",
+  "allow_fund_advances",
+  "allow_multiple_fund_advances",
+  "fund_advance_settlement_days"
  ],
  "fields": [
   {
@@ -53,6 +57,30 @@
    "fieldname": "status_change_reason",
    "fieldtype": "Small Text",
    "label": "Status Change Reason"
+  },
+  {
+   "fieldname": "fund_advance_section",
+   "fieldtype": "Section Break",
+   "label": "Fund Advances"
+  },
+  {
+   "fieldname": "allow_fund_advances",
+   "fieldtype": "Check",
+   "label": "Allow Fund Advances",
+   "default": "0"
+  },
+  {
+   "fieldname": "allow_multiple_fund_advances",
+   "fieldtype": "Check",
+   "label": "Allow Multiple Fund Advances",
+   "default": "0"
+  },
+  {
+   "fieldname": "fund_advance_settlement_days",
+   "fieldtype": "Int",
+   "label": "Fund Advance Settlement Days",
+   "default": "30",
+   "non_negative": 1
   }
  ],
  "grid_page_length": 50,

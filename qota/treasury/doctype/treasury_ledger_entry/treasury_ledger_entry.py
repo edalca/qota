@@ -25,7 +25,32 @@ _LEDGER_INSERT_AUTH = object()
 
 ALLOWED_CONTAINER_TYPES: tuple[str, ...] = ("Collection Point", "Treasury Account")
 
+P08_MOVEMENT_SOURCES = {
+	"Transfer Reservation": ("Transfer", "Treasury Transfer"),
+	"Transfer Release": ("Transfer", "Treasury Transfer"),
+	"Transfer Out": ("Transfer", "Treasury Transfer"),
+	"Transfer In": ("Transfer", "Treasury Transfer"),
+	"Fund Advance Disbursement": ("Fund Advance", "Fund Advance"),
+	"Fund Advance Reversal": ("Fund Advance", "Fund Advance"),
+	"Fund Settlement Return": ("Fund Settlement", "Fund Settlement"),
+	"Fund Settlement Return Reversal": ("Fund Settlement", "Fund Settlement"),
+	"Reconciliation Recovery": ("Reconciliation", "Treasury Reconciliation Operation"),
+	"Reconciliation Surplus Recognition": ("Reconciliation", "Treasury Reconciliation Operation"),
+	"Reconciliation Compensation": ("Reconciliation", "Treasury Reconciliation Operation"),
+	"Reconciliation Reinstatement": ("Reconciliation", "Treasury Reconciliation Operation"),
+	"Reconciliation Reversal": ("Reconciliation", "Treasury Reconciliation Operation"),
+}
+_P08_POSTING_AUTH = object()
+_TRANSFER_POSTING_AUTH = object()
+_TRANSFER_EFFECTS = {
+	"Transfer Reservation": (False, 0, 1),
+	"Transfer Release": (False, 0, -1),
+	"Transfer Out": (False, -1, -1),
+	"Transfer In": (True, 1, 0),
+}
+
 ACTIVE_MOVEMENT_CATEGORIES: dict[str, str] = {
+	**{movement: source[0] for movement, source in P08_MOVEMENT_SOURCES.items()},
 	"Opening Balance": "Opening Balance",
 	"Opening Cash Shortage": "Session Difference",
 	"Opening Cash Surplus": "Session Difference",
@@ -60,6 +85,9 @@ def on_doctype_update() -> None:
 		["reference_doctype", "reference_name"],
 		"tle_reference_lookup",
 	)
+	frappe.db.add_index(
+		"Treasury Ledger Entry", ["cash_session", "movement_category"], "tle_session_movements"
+	)
 
 
 class TreasuryLedgerEntry(Document):
@@ -85,30 +113,9 @@ class TreasuryLedgerEntry(Document):
 
 
 def _assert_period_not_locked(posting_date) -> None:
-	"""Hook point for future Treasury Period Lock enforcement."""
-	if not frappe.db.exists("DocType", "Treasury Period Lock"):
-		return
-	target_date = getdate(posting_date)
-	locks = frappe.db.sql(
-		"""
-		SELECT name, from_date, to_date
-		FROM `tabTreasury Period Lock`
-		WHERE status = 'Active'
-			AND from_date <= %s
-			AND to_date >= %s
-		ORDER BY name ASC
-		LIMIT 1
-		""",
-		(target_date, target_date),
-		as_dict=True,
-	)
-	if locks:
-		lock = locks[0]
-		frappe.throw(
-			_("Posting date {0} falls within active Treasury Period Lock {1} ({2} to {3}).").format(
-				target_date, lock["name"], lock["from_date"], lock["to_date"]
-			)
-		)
+	from qota.treasury.doctype.treasury_period_lock.treasury_period_lock import assert_period_open
+
+	assert_period_open(posting_date)
 
 
 def _cycle_precision(enablement_cycle: str, for_update: bool = False) -> tuple[str, int, Decimal]:
@@ -134,10 +141,12 @@ def _read_head_balances(head, head_name, currency, precision, quantum):
 			type(entry_count) is not int
 			or entry_count < 1
 			or not isinstance(reserves, list)
-			or len(reserves) != 4
+			or len(reserves) not in (4, 5)
 		):
 			raise ValueError
 		reserves = tuple(Decimal(str(value)) for value in reserves)
+		if len(reserves) == 4:
+			reserves += (Decimal(0),)
 		physical = Decimal(str(head.physical_balance_after))
 		encumbered = Decimal(str(head.encumbered_balance_after))
 		if (
@@ -205,7 +214,7 @@ def get_container_balances(
 			)
 
 	if head and head.enablement_cycle == enablement_cycle:
-		physical, (verif, cust, surplus, exp_hold), entry_count = _read_head_balances(
+		physical, (verif, cust, surplus, exp_hold, transfer), entry_count = _read_head_balances(
 			head, head_name, currency, precision, quantum
 		)
 		has_opening = True
@@ -215,14 +224,14 @@ def get_container_balances(
 		rows = frappe.db.sql(
 			"""
 			SELECT movement_type, physical_delta, verification_reserve_delta,
-				custodial_reserve_delta, surplus_reserve_delta, expense_hold_delta
+				custodial_reserve_delta, surplus_reserve_delta, expense_hold_delta, transfer_reserve_delta
 			FROM `tabTreasury Ledger Entry`
 			WHERE enablement_cycle = %s AND container_type = %s AND container_name = %s
 			""",
 			(enablement_cycle, container_type, container_name),
 			as_dict=True,
 		)
-		physical, verif, cust, surplus, exp_hold = (
+		physical, verif, cust, surplus, exp_hold, transfer = (
 			sum((to_decimal(row[field], quantum) for row in rows), start=zero)
 			for field in (
 				"physical_delta",
@@ -230,12 +239,13 @@ def get_container_balances(
 				"custodial_reserve_delta",
 				"surplus_reserve_delta",
 				"expense_hold_delta",
+				"transfer_reserve_delta",
 			)
 		)
 		has_opening = any(row["movement_type"] == "Opening Balance" for row in rows)
 		entry_count = len(rows)
 
-	encumbered = (verif + cust + surplus + exp_hold).quantize(quantum)
+	encumbered = (verif + cust + surplus + exp_hold + transfer).quantize(quantum)
 	effective_reserved = min(physical, encumbered).quantize(quantum)
 	impaired_reserve = max(zero, (encumbered - physical).quantize(quantum))
 	available = max(zero, (physical - encumbered).quantize(quantum))
@@ -252,6 +262,7 @@ def get_container_balances(
 		"custodial_reserved": cust,
 		"surplus_reserved": surplus,
 		"expense_held": exp_hold,
+		"transfer_reserved": transfer,
 		"encumbered_balance": encumbered,
 		"effective_reserved": effective_reserved,
 		"impaired_reserve": impaired_reserve,
@@ -259,6 +270,87 @@ def get_container_balances(
 		"has_opening_balance": has_opening,
 		"entry_count": entry_count,
 	}
+
+
+def get_container_registered_balance_at_date(
+	container_type: str, container_name: str, enablement_cycle: str, posting_date, *, for_update=False
+) -> Decimal | None:
+	"""Return physical/bank balance at the close of the given date, if opened."""
+	if container_type not in ALLOWED_CONTAINER_TYPES:
+		frappe.throw(_("Invalid container type: {0}.").format(container_type))
+	if for_update:
+		frappe.db.get_value(container_type, container_name, "name", for_update=True)
+	_, _, quantum = _cycle_precision(enablement_cycle, for_update=for_update)
+	lock = " LOCK IN SHARE MODE" if for_update else ""
+	rows = frappe.db.sql(
+		f"""
+		SELECT movement_type, physical_delta
+		FROM `tabTreasury Ledger Entry`
+		WHERE container_type = %s AND container_name = %s AND enablement_cycle = %s
+			AND posting_date <= %s
+		{lock}
+		""",
+		(container_type, container_name, enablement_cycle, getdate(posting_date)),
+	)
+	if not any(movement == "Opening Balance" for movement, _ in rows):
+		return None
+	return sum((to_decimal(delta, quantum) for _, delta in rows), Decimal(0)).quantize(quantum)
+
+
+def record_transfer_movement(
+	transfer_name: str, movement_type: str, occurred_at, *, posting_authority
+) -> Document:
+	"""Append the canonical effect of a locked pending transfer."""
+	if posting_authority is not _TRANSFER_POSTING_AUTH:
+		frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
+	destination, physical_factor, reserve_factor = _TRANSFER_EFFECTS[movement_type]
+	source = frappe.db.get_value(
+		"Treasury Transfer", transfer_name,
+		[
+			"docstatus", "status", "enablement_cycle", "amount", "reservation_entry", "emitted_by",
+			"emitted_at", "origin_type", "origin_name", "origin_session",
+			"destination_type", "destination_name", "destination_session",
+		],
+		as_dict=True, for_update=True,
+	)
+	if not source or cint(source.docstatus) != 1 or source.status != "Pending Receipt":
+		frappe.throw(_("Treasury movement does not match its source document."))
+	if movement_type == "Transfer Reservation":
+		if source.emitted_by != frappe.session.user or get_datetime(source.emitted_at) != get_datetime(occurred_at):
+			frappe.throw(_("Treasury movement does not match its source document."))
+	else:
+		reservation = frappe.db.get_value(
+			"Treasury Ledger Entry", source.reservation_entry,
+			["idempotency_key", "transfer_reserve_delta", "physical_delta"],
+			as_dict=True, for_update=True,
+		) if source.reservation_entry else None
+		if (
+			not reservation
+			or reservation.idempotency_key != f"TTR:{transfer_name}:Transfer Reservation"
+			or Decimal(str(reservation.transfer_reserve_delta)) != Decimal(str(source.amount))
+			or reservation.physical_delta
+		):
+			frappe.throw(_("This transfer does not have its original reservation."))
+
+	side, other = ("destination", "origin") if destination else ("origin", "destination")
+	amount = Decimal(str(source.amount))
+	return record_treasury_movement(
+		container_type=source[f"{side}_type"],
+		container_name=source[f"{side}_name"],
+		movement_type=movement_type,
+		amount=amount,
+		physical_delta=physical_factor * amount,
+		transfer_reserve_delta=reserve_factor * amount,
+		reference_doctype="Treasury Transfer",
+		reference_name=transfer_name,
+		idempotency_key=f"TTR:{transfer_name}:{movement_type}",
+		enablement_cycle=source.enablement_cycle,
+		posting_datetime=occurred_at,
+		cash_session=source[f"{side}_session"],
+		counterparty_type=source[f"{other}_type"],
+		counterparty_name=source[f"{other}_name"],
+		posting_authority=_TRANSFER_POSTING_AUTH,
+	)
 
 
 def _validate_movement_source_and_deltas(
@@ -309,7 +401,7 @@ def _validate_movement_source_and_deltas(
 		)
 		canonical_key = f"TOB:{enablement_cycle}:{container_type}:{container_name}"
 		if idempotency_key != canonical_key:
-			frappe.throw(
+				frappe.throw(
 				_("Idempotency key collision detected for Treasury Ledger Entry ({0}).").format(
 					idempotency_key
 				)
@@ -587,6 +679,8 @@ def record_treasury_movement(
 	custodial_reserve_delta=0,
 	surplus_reserve_delta=0,
 	expense_hold_delta=0,
+	transfer_reserve_delta=0,
+	posting_authority=None,
 	cash_received=None,
 	change_returned=None,
 	cash_session: str | None = None,
@@ -647,7 +741,7 @@ def record_treasury_movement(
 			pass
 		frappe.throw(_("Treasury movement does not match its source document."))
 
-	amount_dec, phys_delta, verif_delta, cust_delta, surplus_delta, exp_delta = (
+	amount_dec, phys_delta, verif_delta, cust_delta, surplus_delta, exp_delta, transfer_delta = (
 		exact_amount(value)
 		for value in (
 			amount,
@@ -656,6 +750,7 @@ def record_treasury_movement(
 			custodial_reserve_delta,
 			surplus_reserve_delta,
 			expense_hold_delta,
+			transfer_reserve_delta,
 		)
 	)
 	cash_rec_dec = exact_amount(cash_received) if cash_received is not None else None
@@ -678,6 +773,7 @@ def record_treasury_movement(
 		"custodial_reserve_delta": cust_delta,
 		"surplus_reserve_delta": surplus_delta,
 		"expense_hold_delta": exp_delta,
+		"transfer_reserve_delta": transfer_delta,
 		"cash_session": cash_session or None,
 		"counterparty_type": counterparty_type or None,
 		"counterparty_name": counterparty_name or None,
@@ -688,32 +784,62 @@ def record_treasury_movement(
 		"reverses_entry": reverses_entry or None,
 	}
 
-	existing_name, validator = _validate_movement_source_and_deltas(
-		enablement_cycle=enablement_cycle,
-		container_type=container_type,
-		container_name=container_name,
-		movement_type=movement_type,
-		reference_doctype=reference_doctype,
-		reference_name=reference_name,
-		idempotency_key=idempotency_key,
-		line_key=line_key,
-		amount_dec=amount_dec,
-		phys_delta=phys_delta,
-		verif_delta=verif_delta,
-		cust_delta=cust_delta,
-		surplus_delta=surplus_delta,
-		exp_delta=exp_delta,
-		cash_received=cash_rec_dec,
-		change_returned=change_ret_dec,
-		cash_session=cash_session,
-		counterparty_type=counterparty_type,
-		counterparty_name=counterparty_name,
-		is_reversal=is_reversal,
-		reverses_entry=reverses_entry,
-		posting_date=posting_date,
-		quantum=quantum,
-		zero=zero,
-	)
+	p08_source = P08_MOVEMENT_SOURCES.get(movement_type)
+	if movement_type in _TRANSFER_EFFECTS:
+		existing_name = None
+
+		def validator():
+			_, physical_factor, reserve_factor = _TRANSFER_EFFECTS[movement_type]
+			return (
+				posting_authority is _TRANSFER_POSTING_AUTH
+				and reference_doctype == "Treasury Transfer"
+				and amount_dec > zero
+				and phys_delta == physical_factor * amount_dec
+				and transfer_delta == reserve_factor * amount_dec
+				and verif_delta == cust_delta == surplus_delta == exp_delta == zero
+				and cash_rec_dec is None and change_ret_dec is None
+				and not is_reversal and not reverses_entry
+			)
+	elif p08_source:
+		existing_name = None
+
+		def validator():
+			return (
+				posting_authority is _P08_POSTING_AUTH
+				and reference_doctype == p08_source[1]
+				and amount_dec > zero
+				and verif_delta == cust_delta == exp_delta == zero
+				and transfer_delta == zero
+			)
+	else:
+		if transfer_delta:
+			frappe.throw(_("Treasury movement does not match its source document."))
+		existing_name, validator = _validate_movement_source_and_deltas(
+			enablement_cycle=enablement_cycle,
+			container_type=container_type,
+			container_name=container_name,
+			movement_type=movement_type,
+			reference_doctype=reference_doctype,
+			reference_name=reference_name,
+			idempotency_key=idempotency_key,
+			line_key=line_key,
+			amount_dec=amount_dec,
+			phys_delta=phys_delta,
+			verif_delta=verif_delta,
+			cust_delta=cust_delta,
+			surplus_delta=surplus_delta,
+			exp_delta=exp_delta,
+			cash_received=cash_rec_dec,
+			change_returned=change_ret_dec,
+			cash_session=cash_session,
+			counterparty_type=counterparty_type,
+			counterparty_name=counterparty_name,
+			is_reversal=is_reversal,
+			reverses_entry=reverses_entry,
+			posting_date=posting_date,
+			quantum=quantum,
+			zero=zero,
+		)
 
 	if not existing_name:
 		existing_name = frappe.db.get_value(
@@ -725,7 +851,7 @@ def record_treasury_movement(
 		def same_value(field, value):
 			stored = existing.get(field)
 			if isinstance(value, Decimal):
-				return stored is not None and to_decimal(stored, quantum) == value
+				return (stored is not None or field == "transfer_reserve_delta") and to_decimal(stored, quantum) == value
 			return (stored or None) == value if value is None else stored == value
 
 		if (
@@ -776,6 +902,9 @@ def record_treasury_movement(
 				).format(container_type, container_name, enablement_cycle)
 			)
 
+	if movement_type == "Transfer Out" and before["impaired_reserve"] > zero:
+		frappe.throw(_("This transfer cannot be received while the origin has an impaired reserve."))
+
 	if change_ret_dec is not None and change_ret_dec > zero:
 		effective_pool = (before["available_balance"] + (cash_rec_dec or zero)).quantize(quantum)
 		if effective_pool < change_ret_dec:
@@ -786,7 +915,7 @@ def record_treasury_movement(
 			)
 
 	net_unencumbered_delta = (
-		phys_delta - verif_delta - cust_delta - surplus_delta - exp_delta
+		phys_delta - verif_delta - cust_delta - surplus_delta - exp_delta - transfer_delta
 	).quantize(quantum)
 	if net_unencumbered_delta < zero and movement_type not in (
 		"Opening Cash Shortage",
@@ -805,6 +934,7 @@ def record_treasury_movement(
 	cust_after = (before["custodial_reserved"] + cust_delta).quantize(quantum)
 	surplus_after = (before["surplus_reserved"] + surplus_delta).quantize(quantum)
 	exp_after = (before["expense_held"] + exp_delta).quantize(quantum)
+	transfer_after = (before["transfer_reserved"] + transfer_delta).quantize(quantum)
 
 	if physical_after < zero:
 		frappe.throw(
@@ -812,14 +942,14 @@ def record_treasury_movement(
 				physical_after, container_type, container_name
 			)
 		)
-	if any(val < zero for val in (verif_after, cust_after, surplus_after, exp_after)):
+	if any(val < zero for val in (verif_after, cust_after, surplus_after, exp_after, transfer_after)):
 		frappe.throw(
 			_("Movement would result in a negative reserve balance for {0} {1}.").format(
 				container_type, container_name
 			)
 		)
 
-	encumbered_after = (verif_after + cust_after + surplus_after + exp_after).quantize(quantum)
+	encumbered_after = (verif_after + cust_after + surplus_after + exp_after + transfer_after).quantize(quantum)
 	effective_reserved_after = min(physical_after, encumbered_after).quantize(quantum)
 	impaired_reserve_after = max(zero, (encumbered_after - physical_after).quantize(quantum))
 	available_after = max(zero, (physical_after - encumbered_after).quantize(quantum))
@@ -844,6 +974,7 @@ def record_treasury_movement(
 	entry.custodial_reserve_delta = cust_delta
 	entry.surplus_reserve_delta = surplus_delta
 	entry.expense_hold_delta = exp_delta
+	entry.transfer_reserve_delta = transfer_delta
 	entry.available_delta = available_delta
 	entry.physical_balance_after = physical_after
 	entry.encumbered_balance_after = encumbered_after
@@ -867,7 +998,7 @@ def record_treasury_movement(
 	entry.balance_components = json.dumps(
 		{
 			"entry_count": before["entry_count"] + 1,
-			"reserves": [str(value) for value in (verif_after, cust_after, surplus_after, exp_after)],
+			"reserves": [str(value) for value in (verif_after, cust_after, surplus_after, exp_after, transfer_after)],
 		}
 	)
 	entry.flags.ledger_insert_auth = _LEDGER_INSERT_AUTH

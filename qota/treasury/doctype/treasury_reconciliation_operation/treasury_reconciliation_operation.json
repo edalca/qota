@@ -1,0 +1,329 @@
+{
+ "doctype": "DocType",
+ "name": "Treasury Reconciliation Operation",
+ "module": "Treasury",
+ "engine": "InnoDB",
+ "field_order": [
+  "operation_type",
+  "container_type",
+  "container_name",
+  "column_break_operation",
+  "posting_date",
+  "status",
+  "section_recovery_destination",
+  "recovery_destination_type",
+  "recovery_destination_name",
+  "section_evidence",
+  "reason",
+  "reference_no",
+  "supporting_attachment",
+  "allocations",
+  "section_resolution_audit",
+  "enablement_cycle",
+  "currency",
+  "resolved_by",
+  "resolved_at",
+  "cash_session",
+  "cancellation_reason",
+  "cancelled_by",
+  "cancelled_at",
+  "reversal_cash_session",
+  "currency_precision",
+  "treasury_account",
+  "collection_point",
+  "recovery_treasury_account",
+  "recovery_collection_point"
+ ],
+ "fields": [
+  {
+   "fieldname": "operation_type",
+   "fieldtype": "Select",
+   "label": "Operation Type",
+   "in_list_view": 1,
+   "options": "Recovery\nSurplus Recognition\nCompensation\nWrite-off\nReinstatement",
+   "reqd": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "container_type",
+   "fieldtype": "Select",
+   "label": "Container Type",
+   "options": "Collection Point\nTreasury Account",
+   "reqd": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "container_name",
+   "fieldtype": "Dynamic Link",
+   "label": "Container",
+   "options": "container_type",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "column_break_operation",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "posting_date",
+   "fieldtype": "Date",
+   "label": "Posting Date",
+   "default": "Today",
+   "in_standard_filter": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "default": "Draft",
+   "in_list_view": 1,
+   "no_copy": 1,
+   "options": "Draft\nSubmitted\nCancelled",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "section_recovery_destination",
+   "fieldtype": "Section Break",
+   "label": "Recovery Destination",
+   "depends_on": "eval:doc.operation_type === 'Recovery'"
+  },
+  {
+   "fieldname": "recovery_destination_type",
+   "fieldtype": "Select",
+   "label": "Destination Type",
+   "options": "\nCollection Point\nTreasury Account",
+   "mandatory_depends_on": "eval:doc.operation_type === 'Recovery'"
+  },
+  {
+   "fieldname": "recovery_destination_name",
+   "fieldtype": "Dynamic Link",
+   "label": "Destination",
+   "options": "recovery_destination_type",
+   "mandatory_depends_on": "eval:doc.operation_type === 'Recovery'"
+  },
+  {
+   "fieldname": "section_evidence",
+   "fieldtype": "Section Break",
+   "label": "Evidence"
+  },
+  {
+   "fieldname": "reason",
+   "fieldtype": "Small Text",
+   "label": "Reason",
+   "reqd": 1
+  },
+  {
+   "fieldname": "reference_no",
+   "fieldtype": "Data",
+   "label": "Reference No"
+  },
+  {
+   "fieldname": "supporting_attachment",
+   "fieldtype": "Attach",
+   "label": "Supporting Attachment"
+  },
+  {
+   "fieldname": "allocations",
+   "fieldtype": "Table",
+   "label": "Allocations",
+   "options": "Treasury Reconciliation Allocation",
+   "reqd": 1
+  },
+  {
+   "fieldname": "section_resolution_audit",
+   "fieldtype": "Section Break",
+   "label": "Audit",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "enablement_cycle",
+   "fieldtype": "Link",
+   "label": "Enablement Cycle",
+   "no_copy": 1,
+   "options": "Treasury Enablement Cycle",
+   "read_only": 1
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "no_copy": 1,
+   "options": "Currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "resolved_by",
+   "fieldtype": "Link",
+   "label": "Resolved By",
+   "no_copy": 1,
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "resolved_at",
+   "fieldtype": "Datetime",
+   "label": "Resolved At",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "cash_session",
+   "fieldtype": "Link",
+   "label": "Cash Session",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Cash Session",
+   "depends_on": "eval:doc.cash_session"
+  },
+  {
+   "fieldname": "cancellation_reason",
+   "fieldtype": "Small Text",
+   "label": "Cancellation Reason",
+   "read_only": 1,
+   "no_copy": 1,
+   "depends_on": "eval:doc.docstatus === 2"
+  },
+  {
+   "fieldname": "cancelled_by",
+   "fieldtype": "Link",
+   "label": "Cancelled By",
+   "read_only": 1,
+   "no_copy": 1,
+   "depends_on": "eval:doc.docstatus === 2",
+   "options": "User"
+  },
+  {
+   "fieldname": "cancelled_at",
+   "fieldtype": "Datetime",
+   "label": "Cancelled At",
+   "read_only": 1,
+   "no_copy": 1,
+   "depends_on": "eval:doc.docstatus === 2"
+  },
+  {
+   "fieldname": "reversal_cash_session",
+   "fieldtype": "Link",
+   "label": "Reversal Cash Session",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Cash Session",
+   "depends_on": "eval:doc.reversal_cash_session"
+  },
+  {
+   "fieldname": "currency_precision",
+   "fieldtype": "Int",
+   "label": "Currency Precision",
+   "read_only": 1,
+   "no_copy": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "treasury_account",
+   "fieldtype": "Link",
+   "label": "Treasury Account",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Treasury Account",
+   "hidden": 1
+  },
+  {
+   "fieldname": "collection_point",
+   "fieldtype": "Link",
+   "label": "Collection Point",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Collection Point",
+   "hidden": 1
+  },
+  {
+   "fieldname": "recovery_treasury_account",
+   "fieldtype": "Link",
+   "label": "Recovery Treasury Account",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Treasury Account",
+   "hidden": 1
+  },
+  {
+   "fieldname": "recovery_collection_point",
+   "fieldtype": "Link",
+   "label": "Recovery Collection Point",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Collection Point",
+   "hidden": 1
+  }
+ ],
+ "autoname": "TRO-.YY.-.#####",
+ "allow_rename": 0,
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "track_changes": 1,
+ "is_submittable": 1,
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "print": 1,
+   "export": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 0
+  },
+  {
+   "role": "Treasury Manager",
+   "read": 1,
+   "report": 1,
+   "print": 1,
+   "export": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 0
+  },
+  {
+   "role": "Treasury User",
+   "read": 1,
+   "report": 1,
+   "print": 1,
+   "export": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 0
+  },
+  {
+   "role": "Auditor",
+   "read": 1,
+   "report": 1,
+   "print": 1,
+   "export": 1
+  }
+ ],
+ "title_field": "operation_type",
+ "states": [
+  {
+   "title": "Draft",
+   "color": "Orange"
+  },
+  {
+   "title": "Submitted",
+   "color": "Green"
+  },
+  {
+   "title": "Cancelled",
+   "color": "Red"
+  }
+ ]
+}

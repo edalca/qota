@@ -98,6 +98,10 @@
  "owner": "Administrator",
  "permissions": [
   {
+   "role": "Collections User",
+   "select": 1
+  },
+  {
    "create": 1,
    "delete": 1,
    "email": 1,

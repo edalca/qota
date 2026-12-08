@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import cint, get_datetime
+from frappe.utils import cint, get_datetime, now
 
 from qota.common.dates import local_now
 from qota.common.money import to_decimal
@@ -26,6 +26,68 @@ _RECONCILIATION_UPDATE_AUTH = object()
 ACTIVE_ITEM_TYPES: tuple[str, ...] = ("Cash Shortage", "Cash Surplus")
 ACTIVE_ORIGIN_STAGES: tuple[str, ...] = ("Opening", "Closing")
 ALLOWED_CONTAINER_TYPES: tuple[str, ...] = ("Collection Point", "Treasury Account")
+
+
+def reconciliation_container_conditions(doctype, fields, user=None):
+	"""Limit native list queries to real containers visible under Frappe permissions."""
+	user = user or frappe.session.user
+	if user == "Administrator":
+		return None
+	names_by_type = {}
+	for container_type in ALLOWED_CONTAINER_TYPES:
+		if frappe.has_permission(container_type, "read", user=user):
+			names_by_type[container_type] = frappe.get_list(
+				container_type, pluck="name", limit_page_length=0, user=user
+			)
+	table = f"`tab{doctype}`"
+	conditions = []
+	for type_field, name_field, optional in fields:
+		kind = f"{table}.`{type_field}`"
+		name = f"{table}.`{name_field}`"
+		branches = []
+		for container_type, names in names_by_type.items():
+			if names:
+				allowed = ", ".join(frappe.db.escape(entry) for entry in names)
+				branches.append(f"({kind} = {frappe.db.escape(container_type)} AND {name} IN ({allowed}))")
+		if optional:
+			branches.append(f"(COALESCE({kind}, '') = '' AND COALESCE({name}, '') = '')")
+		conditions.append(f"({' OR '.join(branches)})" if branches else "1 = 0")
+	return " AND ".join(conditions)
+
+
+def can_read_reconciliation_containers(doc, fields, user=None):
+	"""Apply native container permissions to protected Dynamic Links."""
+	for type_field, name_field, optional in fields:
+		container_type, container_name = doc.get(type_field), doc.get(name_field)
+		if not container_name and (doc.is_new() or (optional and not container_type)):
+			continue
+		if container_type not in ALLOWED_CONTAINER_TYPES or not container_name:
+			return False
+		if not frappe.has_permission(container_type, "read", doc=container_name, user=user):
+			return False
+	# Frappe still applies DocPerm and User Permission after a successful hook.
+	return True
+
+
+_CONTAINER_FIELDS = (("container_type", "container_name", False),)
+
+
+def get_permission_query_conditions(user=None):
+	return reconciliation_container_conditions("Treasury Reconciliation Item", _CONTAINER_FIELDS, user)
+
+
+def has_permission(doc, user=None, permission_type=None, **kwargs):
+	return can_read_reconciliation_containers(doc, _CONTAINER_FIELDS, user)
+
+
+def exact_reconciliation_amount(value, quantum: Decimal) -> Decimal:
+	try:
+		amount = Decimal(str(value))
+		if amount.is_finite() and amount % quantum == 0:
+			return amount.quantize(quantum)
+	except (InvalidOperation, ValueError):
+		pass
+	frappe.throw(_("Enter an amount that is an exact multiple of the currency minimum unit ({0}).").format(quantum))
 
 
 def lock_reconciliation_items(names: Iterable[str]) -> list[str]:
@@ -84,6 +146,36 @@ class TreasuryReconciliationItem(Document):
 
 	def on_trash(self):
 		frappe.throw(_("Treasury Reconciliation Item records cannot be deleted."), frappe.PermissionError)
+
+
+def apply_reconciliation_resolution(item, amount: Decimal, *, reversal: bool = False) -> None:
+	"""Update only the disposition of an item already locked by its authorized operation."""
+	item.check_permission("read")
+	quantum = Decimal(1).scaleb(-cint(item.currency_precision))
+	amount = exact_reconciliation_amount(amount, quantum)
+	original = to_decimal(item.original_amount, quantum)
+	resolved = to_decimal(item.resolved_amount, quantum)
+	pending = to_decimal(item.pending_amount, quantum)
+	if amount <= 0 or pending < 0 or resolved < 0 or resolved + pending != original:
+		frappe.throw(_("The reconciliation item has invalid amounts."))
+	resolved += -amount if reversal else amount
+	if not 0 <= resolved <= original:
+		frappe.throw(_("The amount exceeds the balance of reconciliation item {0}.").format(item.name))
+	pending = original - resolved
+	item.resolved_amount = resolved
+	item.pending_amount = pending
+	item.status = "Open"
+	if resolved:
+		item.status = "Partially Resolved" if pending else "Resolved"
+	item.modified = now()
+	item.modified_by = frappe.session.user
+	# The item is read-only to operators. Its authorized parent transaction
+	# writes the derived fields while retaining the original locked record.
+	item.flags.reconciliation_update_auth = _RECONCILIATION_UPDATE_AUTH
+	try:
+		item.db_update()
+	finally:
+		item.flags.pop("reconciliation_update_auth", None)
 
 
 def create_reconciliation_item(
