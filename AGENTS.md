@@ -1150,6 +1150,19 @@ Spanish translation CSVs are retired.
   `bench compile-po-to-mo --app qota --locale es` (written to Bench assets,
   never committed inside the Qota repository).
 
+## Commit messages
+
+Use Conventional Commits in English for the subject and any body. Write the
+subject as `type(scope): description`, using an imperative verb and a scope
+that identifies the affected component. Before committing, review the staged
+diff and describe the actual change. Use the body for technical context when
+needed and retain relevant public issue references and compatibility notes.
+
+Keep internal phase and planning identifiers, checkpoint descriptions, AI
+model and agent details, private report paths, and confidential information
+out of commit messages. Rewriting published commits requires explicit
+authorization.
+
 ## Local development environment
 
 Bench operation for a checkout is documented in `AGENTS.local.md` when that
