@@ -2,28 +2,6 @@
 // For license information, please see license.txt
 
 frappe.ui.form.on("Contract Service", {
-	setup(frm) {
-		frm.set_query("service_contract", () => ({
-			query: "qota.service_management.doctype.service_contract.service_contract.service_contract_query",
-			filters: { docstatus: 1, status: "Active" },
-		}));
-		frm.set_query("service_type", () => ({
-			filters: { is_active: 1 },
-		}));
-		frm.set_query("service_category", () => ({
-			filters: {
-				service_type: frm.doc.service_type || "",
-				is_active: 1,
-			},
-		}));
-	},
-
-	service_type(frm) {
-		if (frm.is_new() && frm.doc.service_category) {
-			frm.set_value("service_category", "");
-		}
-	},
-
 	async refresh(frm) {
 		if (!frm.is_new()) {
 			[
@@ -38,7 +16,12 @@ frappe.ui.form.on("Contract Service", {
 			].forEach((f) => frm.set_df_property(f, "read_only", 1));
 		}
 
-		if (frm.is_new() || !frm.perm || !frm.perm[0] || !frm.perm[0].write) {
+		if (frm.is_new()) {
+			frm.disable_save();
+			frappe.show_alert(__("Assign services through the Service Contract."));
+			return;
+		}
+		if (!frm.perm || !frm.perm[0] || !frm.perm[0].write) {
 			return;
 		}
 
@@ -108,17 +91,6 @@ frappe.ui.form.on("Contract Service", {
 			title: __("Edit Pending Plan"),
 			fields: [
 				{
-					fieldname: "service_category",
-					fieldtype: "Link",
-					label: __("Service Category"),
-					options: "Service Category",
-					default: frm.doc.service_category,
-					reqd: 1,
-					get_query: () => ({
-						filters: { service_type: frm.doc.service_type, is_active: 1 },
-					}),
-				},
-				{
 					fieldname: "billing_basis",
 					fieldtype: "Select",
 					label: __("Billing Basis"),
@@ -147,7 +119,7 @@ frappe.ui.form.on("Contract Service", {
 					method: "qota.service_management.doctype.contract_service.contract_service.update_pending_service",
 					args: {
 						contract_service: frm.doc.name,
-						service_category: values.service_category,
+
 						billing_basis: values.billing_basis,
 						meter_id: values.meter_id || "",
 						initial_reading: values.initial_reading || 0,
@@ -237,17 +209,6 @@ frappe.ui.form.on("Contract Service", {
 					reqd: 1,
 				},
 				{
-					fieldname: "service_category",
-					fieldtype: "Link",
-					label: __("Service Category"),
-					options: "Service Category",
-					default: frm.doc.service_category,
-					reqd: 1,
-					get_query: () => ({
-						filters: { service_type: frm.doc.service_type, is_active: 1 },
-					}),
-				},
-				{
 					fieldname: "billing_basis",
 					fieldtype: "Select",
 					label: __("Billing Basis"),
@@ -284,7 +245,7 @@ frappe.ui.form.on("Contract Service", {
 					args: {
 						contract_service: frm.doc.name,
 						effective_date: values.effective_date,
-						service_category: values.service_category,
+
 						billing_basis: values.billing_basis,
 						meter_id: values.meter_id,
 						initial_reading: values.initial_reading,

@@ -45,16 +45,15 @@ frappe.ui.form.on("Service Rate", {
 	},
 
 	onload: function (frm) {
-		frm.set_query("service_category", function () {
-			const filters = { is_active: 1 };
-			if (frm.doc.service_type) {
-				filters.service_type = frm.doc.service_type;
-			}
-			return { filters };
-		});
+		frm.set_query("service_category", () => ({ filters: { is_active: 1 } }));
+		frm.set_query("service_type", () => frm.doc.service_category ? ({
+			query: "qota.service_management.doctype.service_category.service_category.category_service_type_query",
+			filters: { service_category: frm.doc.service_category },
+		}) : ({ filters: { is_active: 1 } }));
 
 		frm.set_query("contract_service", function () {
 			const filters = {};
+			if (frm.doc.service_contract) filters.service_contract = frm.doc.service_contract;
 			if (frm.doc.service_type) {
 				filters.service_type = frm.doc.service_type;
 			}
@@ -148,28 +147,27 @@ frappe.ui.form.on("Service Rate", {
 		frm.events.reset_retroactive_confirmation(frm);
 		if (frm.doc.rate_scope === "Standard") {
 			frm.set_value("contract_service", "");
+			frm.set_value("service_contract", "");
 		} else {
 			frm.set_value("service_category", "");
 		}
 	},
 
-	service_category: function (frm) {
+	service_category(frm) {
 		frm.events.reset_retroactive_confirmation(frm);
-		if (frm.doc.service_category && !frm.doc.service_type) {
-			frappe.db.get_value("Service Category", frm.doc.service_category, "service_type").then((r) => {
-				if (r.message && r.message.service_type) {
-					frm.set_value("service_type", r.message.service_type);
-				}
-			});
-		}
+		if (frm.doc.docstatus === 0 && frm.doc.service_category) frm.set_value("service_type", "");
+	},
+
+	service_contract(frm) {
+		frm.events.reset_retroactive_confirmation(frm);
 	},
 
 	contract_service: function (frm) {
 		frm.events.reset_retroactive_confirmation(frm);
 		if (frm.doc.contract_service) {
-			frappe.db.get_value("Contract Service", frm.doc.contract_service, "service_type").then((r) => {
+			frappe.db.get_value("Contract Service", frm.doc.contract_service, ["service_type", "service_contract"]).then((r) => {
 				if (r.message && r.message.service_type) {
-					frm.set_value("service_type", r.message.service_type);
+					frm.set_value({ service_type: r.message.service_type, service_contract: r.message.service_contract });
 				}
 			});
 		}

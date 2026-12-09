@@ -12,6 +12,7 @@ from frappe.model.document import Document
 from frappe.utils import add_days, cint, formatdate, getdate
 
 from qota.common.money import get_currency_quantum, to_decimal
+from qota.service_management.doctype.service_category.service_category import require_category_member
 
 
 RATE_SCOPES = ("General", "Service Type", "Service Category")
@@ -153,16 +154,9 @@ class ServiceChargeRate(Document):
 		else:
 			if not self.service_category:
 				frappe.throw(_("Service Category is required when Scope is Service Category."))
-			cat_type = frappe.db.get_value("Service Category", self.service_category, "service_type")
-			if not cat_type:
-				frappe.throw(_("Service Category {0} does not exist.").format(self.service_category))
-			if self.service_type and self.service_type != cat_type:
-				frappe.throw(
-					_("Service Category '{0}' does not belong to Service Type '{1}'.").format(
-						self.service_category, self.service_type
-					)
-				)
-			self.service_type = cat_type
+			previous = self.get_doc_before_save()
+			if self.docstatus == 0 or not previous or previous.docstatus == 0:
+				require_category_member(self.service_category, self.service_type)
 
 	def _validate_dates_and_amount(self) -> None:
 		if not self.effective_from:
@@ -320,7 +314,13 @@ def resolve_service_charge_rate(
 		effective_reason = ""
 
 	if service_category and not service_type:
-		service_type = frappe.db.get_value("Service Category", service_category, "service_type")
+		members = frappe.get_all(
+			"Service Category Member", filters={"parent": service_category, "parenttype": "Service Category"},
+			pluck="service_type", limit_page_length=2,
+		)
+		if len(members) != 1:
+			frappe.throw(_("Service Type is required to resolve charges for category {0}.").format(service_category))
+		service_type = members[0]
 
 	dt = getdate(target_date)
 	candidate_tiers = []

@@ -1,101 +1,83 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
-"""Reusable tariff classification categories belonging to a Service Type."""
+"""Contractual categories and their configurable service composition."""
 
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import cint, today
-
-from qota.service_management.doctype.service_type.service_type import get_effective_policy_revision
+from frappe.utils import cint
 
 
 class ServiceCategory(Document):
-	"""Service tariff category linked to a configurable Service Type."""
-
-	# begin: auto-generated types
-	# This code is auto-generated. Do not modify anything in this block.
-
-	from typing import TYPE_CHECKING
-
-	if TYPE_CHECKING:
-		from frappe.types import DF
-
-		allow_discounts: DF.Check
-		description: DF.SmallText | None
-		is_active: DF.Check
-		service_name: DF.Data
-		service_type: DF.Link
-	# end: auto-generated types
-
 	def validate(self):
 		self.service_name = " ".join((self.service_name or "").split())
 		if not self.service_name:
 			frappe.throw(_("Category Name is required."))
+		if not self.members:
+			frappe.throw(_("Include at least one Service Type in the category."))
 
-		existing = frappe.db.sql(
-			"""
-			SELECT name
-			FROM `tabService Category`
-			WHERE LOWER(TRIM(service_name)) = LOWER(%s)
-			  AND name != %s
-			LIMIT 1
-			""",
-			(self.service_name, self.name or ""),
-		)
-		if existing:
-			frappe.throw(
-				_("A Service Category with name '{0}' already exists ({1}).").format(
-					self.service_name, existing[0][0]
-				)
-			)
-
-		if not self.service_type:
-			frappe.throw(_("Service Type is required for Service Category."))
-
-		st = frappe.db.get_value(
-			"Service Type",
-			self.service_type,
-			["is_active"],
-			as_dict=True,
-		)
-		if not st:
-			frappe.throw(_("Service Type {0} does not exist.").format(self.service_type))
-
-		if not self.is_new():
-			prev_type = frappe.db.get_value("Service Category", self.name, "service_type")
-			if prev_type and prev_type != self.service_type:
-				if frappe.db.exists("Contract Service", {"service_category": self.name}) or frappe.db.exists(
-					"Service Rate", {"service_category": self.name}
-				):
-					frappe.throw(
-						_(
-							"Cannot change Service Type on category '{0}' because Contract Service or "
-							"Service Rate records already reference it."
-						).format(self.service_name)
-					)
-				if not cint(st.is_active):
-					frappe.throw(_("Target Service Type '{0}' must be active.").format(self.service_type))
-		elif not cint(st.is_active):
-			frappe.throw(_("Service Type '{0}' must be active to create a category.").format(self.service_type))
-
-		# Keep the legacy mirror aligned with the current Service Type policy.
-		self.allow_discounts = cint(get_effective_policy_revision(self.service_type, today())["allow_discounts"])
-
-	def on_trash(self):
-		for doctype in (
-			"Contract Service",
-			"Service Rate",
-			"Service Charge Rate",
-			"Service Charge",
-			"Service Contract",
-			"Connection Bill",
-			"Service Fine",
-		):
-			if frappe.db.exists(doctype, {"service_category": self.name}):
+		before = self.get_doc_before_save()
+		previous = {(row.service_type, row.billing_basis) for row in before.members} if before else set()
+		seen = set()
+		for row in self.members:
+			if row.service_type in seen:
+				frappe.throw(_("Service Type {0} is repeated in the category.").format(row.service_type))
+			seen.add(row.service_type)
+			if (row.service_type, row.billing_basis) in previous:
+				continue
+			service_type = frappe.get_doc("Service Type", row.service_type)
+			service_type.check_permission("read")
+			if not cint(service_type.is_active) or not service_type.allows_modality(row.billing_basis):
 				frappe.throw(
-					_("Cannot delete Service Category '{0}' because {1} records reference it.").format(
-						self.service_name, _(doctype)
+					_("Service {0} must be active and allow {1}.").format(
+						service_type.service_name, _(row.billing_basis)
 					)
 				)
+
+
+def require_category_member(service_category: str, service_type: str):
+	"""Validate new catalog configuration without checking historical lookups."""
+	category = frappe.get_doc("Service Category", service_category, for_update=True)
+	category.check_permission("read")
+	if not any(row.service_type == service_type for row in category.members):
+		frappe.throw(_("Service Type {0} is not included in category {1}.").format(service_type, service_category))
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def get_category_services(service_category: str):
+	category = frappe.get_doc("Service Category", service_category)
+	category.check_permission("read")
+	type_names = [row.service_type for row in category.members]
+	if not type_names:
+		return []
+	permitted = {
+		row.name: row.service_name for row in frappe.get_list(
+			"Service Type", filters={"name": ["in", type_names]}, fields=["name", "service_name"], limit_page_length=0
+		)
+	}
+	return [
+		{"service_type": row.service_type, "service_type_name": permitted[row.service_type], "billing_basis": row.billing_basis}
+		for row in category.members if row.service_type in permitted
+	]
+
+
+@frappe.whitelist()
+@frappe.validate_and_sanitize_search_inputs
+def category_service_type_query(doctype, txt, searchfield, start, page_len, filters):
+	"""Filter native Link results to the allowed members of the selected category."""
+	if doctype != "Service Type" or not filters.get("service_category"):
+		return []
+	types = [row["service_type"] for row in get_category_services(filters["service_category"])]
+	if not types:
+		return []
+	rows = frappe.get_list(
+		"Service Type",
+		filters={"name": ["in", types]},
+		or_filters={"name": ["like", f"%{txt}%"], "service_name": ["like", f"%{txt}%"]},
+		fields=["name", "service_name"],
+		order_by="service_name asc, name asc",
+		limit_start=start,
+		limit_page_length=page_len,
+	)
+	return [(row.name, row.service_name) for row in rows]

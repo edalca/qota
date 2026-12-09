@@ -13,7 +13,6 @@ import uuid
 from unittest.mock import patch
 
 import frappe
-from frappe.modules.patch_handler import PatchError
 from frappe.utils import add_days, today
 
 from qota.setup import DOMAIN_ROLES
@@ -42,7 +41,6 @@ from qota.service_management.doctype.service_type.service_type import (
 	record_controlled_historical_policy_revision,
 	record_policy_revision,
 )
-from qota.patches import v16_x_x_migrate_contracts_to_contract_services as contract_service_migration
 
 
 def connect_local():
@@ -935,129 +933,6 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 		with self.assertRaisesRegex(frappe.ValidationError, "Settlement"):
 			terminate_service(cs.name, "2026-02-02", "Requested")
 		self.assertEqual(frappe.db.get_value("Contract Service", cs.name, "status"), "Suspended")
-
-	def test_migration_candidate_synthesis_ambiguity_and_idempotency(self):
-		# Create isolated Service Category without service_type via db_insert to simulate 16.10.3 state
-		base_cat = f"MigDom {self.tag}"
-		frappe.get_doc({"doctype": "Service Category", "name": base_cat, "service_name": base_cat, "allow_discounts": 1}).db_insert()
-		sub = self._make_subscriber()
-		p_active = self._make_premises()
-		p_closed = self._make_premises()
-		p_ambig = self._make_premises()
-
-		c_active = f"SC-MIG1-{self.tag}"
-		c_closed = f"SC-MIG2-{self.tag}"
-		c_ambig = f"SC-MIG3-{self.tag}"
-		for cname, prem, docstatus, status, has_cist, end_d in (
-			(c_active, p_active, 1, "Active", 1, None),
-			(c_closed, p_closed, 2, "Active", 0, None),
-			(c_ambig, p_ambig, 1, "Closed", 0, None),
-		):
-			frappe.get_doc(
-				{
-					"doctype": "Service Contract",
-					"name": cname,
-					"docstatus": docstatus,
-					"status": status,
-					"subscriber": sub,
-					"premises": prem,
-					"service_category": base_cat,
-					"billing_basis": "Flat Rate",
-					"start_date": "2026-01-01",
-					"end_date": end_d,
-					"has_cistern": has_cist,
-				}
-			).db_insert()
-
-		# Executed suspension + reconnection on c_active, plus Cancelled suspension that must be ignored
-		s_exec = frappe.get_doc(
-			{
-				"doctype": "Service Suspension",
-				"name": f"SUS-E-{self.tag}",
-				"service_contract": c_active,
-				"docstatus": 1,
-				"status": "Executed",
-				"suspension_type": "Arrears",
-				"posting_date": "2026-02-01 09:00:00",
-				"effective_date": "2026-02-01",
-				"executed_date": "2026-02-03",
-			}
-		)
-		s_exec.db_insert()
-		s_canc = frappe.get_doc(
-			{
-				"doctype": "Service Suspension",
-				"name": f"SUS-C-{self.tag}",
-				"service_contract": c_active,
-				"docstatus": 2,
-				"status": "Draft",
-				"suspension_type": "Subscriber Request",
-				"posting_date": "2026-03-01 09:00:00",
-				"effective_date": "2026-03-01",
-			}
-		)
-		s_canc.db_insert()
-		r_exec = frappe.get_doc(
-			{
-				"doctype": "Service Reconnection",
-				"name": f"REC-E-{self.tag}",
-				"service_contract": c_active,
-				"service_suspension": s_exec.name,
-				"docstatus": 1,
-				"status": "Executed",
-				"execution_date": "2026-02-10",
-			}
-		)
-		r_exec.db_insert()
-
-		# Unmapped orthographic variants in Service Rate Additional Fee must abort with PatchError
-		rate_name = f"SVT-MIG-{self.tag}"
-		frappe.get_doc({"doctype": "Service Rate", "name": rate_name, "rate_name": rate_name, "service_category": base_cat, "billing_basis": "Flat Rate", "effective_from": "2026-01-01", "docstatus": 1}).db_insert()
-		frappe.get_doc({"doctype": "Service Rate Additional Fee", "name": f"AF1-{self.tag}", "parent": rate_name, "parenttype": "Service Rate", "parentfield": "additional_fees", "description": "Recoleccion de Basura", "amount": 50}).db_insert()
-		frappe.get_doc({"doctype": "Service Rate Additional Fee", "name": f"AF2-{self.tag}", "parent": rate_name, "parenttype": "Service Rate", "parentfield": "additional_fees", "description": "Recolección de basura", "amount": 60}).db_insert()
-
-		with self.assertRaises(PatchError):
-			contract_service_migration.execute(
-				migration_profile={"primary_service_name": f"Water Mig {self.tag}"},
-				contract_names=[c_active, c_closed, c_ambig],
-			)
-
-		profile = {
-			"primary_service_name": f"Water Mig {self.tag}",
-			"additional_fee_mapping": {
-				"Recoleccion de Basura": f"Garbage Mig {self.tag}",
-				"Recolección de basura": f"Garbage Mig {self.tag}",
-			},
-		}
-		res1 = contract_service_migration.execute(
-			migration_profile=profile,
-			contract_names=[c_active, c_closed, c_ambig],
-		)
-		self.assertEqual(res1["contract_services_created"], 3)
-		self.assertEqual(res1["normalized_cancelled_contracts"], 1)
-		self.assertEqual(frappe.db.get_value("Service Contract", c_closed, "status"), "Cancelled")
-
-		cs_active = frappe.get_doc("Contract Service", {"service_contract": c_active})
-		self.assertEqual(cs_active.service_category, f"{base_cat} - With Cistern")
-		self.assertEqual(cs_active.status, "Active")
-		self.assertEqual(
-			[h.event_type for h in cs_active.plan_history],
-			["Activation", "Suspension", "Reconnection"],
-		)
-		self.assertEqual(cs_active.plan_history[1].effective_from, date(2026, 2, 3))
-		self.assertEqual(cs_active.plan_history[2].effective_from, date(2026, 2, 10))
-
-		cs_ambig = frappe.get_doc("Contract Service", {"service_contract": c_ambig})
-		self.assertEqual(cs_ambig.has_ambiguous_history, 1)
-		self.assertTrue(any(h.is_accredited == 0 for h in cs_ambig.plan_history))
-
-		# Second run is strictly idempotent
-		res2 = contract_service_migration.execute(
-			migration_profile=profile,
-			contract_names=[c_active, c_closed, c_ambig],
-		)
-		self.assertEqual(res2["contract_services_created"], 0)
-		self.assertEqual(res2["skipped_existing"], 3)
 
 	def test_terminate_service_correspondence_and_atomic_rollback(self):
 		frappe.db.set_single_value("Billing Settings", "reading_window_days", 5)

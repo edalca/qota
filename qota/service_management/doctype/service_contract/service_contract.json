@@ -18,9 +18,10 @@
   "status",
   "end_date",
   "services_section",
+  "service_category",
+  "category_services_preview",
   "contract_services_html",
   "legacy_section",
-  "service_category",
   "billing_basis",
   "meter_id",
   "start_reading",
@@ -128,10 +129,12 @@
   {
    "fieldname": "service_category",
    "fieldtype": "Link",
-   "hidden": 1,
    "label": "Service Category",
    "options": "Service Category",
-   "read_only": 1
+   "reqd": 1,
+   "allow_on_submit": 1,
+   "read_only_depends_on": "eval:doc.docstatus!=0",
+   "in_standard_filter": 1
   },
   {
    "allow_on_submit": 1,
@@ -173,7 +176,7 @@
    "fieldname": "cistern_capacity",
    "fieldtype": "Float",
    "hidden": 1,
-   "label": "Cistern Capacity (m\u00b3)",
+   "label": "Cistern Capacity (m³)",
    "read_only": 1
   },
   {
@@ -199,6 +202,11 @@
    "hidden": 1,
    "label": "Suspension Reason",
    "read_only": 1
+  },
+  {
+   "fieldname": "category_services_preview",
+   "fieldtype": "HTML",
+   "label": "Included Services"
   }
  ],
  "grid_page_length": 50,

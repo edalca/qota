@@ -91,9 +91,11 @@ def resolve_rate_for_day(
 	*,
 	service_type: str,
 	service_category: str,
-	contract_service: str,
+	contract_service: str | None,
 	billing_basis: str,
 	target_date: date,
+	service_contract: str | None = None,
+	requires_individual_rate: bool = False,
 ) -> dict:
 	"""
 	Resolve the effective confirmed Service Rate for a single day.
@@ -109,14 +111,15 @@ def resolve_rate_for_day(
 		FROM `tabService Rate`
 		WHERE docstatus = 1
 		  AND rate_scope = 'Individual'
-		  AND contract_service = %s
+		  AND (contract_service = %s OR
+		       (COALESCE(contract_service, '') = '' AND service_contract = %s))
 		  AND service_type = %s
 		  AND billing_basis = %s
 		  AND effective_from <= %s
 		  AND (effective_to IS NULL OR effective_to >= %s)
 		ORDER BY effective_from DESC, creation DESC
 		""",
-		(contract_service, service_type, billing_basis, t_str, t_str),
+		(contract_service, service_contract, service_type, billing_basis, t_str, t_str),
 		as_dict=True,
 	)
 	if len(indiv_rows) > 1 and (
@@ -133,6 +136,13 @@ def resolve_rate_for_day(
 		)
 	if indiv_rows:
 		return indiv_rows[0]
+	if requires_individual_rate:
+		raise BillingIssueError(
+			"RATE_MISSING",
+			_("Missing Service Rate"),
+			_("Service {0} requires a confirmed individual rate on {1}.").format(service_type, formatdate(target_date)),
+			contract_service=contract_service,
+		)
 
 	std_rows = frappe.db.sql(
 		"""
@@ -156,8 +166,8 @@ def resolve_rate_for_day(
 		raise BillingIssueError(
 			"RATE_MISSING",
 			_("Missing Service Rate"),
-			_("No confirmed {0} rate found for category {1} on {2}.").format(
-				_(billing_basis), service_category, formatdate(target_date)
+			_("No confirmed {0} rate found for service {1} in category {2} on {3}.").format(
+				_(billing_basis), service_type, service_category, formatdate(target_date)
 			),
 			contract_service=contract_service,
 		)
@@ -382,6 +392,8 @@ def _compute_service_subsegments(
 				service_type=cs_doc.service_type,
 				service_category=d_info["service_category"],
 				contract_service=cs_doc.name,
+				service_contract=cs_doc.service_contract,
+				requires_individual_rate=bool(d_info.get("requires_individual_rate")),
 				billing_basis=d_info["billing_basis"],
 				target_date=day,
 			)

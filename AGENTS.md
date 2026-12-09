@@ -111,7 +111,7 @@ valores.
 
 - `Service Management` holds subscribers, premises, contracts (`Service Contract`,
   `Service Contract Log`), service catalog (`Service Type`,
-  `Service Category`, `Service Type Policy Revision`, `Weekday`,
+  `Service Category` (with `Service Category Member`), `Service Type Policy Revision`, `Weekday`,
   `Service Policy Weekday`), contracted services (`Contract Service`,
   `Contract Service History`), service suspension and reconnection lifecycle
   (`Service Status Cycle`, `Service Status Cycle Obligation`, operationally
@@ -325,7 +325,12 @@ Remainder reconciliation across sub-segments), using the same currency precision
   formula `(meter_max_reading - prev) + curr`). With a positive modulus every
   reading must satisfy `0 <= reading < meter_max_reading`.
 - `Service Rate` (`Standard` | `Individual`, `Individual > Standard`) supports historical
-  lookup independent of current `status`, `Flat Rate` + `Metered` coexistence (`Progressive Tiered`
+  lookup independent of current `status`. Standard pricing uses category,
+  service type and billing basis. New standard rates require current membership,
+  while prior rates remain valid for assigned services after catalog changes.
+  Individual pricing uses contract and service type, optionally binding one
+  specific Contract Service. Particular services outside their assignment
+  category require individual pricing. Pricing supports `Flat Rate` + `Metered` coexistence (`Progressive Tiered`
   | `Block Reached`), strictly ascending ordinary `effective_from`, explicit confirmation of a validity date affecting submitted bills,
   and controlled `end_individual_rate`. `cistern_fee` and `additional_fees` are retired from
   engine calculation.
@@ -749,7 +754,11 @@ for one `Fund Settlement` and produces zero additional cash or bank movement.
 Receipts use the currency and precision of the active cycle. Supporting files
 for institutional receipts and non-cash payments must be registered private
 files readable by the acting user. `Expense Voucher` (`EGR-.YY.-.#####`)
-retains its historical records and print format for read-only use.
+retains its historical records and print format for read-only use. Historical
+Expense Receipts are read-only and carry the original voucher reference,
+historical timestamp, text payee and payment method. Their print format
+uses the preserved historical values. These receipts are available when
+Treasury is disabled and have no Treasury Ledger Entry.
 
 `Treasury Transfer` submits an internal request as `Pending Receipt` between
 different authorized points or accounts in the active cycle. Its ledger
@@ -832,7 +841,11 @@ other endpoint.
 ## Service Management
 
 `Service Contract` represents the subscriber–premises legal relationship (`SC-.YY.###`)
-and can be created and submitted without initially having any `Contract Service`.
+and carries the contractual `Service Category`. Submission assigns the category members
+as independent `Contract Service` documents in the same transaction. Services
+activate individually when their conditions and recurring rates allow it. Metered
+services awaiting installation and services awaiting paid connection remain
+`Pending Activation`.
 Submitting locks `Premises` with `SELECT ... FOR UPDATE` and blocks any other
 submitted contract whose `status` is not `Closed` or `Cancelled` (regardless of
 whether linked services are active or suspended). Direct mutations after submit
@@ -850,13 +863,22 @@ Its native Desk tabs are General, Billing, Suspension & Reconnection, Service
 Charges and Policy History. Suspension and reconnection weekdays use separate
 Table MultiSelect fields backed by `Service Policy Weekday` and the fixed Monday–Sunday
 `Weekday` catalog. An empty selection permits every day. Each dated revision owns
-its own child rows. `Service Category` belongs to `Service Management`, links to a mandatory
-`Service Type` and keeps `allow_discounts` as a hidden read-only policy mirror during
-the transition. Billing retains authorized access and uses the same categories in rates. `Contract Service` (`CS-.YY.-.#####`) models each independent service
-subscription on a contract with an append-only `Contract Service History` child table
-and controlled transitions (`Pending Activation`, `Active`, `Suspended`, `Terminated`)
-via `update_pending_service`, `activate_service`, `change_service_plan`, `suspend_service`,
-`reconnect_service`, and the `Service Contract.terminate_service` public coordinator (`POST`).
+its own child rows. `Service Category` belongs to `Service Management` and groups
+unique `Service Type` members with their initial billing bases. Composition edits
+affect future assignments. Existing assignments retain their documented context
+and may be added or terminated through individual and category List View
+operations. `Contract Service` (`CS-.YY.-.#####`) retains independent identity
+and controlled transitions (`Pending Activation`, `Active`, `Suspended`,
+`Terminated`) with dated `Contract Service History` intervals. The history
+contains the category, billing basis and additional-service rate requirement
+applicable in each interval. The contract controller controls category changes
+and logs the previous and new categories and the effective date. It preserves
+the identities of common and retained services. A retained service outside the
+new category requires an individual rate. Explicit termination uses the ordinary
+service termination operation, and changes affecting confirmed monthly bills
+are blocked by the ordinary contract-assignment operations. The individual
+actions for pending setup, activation and modality changes remain
+`update_pending_service`, `activate_service` and `change_service_plan`.
 Suspension and reconnection are internal transitions reserved for operational orders.
 Direct activation when `requires_connection_charge = 1` requires a submitted and
 confirmed `Paid` `Connection Bill` for that `Contract Service`.
@@ -873,9 +895,15 @@ the parent `Service Contract`.
 
 `Premises` enforces uniqueness and post-creation immutability across normalized
 `(sector, block, house_number)`, supporting clean alphanumeric identifiers (such as
-`573-2`). `Subscriber` enforces normalized uniqueness of `(id_type, id_number)` and
-supports institutional document types (`National ID`, `Tax ID`, etc.) alongside legacy
-local rules for `DNI` and `RTN`.
+`573-2`). `Subscriber` checks every new assignment of a normalized
+`(id_type, id_number)` against all previously assigned identities, regardless of
+subscriber status. One canonicalization removes whitespace and hyphens and
+uppercases the value. A nullable, server-managed unique `identification_key` on
+`Subscriber` arbitrates concurrent assignments within the database transaction.
+Preexisting identities keep their original values and null keys until corrected.
+Unchanged identities, including historical duplicates, permit unrelated edits.
+Institutional document types (`National ID`, `Tax ID`, etc.) coexist with local
+format and person-type rules for `DNI` and `RTN`.
 
 `Service Status Cycle` (`SSC-.YY.-.#####`) is the sole operational lifecycle for
 service suspension and reconnection, bound 1:1 to a `Service Contract` + a single
@@ -1009,7 +1037,7 @@ A correction that changes billing or contract data is a Frappe patch in
 one-off SQL update. Do not run `bench migrate` unless the task is the
 migration.
 
-`qota/patches.txt` lists seven versioned business migrations:
+`qota/patches.txt` retains seven published business migrations:
 - `v16_10_0_collapse_suspension_reason` in `[pre_model_sync]`
 - `v16_7_0_fix_monthly_bill_status_from_debt_ledger` in `[post_model_sync]`
 - `v16_9_0_backfill_reconnection_service_contract` in `[post_model_sync]`
@@ -1018,13 +1046,23 @@ migration.
 - `v16_10_0_release_monthly_advances_applied_to_other_charges` in `[post_model_sync]`
 - `v16_10_0_record_refinanced_debts` in `[post_model_sync]`
 
-Each patch checks its original unversioned identity first through
+Each of those seven patches checks its original unversioned identity first through
 `qota.migration_identity.historical_completion`. A clean historical completion
 recorded by Frappe skips re-executing the body; a skipped failure without a
 later clean retry, an inconsistent traceback, duplicate completions, or an
 incomplete log stops migration with `PatchError`. `never_skip_patches` in
 `qota/hooks.py` prevents financial migrations from being skipped with
 `--skip-failing`.
+
+Prepare new historical migrations as candidates with provisional names until
+the next release version is authorized. Keep candidates, migration-only helpers
+and their trial registry outside the index and functional checkpoints. Local
+functional checkpoints can include product support for existing historical
+records. Temporary registration is limited to disposable rehearsals. Technical
+acceptance of a migration leaves release authorization pending. Permanent
+registration in `qota/patches.txt` and inclusion in Git require express release
+authorization and a repeat rehearsal using the final identities on an original
+unmigrated copy. Preserve published patch identities and their Patch Log history.
 
 ## Docker deployment
 

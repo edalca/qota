@@ -507,7 +507,7 @@ class ServiceType(Document):
 		rev.insert(ignore_permissions=True)
 
 	def on_trash(self):
-		for doctype in ("Service Category", "Contract Service", "Service Type Policy Revision"):
+		for doctype in ("Service Category Member", "Contract Service", "Service Type Policy Revision"):
 			if frappe.db.exists(doctype, {"service_type": self.name}):
 				frappe.throw(
 					_("Cannot delete Service Type {0} because linked {1} records exist.").format(
@@ -887,13 +887,3 @@ def _sync_service_type_current_policy_snapshot(service_type: str) -> None:
 		st_doc.set(field, effective.get(field))
 	st_doc.flags._recording_policy_revision = True
 	st_doc.save(ignore_permissions=True)
-
-	# Keep the deprecated hidden mirror in Service Category aligned with the current policy.
-	frappe.db.sql(
-		"""
-		UPDATE `tabService Category`
-		SET allow_discounts = %s
-		WHERE service_type = %s
-		""",
-		(cint(effective["allow_discounts"]), service_type),
-	)

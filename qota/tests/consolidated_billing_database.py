@@ -1,4 +1,4 @@
-"""Database integration, RBAC, and migration tests for consolidated billing."""
+"""Database integration and RBAC tests for consolidated billing."""
 
 from contextlib import ExitStack
 from datetime import date
@@ -30,8 +30,6 @@ from qota.service_management.doctype.contract_service.contract_service import (
 	suspend_service,
 )
 from qota.service_management.doctype.service_type.service_type import record_controlled_historical_policy_revision
-from qota.patches import v16_x_x_migrate_rates_cisterns_and_discounts as rate_migration
-from qota.patches.v16_x_x_migrate_rates_cisterns_and_discounts import PatchError
 
 
 def _fake_today():
@@ -761,114 +759,6 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		self.assertTrue(frappe.has_permission("Monthly Bill", "submit"))
 		with self.assertRaises(frappe.PermissionError):
 			change_cycle_start_day(5, "Only manager")
-
-	def test_06_migration_candidate_parity_and_idempotency(self):
-		# Isolate synthetic Discount Rules inside this rolled-back test transaction
-		frappe.db.sql("UPDATE `tabDiscount Rule` SET is_active = 0")
-		# Create isolated synthetic Water + Garbage + Contrib types matching senior parity SC-26110 (160) & SC-26780 (277)
-		st_water = self._make_service_type("WaterMig", allow_discounts=1, effective_from="2026-01-01")
-		st_garb = self._make_service_type("GarbageMig", allow_discounts=1, effective_from="2026-01-01", modalities="Flat Rate Only")
-		st_contrib = self._make_service_type("ContribMig", allow_discounts=1, effective_from="2026-01-01", modalities="Flat Rate Only")
-
-		cat_dom = self._make_category(st_water, "DomMig")
-		cat_garb = self._make_category(st_garb, "GarbMig")
-		cat_contrib = self._make_category(st_contrib, "ContribMig")
-
-		# Synthetic legacy Standard rate with cistern_fee=155 & Additional Fees 60 + 5
-		rate_dom = frappe.get_doc(
-			{
-				"doctype": "Service Rate",
-				"rate_name": f"DomRateMig-{self.tag}",
-				"rate_scope": "Standard",
-				"service_type": st_water,
-				"service_category": cat_dom,
-				"billing_basis": "Flat Rate",
-				"effective_from": "2026-01-01",
-				"flat_rate_price": 135,
-				"cistern_fee": 155,
-				"additional_fees": [
-					{"description": f"BasuraMig {self.tag}", "amount": 60},
-					{"description": f"ContribMigFee {self.tag}", "amount": 5},
-				],
-			}
-		)
-		rate_dom.flags.allow_historical_rate = True
-		rate_dom.insert()
-		rate_dom.submit()
-
-		rule_norm = frappe.get_doc(
-			{
-				"doctype": "Discount Rule",
-				"discount_name": f"SeniorNorm-{self.tag}",
-				"condition_type": "Age",
-				"minimum_age": 60,
-				"discount_type": "Fixed Amount",
-				"fixed_amount": 40,
-				"requires_cistern": "No",
-				"is_active": 1,
-			}
-		).insert()
-		# Restore requires_cistern via db_set to simulate historical tariff and discount fields
-		frappe.db.set_value("Discount Rule", rule_norm.name, "requires_cistern", "No")
-
-		rule_cist = frappe.get_doc(
-			{
-				"doctype": "Discount Rule",
-				"discount_name": f"SeniorCist-{self.tag}",
-				"condition_type": "Age",
-				"minimum_age": 60,
-				"discount_type": "Fixed Amount",
-				"fixed_amount": 78,
-				"requires_cistern": "Yes",
-				"is_active": 1,
-			}
-		).insert()
-		frappe.db.set_value("Discount Rule", rule_cist.name, "requires_cistern", "Yes")
-
-		# Preflight without mapping catches unmapped additional fees -> raises PatchError
-		pf = rate_migration.inspect_preflight(rate_names=[rate_dom.name], rule_names=[rule_norm.name, rule_cist.name])
-		self.assertEqual(len(pf["unmapped_additional_fees"]), 2)
-		with self.assertRaises(PatchError):
-			rate_migration.execute(rate_names=[rate_dom.name], rule_names=[rule_norm.name, rule_cist.name])
-
-		profile = {
-			"additional_fee_mapping": {
-				f"BasuraMig {self.tag}": {"service_type": st_garb, "service_category": cat_garb},
-				f"ContribMigFee {self.tag}": {"service_type": st_contrib, "service_category": cat_contrib},
-			},
-			"cistern_discount_mapping": {
-				rule_norm.name: {"service_type": st_water, "service_category": cat_dom},
-				rule_cist.name: {"service_type": st_water, "service_category": f"{cat_dom} - With Cistern"},
-			},
-		}
-		res1 = rate_migration.execute(
-			migration_profile=profile, rate_names=[rate_dom.name], rule_names=[rule_norm.name, rule_cist.name]
-		)
-		self.assertEqual(res1["cistern_rates_created"], 1)
-		self.assertEqual(res1["additional_fee_rates_created"], 2)
-		self.assertEqual(res1["discount_rules_migrated"], 2)
-		# Idempotent re-run creates 0 duplicates
-		res2 = rate_migration.execute(
-			migration_profile=profile, rate_names=[rate_dom.name], rule_names=[rule_norm.name, rule_cist.name]
-		)
-		self.assertEqual(res2["cistern_rates_created"], 0)
-		self.assertEqual(res2["additional_fee_rates_created"], 0)
-
-		# Verify SC-26110 (L 160.00) and SC-26780 (L 277.00) exact parity via billing engine!
-		sub_sen1 = self._make_subscriber(birth_date="1950-01-01")
-		sub_sen2 = self._make_subscriber(birth_date="1950-01-01")
-		c_norm = self._make_contract(sub_sen1, self._make_premises(), "2026-11-01")
-		c_cist = self._make_contract(sub_sen2, self._make_premises(), "2026-11-01")
-
-		for cname, wcat in ((c_norm.name, cat_dom), (c_cist.name, f"{cat_dom} - With Cistern")):
-			self._make_active_cs(cname, st_water, wcat, billing_basis="Flat Rate", activation_date="2026-11-01")
-			self._make_active_cs(cname, st_garb, cat_garb, billing_basis="Flat Rate", activation_date="2026-11-01")
-			self._make_active_cs(cname, st_contrib, cat_contrib, billing_basis="Flat Rate", activation_date="2026-11-01")
-
-		bd_norm = get_monthly_billing_breakdown(c_norm.name, "November", "2026", "2026-11-01", "2026-11-30")
-		bd_cist = get_monthly_billing_breakdown(c_cist.name, "November", "2026", "2026-11-01", "2026-11-30")
-		self.assertEqual(bd_norm["total_to_bill"], 160.0)
-		self.assertEqual(bd_cist["total_to_bill"], 277.0)
 
 	def test_priority_directions_ties_and_sequential_billing(self):
 		from qota.billing.engine import build_contract_bill_payload

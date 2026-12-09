@@ -1,8 +1,22 @@
 // Copyright (c) 2026, Edwin Carrillo and contributors
 // For license information, please see license.txt
 
+const qota_contract_method = "qota.service_management.doctype.service_contract.service_contract.";
+const qota_category_services = "qota.service_management.doctype.service_category.service_category.get_category_services";
+
+function can_assign_contract_service(frm) {
+	return frm.doc.docstatus === 1 && frm.doc.status === "Active" && frm.perm[0]?.write
+		&& frappe.model.can_write("Contract Service") && frappe.model.can_create("Contract Service");
+}
+
 frappe.ui.form.on("Service Contract", {
 	setup(frm) {
+		frm.can_make_methods = { ...frm.can_make_methods, "Contract Service": can_assign_contract_service };
+		frm.make_methods = {
+			...frm.make_methods,
+			"Contract Service": (contract) => contract.events.open_service_assignment(contract),
+		};
+		frm.set_query("service_category", () => ({ filters: { is_active: 1 } }));
 		frm.set_query("subscriber", () => ({
 			filters: { status: "Active" },
 		}));
@@ -13,7 +27,12 @@ frappe.ui.form.on("Service Contract", {
 		}));
 	},
 
+	service_category(frm) {
+		frm.events.render_category_preview(frm);
+	},
+
 	refresh(frm) {
+		frm.events.render_category_preview(frm);
 		if (window.qota && qota.utils && qota.utils.set_premises_description) {
 			qota.utils.set_premises_description(frm);
 		}
@@ -74,16 +93,15 @@ frappe.ui.form.on("Service Contract", {
 					);
 				}
 			}
-			if (frappe.model.can_create("Contract Service")) {
+			if (frm.doc.status === "Active" && frm.perm[0]?.write && frappe.model.can_write("Contract Service")) {
 				frm.add_custom_button(
-					__("Add Service"),
-					() =>
-						frappe.new_doc("Contract Service", {
-							service_contract: frm.doc.name,
-							start_date: frm.doc.start_date || frappe.datetime.nowdate(),
-						}),
-					__("Actions"),
+					__("Change Category"), () => frm.events.open_category_change(frm), __("Actions"),
 				);
+				if (can_assign_contract_service(frm)) {
+					frm.add_custom_button(
+						__("Add Service"), () => frm.events.open_service_assignment(frm), __("Actions"),
+					);
+				}
 			}
 
 			if (
@@ -140,6 +158,118 @@ frappe.ui.form.on("Service Contract", {
 		}
 	},
 
+	async render_category_preview(frm) {
+		const wrapper = frm.fields_dict.category_services_preview?.wrapper;
+		if (!wrapper) return;
+		wrapper.replaceChildren();
+		const category = frm.doc.service_category;
+		if (frm.doc.docstatus !== 0 || !category) return;
+		const { message: members } = await frappe.call({
+			method: qota_category_services, type: "GET", args: { service_category: category },
+		});
+		if (frm.doc.docstatus !== 0 || frm.doc.service_category !== category) return;
+		const heading = document.createElement("strong");
+		heading.textContent = __("Included Services");
+		const list = document.createElement("ul");
+		for (const member of members || []) {
+			const row = document.createElement("li");
+			row.textContent = `${member.service_type_name} · ${__(member.billing_basis)}`;
+			list.appendChild(row);
+		}
+		wrapper.replaceChildren(heading, list);
+	},
+
+	open_service_assignment(frm) {
+		const dialog = new frappe.ui.Dialog({
+			title: __("Add Service"),
+			fields: [
+				{ fieldname: "service_type", label: __("Service Type"), fieldtype: "Link", options: "Service Type",
+					reqd: 1, get_query: () => ({ filters: { is_active: 1 } }) },
+				{ fieldname: "billing_basis", label: __("Billing Basis"), fieldtype: "Select",
+					options: ["Flat Rate", "Metered"], default: "Flat Rate",
+					description: __("Services included in the category use its configured billing basis.") },
+				{ fieldname: "effective_date", label: __("Effective Date"), fieldtype: "Date",
+					reqd: 1, default: frappe.datetime.nowdate() },
+			],
+			primary_action_label: __("Assign Service"),
+			async primary_action(values) {
+				await frappe.call({
+					method: qota_contract_method + "add_contract_service",
+					args: { service_contract: frm.doc.name, ...values }, freeze: true,
+				});
+				dialog.hide();
+				await frm.reload_doc();
+			},
+		});
+		dialog.show();
+	},
+
+	open_category_change(frm) {
+		const dialog = new frappe.ui.Dialog({
+			title: __("Change Category"),
+			fields: [
+				{ fieldname: "new_category", label: __("New Category"), fieldtype: "Link", options: "Service Category",
+					reqd: 1, get_query: () => ({ filters: { is_active: 1, name: ["!=", frm.doc.service_category] } }) },
+				{ fieldname: "effective_date", label: __("Effective Date"), fieldtype: "Date",
+					reqd: 1, default: frappe.datetime.nowdate() },
+				{ fieldname: "reason", label: __("Reason"), fieldtype: "Small Text", reqd: 1 },
+			],
+			primary_action_label: __("Review"),
+			async primary_action(values) {
+				const [{ message: members }, { message: services }] = await Promise.all([
+					frappe.call({
+						method: qota_category_services, type: "GET", args: { service_category: values.new_category },
+					}),
+					frappe.call({
+						method: qota_contract_method + "get_contract_services_overview", type: "GET",
+						args: { service_contract: frm.doc.name },
+					}),
+				]);
+				const included = new Set(members.map((row) => row.service_type));
+				const decisions = services.filter((service) =>
+					service.status !== "Terminated" && !service.requires_individual_rate && !included.has(service.service_type)
+				);
+				const fields = [{ fieldname: "included", fieldtype: "HTML" }];
+				decisions.forEach((service, index) => {
+					fields.push({
+						fieldname: `action_${index}`, fieldtype: "Select",
+						label: __("{0} ({1})", [service.service_type_name, service.name]),
+						options: ["", { value: "Keep", label: __("Keep Service") },
+							{ value: "Terminate", label: __("Terminate") }], reqd: 1,
+					});
+					if (service.status === "Active" && service.billing_basis === "Metered") {
+						fields.push({
+							fieldname: `reading_${index}`, fieldtype: "Float", label: __("Closing Meter Reading"),
+							depends_on: `eval:doc.action_${index} == 'Terminate'`,
+							mandatory_depends_on: `eval:doc.action_${index} == 'Terminate'`,
+						});
+					}
+				});
+				const review = new frappe.ui.Dialog({
+					title: __("Review Category Change"), fields,
+					primary_action_label: __("Change Category"),
+					async primary_action(selection) {
+						const requested = Object.fromEntries(decisions.map((service, index) => [service.name, {
+							action: selection[`action_${index}`], final_reading: selection[`reading_${index}`],
+						}]));
+						await frappe.call({
+							method: qota_contract_method + "change_contract_category",
+							args: { service_contract: frm.doc.name, ...values, decisions: requested }, freeze: true,
+						});
+						review.hide();
+						await frm.reload_doc();
+					},
+				});
+				const includedText = document.createElement("p");
+				includedText.textContent = __("Included Services") + " · " + members.map((row) => row.service_type_name).join(", ");
+				review.fields_dict.included.wrapper.appendChild(includedText);
+				dialog.hide();
+				review.show();
+			},
+		});
+		dialog.show();
+	},
+
 	render_contract_services(frm) {
 		const wrapper = frm.fields_dict.contract_services_html?.wrapper;
 		if (!wrapper) return;
@@ -156,7 +286,7 @@ frappe.ui.form.on("Service Contract", {
 					const note = document.createElement("p");
 					note.className = "text-muted";
 					note.textContent = __(
-						"No Contract Service records linked yet. You can register services now or after formalizing the contract.",
+						"No Contract Service records linked yet.",
 					);
 					wrapper.appendChild(note);
 					return;
@@ -169,6 +299,7 @@ frappe.ui.form.on("Service Contract", {
 				[
 					__("Service ID"),
 					__("Service Type"),
+					__("Assignment"),
 					__("Service Category"),
 					__("Billing Basis"),
 					__("Status"),
@@ -189,6 +320,7 @@ frappe.ui.form.on("Service Contract", {
 					const cells = [
 						svc.name,
 						svc.service_type_name || svc.service_type || "—",
+						__(svc.requires_individual_rate ? "Additional Service" : "Category Service"),
 						svc.service_category || "—",
 						__(svc.billing_basis || ""),
 						__(svc.status || ""),
@@ -200,7 +332,7 @@ frappe.ui.form.on("Service Contract", {
 						const td = document.createElement("td");
 						if (idx === 0) {
 							const a = document.createElement("a");
-							a.href = `/app/contract-service/${encodeURIComponent(svc.name)}`;
+							a.href = `/desk/contract-service/${encodeURIComponent(svc.name)}`;
 							a.textContent = val;
 							td.appendChild(a);
 						} else {
@@ -314,7 +446,7 @@ frappe.ui.form.on("Service Contract", {
 		frappe.db
 			.get_list("Service Contract Log", {
 				filters: { service_contract: frm.doc.name },
-				fields: ["operation_date", "change_type", "field_changed", "description", "user", "owner"],
+				fields: ["operation_date", "change_type", "field_changed", "description", "user", "owner", "previous_category", "new_category"],
 				order_by: "operation_date desc, creation desc",
 				limit: 50,
 			})
@@ -352,7 +484,9 @@ frappe.ui.form.on("Service Contract", {
 						log.operation_date ? frappe.datetime.str_to_user(log.operation_date) : "—",
 						__(log.change_type || ""),
 						log.field_changed || "-",
-						log.description || "",
+						log.previous_category && log.new_category
+							? `${log.previous_category} → ${log.new_category} · ${log.description || ""}`
+							: log.description || "",
 						log.user || log.owner || "",
 					];
 					cells.forEach((val) => {

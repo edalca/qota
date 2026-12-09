@@ -77,6 +77,7 @@ def active_service_days(service, period_start: date, period_end: date) -> list[d
 			active_days.append({
 				"date": day,
 				"service_category": covering.service_category or service.service_category,
+				"requires_individual_rate": cint(covering.get("requires_individual_rate")),
 				"billing_basis": covering.billing_basis or service.billing_basis,
 				"meter_id": covering.meter_id or service.meter_id,
 			})

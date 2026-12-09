@@ -3,13 +3,11 @@
 
 frappe.ui.form.on("Discount Rule", {
 	onload: function (frm) {
-		frm.set_query("service_category", function () {
-			const filters = {};
-			if (frm.doc.service_type) {
-				filters.service_type = frm.doc.service_type;
-			}
-			return { filters };
-		});
+		frm.set_query("service_category", () => ({ filters: { is_active: 1 } }));
+		frm.set_query("service_type", () => frm.doc.service_category ? ({
+			query: "qota.service_management.doctype.service_category.service_category.category_service_type_query",
+			filters: { service_category: frm.doc.service_category },
+		}) : ({ filters: { is_active: 1 } }));
 	},
 
 	refresh: function (frm) {
@@ -24,14 +22,8 @@ frappe.ui.form.on("Discount Rule", {
 		frm.trigger("toggle_fields");
 	},
 
-	service_category: function (frm) {
-		if (frm.doc.service_category && !frm.doc.service_type) {
-			frappe.db.get_value("Service Category", frm.doc.service_category, "service_type").then((r) => {
-				if (r.message && r.message.service_type) {
-					frm.set_value("service_type", r.message.service_type);
-				}
-			});
-		}
+	service_category(frm) {
+		if (frm.doc.docstatus === 0 && frm.doc.service_category) frm.set_value("service_type", "");
 	},
 
 	condition_type: function (frm) {

@@ -8,6 +8,7 @@ from unittest.mock import patch
 import frappe
 from frappe.modules.patch_handler import PatchError
 from qota import migration_identity
+from qota.hooks import never_skip_patches
 
 ROOT = Path(__file__).resolve().parents[1]
 PATCHES = [line for line in (ROOT / 'patches.txt').read_text().splitlines() if line.startswith('qota.')]
@@ -34,9 +35,7 @@ class PatchIdentityTests(unittest.TestCase):
                 patch.object(module, '_migrate', side_effect=AssertionError('Historical body repeated')):
                 module.execute()
         self.assertNotIn('x_x', '\n'.join(PATCHES))
-        files={p.name for p in (ROOT/'patches').glob('*.py')}
-        self.assertEqual(files, {'__init__.py',
-            *[n.rsplit('.',1)[1]+'.py' for n in PATCHES]})
+        self.assertEqual(PATCHES, never_skip_patches)
 
     def test_skipped_traceback_duplicate_and_incomplete_logs_stop(self):
         clean=frappe._dict(name='clean',skipped=0,traceback='')

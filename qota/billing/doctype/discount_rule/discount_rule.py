@@ -6,6 +6,8 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt
 
+from qota.service_management.doctype.service_category.service_category import require_category_member
+
 
 class DiscountRule(Document):
 	# begin: auto-generated types
@@ -50,17 +52,11 @@ class DiscountRule(Document):
 			frappe.throw(_("Service-scoped Discount Rules require at least a Service Type or Service Category."))
 
 		if self.service_category:
-			cat_type = frappe.db.get_value("Service Category", self.service_category, "service_type")
-			if not cat_type:
-				frappe.throw(_("Service Category {0} does not exist.").format(self.service_category))
-			if self.service_type and self.service_type != cat_type:
-				frappe.throw(
-					_("Service Category '{0}' belongs to Service Type '{1}', not '{2}'.").format(
-						self.service_category, cat_type, self.service_type
-					)
-				)
-			if not self.service_type:
-				self.service_type = cat_type
+			previous = self.get_doc_before_save()
+			if not previous or (previous.service_category, previous.service_type) != (
+				self.service_category, self.service_type
+			):
+				require_category_member(self.service_category, self.service_type)
 
 	def validate_discount_value(self):
 		"""Ensure the selected discount type has a valid positive value."""

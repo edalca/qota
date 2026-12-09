@@ -31,6 +31,7 @@ from qota.collections.doctype.debt_refinancing.debt_refinancing import expire_ov
 from qota.common.dates import local_now
 from qota.common.money import get_currency_quantum, to_decimal
 from qota.service_management.doctype.contract_service.contract_service import (
+	category_on_date,
 	reconnect_service,
 	suspend_service,
 )
@@ -1538,7 +1539,7 @@ def issue_reconnection_order(
 			charge_type=native_reconn_type,
 			target_date=ord_date,
 			service_type=cs.service_type,
-			service_category=cs.service_category,
+			service_category=category_on_date(cs.name, ord_date),
 			suspension_reason=doc.suspension_reason,
 			submitted_amount=custom_amount if use_submitted else None,
 			use_submitted_amount=use_submitted,

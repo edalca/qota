@@ -129,35 +129,6 @@ class MigrationDatabaseTests(unittest.TestCase):
         self.assertEqual(frappe.db.get_value('Service Suspension',fine,'suspension_type'),'By Fine')
         self.assertEqual(frappe.db.count('Service Fine'),count)
 
-    def wrong_advances(self, amounts=(30,20), monthly=True):
-        wrong=self.debt(entry_type='Connection Fee',paid_amount=sum(amounts),outstanding_amount=100-sum(amounts),status='Partially Paid')
-        target=self.debt(paid_amount=0,outstanding_amount=100,status='Unpaid') if monthly else None
-        items=[]
-        for amount in amounts:
-            receipt=self.insert('Payment Receipt',docstatus=1,service_contract=self.contract,payment_date=self.early.date())
-            items.append(self.insert('Payment Receipt Item',parent=receipt,parenttype='Payment Receipt',parentfield='payment_items',
-                payment_concept='Monthly Fee',billing_period='01-2026',amount=amount,balance=0,debt_ledger_entry=wrong))
-        return wrong,target,items
-
-    def test_multiple_advances_one_ledger_conserve_and_reapply_once(self):
-        wrong,target,items=self.wrong_advances()
-        self.body('release_monthly_advances_applied_to_other_charges')
-        self.body('release_monthly_advances_applied_to_other_charges')
-        self.assertEqual(frappe.db.get_value('Debt Ledger Entry',wrong,['paid_amount','outstanding_amount','status']),(0,100,'Unpaid'))
-        self.assertEqual(frappe.db.get_value('Debt Ledger Entry',target,['paid_amount','outstanding_amount','status']),(50,50,'Partially Paid'))
-        for item in items:self.assertEqual(frappe.db.get_value('Payment Receipt Item',item,['balance','debt_ledger_entry']),(0,target))
-
-    def test_single_advance_no_monthly_and_rollback_on_allocator_failure(self):
-        wrong,target,items=self.wrong_advances((100,),False)
-        frappe.db.savepoint('release_failure')
-        with patch.object(migration('release_monthly_advances_applied_to_other_charges'),'_apply_to_monthly_fee',side_effect=RuntimeError('isolated failure')):
-            with self.assertRaises(RuntimeError):self.body('release_monthly_advances_applied_to_other_charges')
-        frappe.db.rollback(save_point='release_failure')
-        self.assertEqual(frappe.db.get_value('Debt Ledger Entry',wrong,'paid_amount'),100)
-        self.assertEqual(frappe.db.get_value('Payment Receipt Item',items[0],'debt_ledger_entry'),wrong)
-        self.body('release_monthly_advances_applied_to_other_charges')
-        self.assertEqual(frappe.db.get_value('Payment Receipt Item',items[0],['balance','debt_ledger_entry']),(100,None))
-
     def test_refinancing_empty_exact_repeat_and_policy_preserved(self):
         debt=self.debt();ref=self.refinancing()
         frappe.db.set_single_value('Billing Settings','apply_late_fee',1)

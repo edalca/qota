@@ -61,13 +61,14 @@ def get_historical_discount_rules(bill) -> list[dict]:
 	return rules
 
 
-def _matches_rate(rate, item, day) -> bool:
+def _matches_rate(rate, item, day, service_contract) -> bool:
 	if rate.service_type != item.service_type or rate.billing_basis != item.billing_basis:
 		return False
 	if day < getdate(rate.effective_from) or (rate.effective_to and day > getdate(rate.effective_to)):
 		return False
 	if rate.rate_scope == "Individual":
-		return rate.contract_service == item.contract_service
+		return (rate.contract_service == item.contract_service if rate.contract_service
+			else rate.service_contract == service_contract)
 	return rate.service_category == item.service_category and item.rate_scope != "Individual"
 
 
@@ -149,7 +150,10 @@ def _price_snapshot(bill, rate, quantum):
 				stored_rate.docstatus != 1 or policy.service_type != item.service_type
 				or stored_rate.service_type != item.service_type or stored_rate.billing_basis != item.billing_basis
 				or (stored_rate.rate_scope == "Standard" and stored_rate.service_category != item.service_category)
-				or (stored_rate.rate_scope == "Individual" and stored_rate.contract_service != service)
+				or (stored_rate.rate_scope == "Individual" and (
+					stored_rate.contract_service != service if stored_rate.contract_service
+					else stored_rate.service_contract != bill.service_contract
+				))
 				or getdate(stored_rate.effective_from) > seg_start
 				or cint(policy.allow_discounts) != cint(item.allow_discounts)
 			):
@@ -163,14 +167,14 @@ def _price_snapshot(bill, rate, quantum):
 					"service_category": item.service_category}
 				original[day] = {"policy": policy.as_dict(), "rate": stored_rate.as_dict()}
 				target[day] = original[day]
-				candidates = [candidate for candidate in approved_rates if _matches_rate(candidate, item, day)]
+				candidates = [candidate for candidate in approved_rates if _matches_rate(candidate, item, day, bill.service_contract)]
 				if candidates:
 					candidate = max(candidates, key=lambda proposed: (
 						proposed.rate_scope == "Individual", getdate(proposed.effective_from), proposed.name,
 					))
 					effective_rate = resolve_rate_for_day(
 						service_type=item.service_type, service_category=item.service_category,
-						contract_service=service, billing_basis=item.billing_basis, target_date=day,
+						contract_service=service, service_contract=bill.service_contract, billing_basis=item.billing_basis, target_date=day,
 					)
 					if effective_rate["name"] == candidate.name:
 						target[day] = {**original[day], "rate": effective_rate}

@@ -84,6 +84,8 @@
   "column_break_term",
   "closure_reference_name",
   "termination_reason",
+  "source_legacy_suspension",
+  "source_legacy_reconnection",
   "amended_from"
  ],
  "fields": [
@@ -636,6 +638,24 @@
    "fieldtype": "Small Text",
    "label": "Termination Reason",
    "read_only": 1
+  },
+  {
+   "fieldname": "source_legacy_suspension",
+   "fieldtype": "Link",
+   "label": "Historical Service Suspension",
+   "options": "Service Suspension",
+   "read_only": 1,
+   "no_copy": 1,
+   "depends_on": "source_legacy_suspension"
+  },
+  {
+   "fieldname": "source_legacy_reconnection",
+   "fieldtype": "Link",
+   "label": "Historical Service Reconnection",
+   "options": "Service Reconnection",
+   "read_only": 1,
+   "no_copy": 1,
+   "depends_on": "source_legacy_reconnection"
   },
   {
    "fieldname": "amended_from",

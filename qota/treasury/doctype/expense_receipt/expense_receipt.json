@@ -41,6 +41,7 @@
   "legacy_expense_voucher",
   "column_break_legacy",
   "legacy_payee",
+  "legacy_posting_datetime",
   "legacy_payment_method",
   "amended_from"
  ],
@@ -298,6 +299,13 @@
    "fieldname": "legacy_payee",
    "fieldtype": "Data",
    "label": "Historical Payee",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "legacy_posting_datetime",
+   "fieldtype": "Datetime",
+   "label": "Historical Posting Date",
    "no_copy": 1,
    "read_only": 1
   },

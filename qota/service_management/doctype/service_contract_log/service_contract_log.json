@@ -14,7 +14,9 @@
   "reference_doctype",
   "reference_name",
   "section_break_6",
-  "description"
+  "description",
+  "previous_category",
+  "new_category"
  ],
  "fields": [
   {
@@ -52,7 +54,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Change Type",
-   "options": "Contract Activation\nContract Closure\nContract Cancellation\nService Added\nCistern Update\nBilling Basis Change\nStatus Change",
+   "options": "Contract Activation\nContract Closure\nContract Cancellation\nService Added\nCistern Update\nBilling Basis Change\nStatus Change\nCategory Change",
    "read_only": 1,
    "reqd": 1
   },
@@ -85,6 +87,22 @@
    "fieldtype": "Small Text",
    "label": "Description/Reason",
    "read_only": 1
+  },
+  {
+   "fieldname": "previous_category",
+   "fieldtype": "Link",
+   "label": "Previous Category",
+   "options": "Service Category",
+   "read_only": 1,
+   "depends_on": "eval:doc.change_type=='Category Change'"
+  },
+  {
+   "fieldname": "new_category",
+   "fieldtype": "Link",
+   "label": "New Category",
+   "options": "Service Category",
+   "read_only": 1,
+   "depends_on": "eval:doc.change_type=='Category Change'"
   }
  ],
  "grid_page_length": 50,

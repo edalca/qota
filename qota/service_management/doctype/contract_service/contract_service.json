@@ -15,6 +15,7 @@
   "column_break_service",
   "service_type",
   "service_category",
+  "requires_individual_rate",
   "billing_basis",
   "status",
   "dates_section",
@@ -96,7 +97,8 @@
    "in_list_view": 1,
    "label": "Service Category",
    "options": "Service Category",
-   "reqd": 1
+   "reqd": 1,
+   "read_only": 1
   },
   {
    "default": "Flat Rate",
@@ -213,6 +215,13 @@
    "label": "Plan & Lifecycle History",
    "options": "Contract Service History",
    "read_only": 1
+  },
+  {
+   "fieldname": "requires_individual_rate",
+   "fieldtype": "Check",
+   "label": "Additional Service",
+   "read_only": 1,
+   "default": "0"
   }
  ],
  "icon": "sliders-horizontal",

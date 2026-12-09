@@ -34,7 +34,8 @@ class PaymentReceiptSummaryTests(unittest.TestCase):
         cs.allow_partial_payments = 1
         cs.enable_change_calculation = 0
         cs.save(ignore_permissions=True)
-        self.subscriber = self.insert('Subscriber', full_name='Ana Example', primary_phone='91234567',
+        self.subscriber = self.insert('Subscriber', full_name='Ana Example', id_type='Passport',
+            id_number='RECEIPT-SUMMARY-TEST', primary_phone='91234567',
             primary_phone_region='HN', primary_phone_national='91234567', primary_phone_e164='+50491234567')
         self.contract = 'SC-99999'
         frappe.get_doc(dict(doctype='Service Contract', name=self.contract, docstatus=1,

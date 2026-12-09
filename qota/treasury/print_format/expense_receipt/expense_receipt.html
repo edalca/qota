@@ -9,7 +9,8 @@
         <div class="col-xs-5 text-right">
             <div style="font-size: 18px; font-weight: 800; color: #e17055;">{{ _("EXPENSE RECEIPT") | e }}</div>
             <div style="font-size: 14px; font-weight: 700;"># {{ doc.name | e }}</div>
-            <div style="font-size: 11px; color: #636e72;">{{ _(doc.status or "Draft") | e }}</div>
+            <div style="font-size: 11px; color: #636e72;">{{ (_("Paid") if doc.is_historical_migrated and doc.docstatus == 1 else _(doc.status or "Draft")) | e }}
+            {% if doc.legacy_expense_voucher %}<div>{{ doc.legacy_expense_voucher | e }}</div>{% endif %}</div>
         </div>
     </div>
 
@@ -17,9 +18,9 @@
         <tbody>
             <tr>
                 <td style="width: 25%; background-color: #f5f6fa; font-weight: 700; text-transform: uppercase; font-size: 10px;">{{ _("Posting Date") | e }}</td>
-                <td style="width: 25%;">{{ frappe.utils.format_date(doc.posting_date, "dd/MM/yyyy") if doc.posting_date else "—" }}</td>
+                <td style="width: 25%;">{% if doc.legacy_posting_datetime %}{{ frappe.utils.format_datetime(doc.legacy_posting_datetime, "dd/MM/yyyy HH:mm:ss") }}{% else %}{{ frappe.utils.format_date(doc.posting_date, "dd/MM/yyyy") if doc.posting_date else "—" }}{% endif %}</td>
                 <td style="width: 25%; background-color: #f5f6fa; font-weight: 700; text-transform: uppercase; font-size: 10px;">{{ _("Payment Method") | e }}</td>
-                <td style="width: 25%;">{{ _(doc.payment_method) | e }}</td>
+                <td style="width: 25%;">{{ _(doc.legacy_payment_method or doc.payment_method) | e }}</td>
             </tr>
             <tr>
                 <td style="background-color: #f5f6fa; font-weight: 700; text-transform: uppercase; font-size: 10px;">{{ _("Expense Category") | e }}</td>
@@ -42,7 +43,7 @@
             <div style="font-size: 13px; line-height: 1.5;">{{ (doc.description or "—") | e }}</div>
         </div>
         <div style="padding: 18px; background-color: #fff; text-align: right;">
-            <span style="font-size: 13px; font-weight: 600; margin-right: 12px;">{{ _("TOTAL DISBURSED") | e }}:</span>
+            <span style="font-size: 13px; font-weight: 600; margin-right: 12px;">{{ (_("Amount") if doc.is_historical_migrated and doc.docstatus != 1 else _("TOTAL DISBURSED")) | e }}:</span>
             <span style="font-size: 22px; font-weight: 800; color: #2d3436;">{{ frappe.utils.fmt_money(doc.amount, currency=doc.currency) | e }}</span>
         </div>
     </div>

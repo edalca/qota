@@ -14,6 +14,7 @@
   "effective_to",
   "plan_section",
   "service_category",
+  "requires_individual_rate",
   "billing_basis",
   "meter_id",
   "meter_reading",
@@ -154,6 +155,13 @@
    "fieldtype": "Small Text",
    "label": "Notes",
    "read_only": 1
+  },
+  {
+   "fieldname": "requires_individual_rate",
+   "fieldtype": "Check",
+   "label": "Additional Service",
+   "read_only": 1,
+   "default": "0"
   }
  ],
  "index_web_pages_for_search": 0,

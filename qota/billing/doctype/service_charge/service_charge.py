@@ -13,6 +13,7 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import add_days, cint, getdate, today
+from qota.service_management.doctype.contract_service.contract_service import category_on_date
 
 from qota.billing.doctype.service_charge_rate.service_charge_rate import (
 	resolve_and_validate_charge_amount,
@@ -168,7 +169,7 @@ class ServiceCharge(Document):
 				)
 			)
 		self.service_type = cs.service_type
-		self.service_category = cs.service_category
+		self.service_category = category_on_date(self.contract_service, self.posting_date or today())
 
 	def _validate_charge_type_and_rate(self) -> None:
 		if not self.charge_type:
@@ -756,12 +757,12 @@ def get_service_charge_preview(
 		charge_type=charge_type,
 		target_date=posting_date or today(),
 		service_type=cs.service_type,
-		service_category=cs.service_category,
+		service_category=category_on_date(contract_service, posting_date or today()),
 	)
 	return {
 		"service_contract": cs.service_contract,
 		"service_type": cs.service_type,
-		"service_category": cs.service_category,
+		"service_category": category_on_date(contract_service, posting_date or today()),
 		"charge_category": resolved["charge_category"],
 		"service_charge_rate": resolved["rate_name"],
 		"default_amount": resolved["default_amount"],

@@ -4,6 +4,7 @@
 """Subscriber master with normalized identification uniqueness and phone capture validation."""
 
 import re
+from hashlib import sha256
 
 import frappe
 from frappe import _
@@ -44,6 +45,7 @@ class Subscriber(Document):
 			"Residence Card",
 			"Other",
 		]
+		identification_key: DF.Data | None
 		is_honduran: DF.Check
 		is_resident: DF.Check
 		issuing_country: DF.Link | None
@@ -70,10 +72,25 @@ class Subscriber(Document):
 	def validate(self):
 		self.calculate_age()
 		self.validate_identity()
-		self.validate_unique_identity()
 		self.validate_legal_representative()
 		self.validate_id_dates()
 		self.check_board_eligibility()
+
+	def db_insert(self, *args, **kwargs):
+		self.validate_unique_identity()
+		return super().db_insert(*args, **kwargs)
+
+	def db_update(self):
+		if not self.is_new() and self.name:
+			previous = frappe.db.get_value(
+				"Subscriber",
+				self.name,
+				["id_type", "id_number", "identification_key"],
+				as_dict=True,
+				for_update=True,
+			)
+			self.validate_unique_identity(previous)
+		return super().db_update()
 
 	def calculate_age(self):
 		if self.subscriber_type == "Natural Person" and self.birth_date:
@@ -87,19 +104,20 @@ class Subscriber(Document):
 		if not self.id_number:
 			return
 
-		self.id_number = self.id_number.strip()
-		if " " in self.id_number:
+		previous = self.get_doc_before_save()
+		number = self.id_number.strip()
+		if not previous or self.id_number != previous.id_number:
+			self.id_number = number
+		if " " in number:
 			frappe.throw(_("ID Number cannot contain spaces."))
 
-		id_clean = normalize_id_number(self.id_number)
+		id_clean = normalize_id_number(number)
 		if not id_clean:
 			frappe.throw(_("ID Number is required."))
 
-		previous_id = None
-		if not self.is_new():
-			previous_id = frappe.db.get_value("Subscriber", self.name, "id_number")
-
-		if id_clean.strip("0") == "" and (self.is_new() or self.id_number != previous_id):
+		if id_clean.strip("0") == "" and (
+			not previous or self.id_number != previous.id_number or self.id_type != previous.id_type
+		):
 			frappe.throw(_("ID Number cannot consist solely of zeros."))
 
 		if self.id_type == "DNI":
@@ -127,55 +145,42 @@ class Subscriber(Document):
 			self.is_honduran = 0
 			self.is_resident = 0
 
-	def validate_unique_identity(self):
-		"""Reject duplicate normalized (id_type, id_number) while allowing deactivation of historical duplicates."""
-		if not self.id_number or not self.id_type:
-			return
-
+	def validate_unique_identity(self, previous=None):
 		norm_id = normalize_id_number(self.id_number)
-		if not norm_id:
+		if previous and (
+			previous.id_type == self.id_type and normalize_id_number(previous.id_number) == norm_id
+		):
+			self.identification_key = previous.identification_key
 			return
 
-		enforce_uniqueness = self.is_new() or self.status == "Active"
-		if not self.is_new() and not enforce_uniqueness:
-			prev = frappe.db.get_value("Subscriber", self.name, ["id_type", "id_number"], as_dict=True)
-			if prev and (
-				prev.id_type != self.id_type
-				or normalize_id_number(prev.id_number) != norm_id
-			):
-				enforce_uniqueness = True
+		if not norm_id or not self.id_type:
+			frappe.throw(_("ID Number is required."))
 
-		if not enforce_uniqueness:
-			return
-
-		duplicate = frappe.db.sql(
-			"""
-			SELECT name
-			FROM `tabSubscriber`
-			WHERE id_type = %s
-			  AND REPLACE(REPLACE(UPPER(TRIM(id_number)), '-', ''), ' ', '') = %s
-			  AND name != %s
-			  AND status = 'Active'
-			LIMIT 1
-			""",
-			(self.id_type, norm_id, self.name or ""),
+		# MariaDB's unique index arbitrates all new assignments through commit or rollback.
+		# The original population keeps NULL keys and can only leave that population.
+		self.identification_key = sha256(f"{self.id_type}:{norm_id}".encode()).hexdigest()
+		duplicate = frappe.db.get_value(
+			"Subscriber", {"identification_key": self.identification_key}, "name"
 		)
-		if not duplicate and self.is_new():
-			duplicate = frappe.db.sql(
+		if not duplicate:
+			legacy = frappe.db.sql(
 				"""
-				SELECT name
+				SELECT name, id_number
 				FROM `tabSubscriber`
-				WHERE id_type = %s
-				  AND REPLACE(REPLACE(UPPER(TRIM(id_number)), '-', ''), ' ', '') = %s
+				WHERE identification_key IS NULL
+				  AND id_type = %s
 				  AND name != %s
-				LIMIT 1
 				""",
-				(self.id_type, norm_id, self.name or ""),
+				(self.id_type, self.name or ""),
+			)
+			duplicate = next(
+				(name for name, number in legacy if normalize_id_number(number) == norm_id),
+				None,
 			)
 		if duplicate:
 			frappe.throw(
 				_("ID {0} ({1}) is already registered to Subscriber {2}.").format(
-					self.id_number, _(self.id_type), duplicate[0][0]
+					self.id_number, _(self.id_type), duplicate
 				)
 			)
 

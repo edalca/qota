@@ -3,7 +3,7 @@
 
 frappe.ui.form.on("Service Category", {
 	setup(frm) {
-		frm.set_query("service_type", () => ({
+		frm.set_query("service_type", "members", () => ({
 			filters: { is_active: 1 },
 		}));
 	},

@@ -17,13 +17,15 @@ from qota.common.files import validate_private_supporting_attachment
 from qota.common.money import to_decimal
 from qota.treasury.doctype.fund_advance.fund_advance import get_fund_advance, lock_fund_beneficiary
 from qota.treasury.doctype.treasury_account.treasury_account import get_authorized_treasury_account
-from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import lock_enablement_transition
+from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import (
+	lock_enablement_transition,
+)
 from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import (
 	get_container_balances,
 	record_treasury_movement,
 )
-from qota.treasury.doctype.treasury_settings.treasury_settings import assert_treasury_enabled
 from qota.treasury.doctype.treasury_period_lock.treasury_period_lock import assert_period_open
+from qota.treasury.doctype.treasury_settings.treasury_settings import assert_treasury_enabled
 from qota.treasury.naming import next_treasury_document_name
 
 ALLOWED_PAYMENT_METHODS: tuple[str, ...] = (
@@ -60,6 +62,7 @@ class ExpenseReceipt(Document):
 		legacy_expense_voucher: DF.Link | None
 		legacy_payee: DF.Data | None
 		legacy_payment_method: DF.Data | None
+		legacy_posting_datetime: DF.Datetime | None
 		payment_method: DF.Literal["Cash", "Bank Transfer", "Bank Deposit", "Card", "Check"]
 		posting_date: DF.Date
 		reference_no: DF.Data | None
@@ -88,8 +91,14 @@ class ExpenseReceipt(Document):
 		return get_fund_advance(self.fund_advance, for_update=True)
 
 	def validate(self) -> None:
+		if not self.is_new():
+			self._validate_historical_read_only()
 		if not frappe.flags.get("in_patch") and (
-			cint(self.is_historical_migrated) or self.legacy_expense_voucher
+			cint(self.is_historical_migrated)
+			or self.legacy_expense_voucher
+			or self.legacy_payee
+			or self.legacy_payment_method
+			or self.legacy_posting_datetime
 		):
 			frappe.throw(_("Historical migration fields cannot be set manually on Expense Receipt."))
 
@@ -244,6 +253,7 @@ class ExpenseReceipt(Document):
 		self.db_set("status", "Submitted")
 
 	def before_cancel(self) -> None:
+		self._validate_historical_read_only()
 		if not (self.cancellation_reason or "").strip():
 			frappe.throw(_("Cancellation Reason is required to cancel an Expense Receipt."))
 
@@ -270,6 +280,19 @@ class ExpenseReceipt(Document):
 			for_update=True,
 		)
 		assert_treasury_enabled(lock_mode="SHARE")
+
+	def _validate_historical_read_only(self) -> None:
+		if frappe.db.get_value(self.doctype, self.name, "is_historical_migrated"):
+			frappe.throw(_("Historical migration fields cannot be set manually on Expense Receipt."))
+
+	def before_update_after_submit(self) -> None:
+		self._validate_historical_read_only()
+
+	def on_trash(self) -> None:
+		self._validate_historical_read_only()
+
+	def before_rename(self, *args, **kwargs) -> None:
+		self._validate_historical_read_only()
 
 	def on_cancel(self) -> None:
 		if self.funding_source_type == "Fund Advance":

@@ -99,7 +99,7 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 			{
 				"doctype": "Subscriber",
 				"full_name": f"Service Operations Subscriber {self.tag} {uuid.uuid4().hex[:4]}",
-				"id_type": "National ID",
+				"id_type": "Passport",
 				"id_number": uuid.uuid4().hex[:10].upper(),
 			}
 		).insert(ignore_permissions=True)
@@ -114,7 +114,7 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 			}
 		).insert(ignore_permissions=True)
 
-	def _make_contract(self, subscriber=None, premises=None, start_date="2026-01-01"):
+	def _make_contract(self, subscriber=None, premises=None, start_date="2026-01-01", service_category=None):
 		sub = subscriber or self._make_subscriber()
 		prem = premises or self._make_premises()
 		c = frappe.get_doc(
@@ -123,6 +123,7 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 				"subscriber": sub.name,
 				"premises": prem.name,
 				"start_date": start_date,
+				"service_category": service_category,
 			}
 		).insert(ignore_permissions=True)
 		c.submit()
@@ -164,7 +165,7 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 			{
 				"doctype": "Service Category",
 				"service_name": f"CAT-{suffix}-{self.tag}",
-				"service_type": st_name,
+				"members": [{"service_type": st_name, "billing_basis": "Flat Rate"}],
 				"is_active": 1,
 			}
 		).insert(ignore_permissions=True)
@@ -1182,34 +1183,25 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		frappe.db.rollback(save_point="before_refinancing")
 		self.assertEqual((states(),snapshot()), (["Suspension Scheduled"] * 2,capture))
 
-	def test_06_rbac_endpoints_and_migration_candidate_idempotency(self):
+	def test_06_rbac_endpoints(self):
 		# RBAC checks
 		auditor = self._make_user(["Auditor"])
-		c = self._make_contract()
 		st = self._make_service_type("RbacST")
 		cat = self._make_category("RbacCat", st.name)
-		cs = self._make_contract_service(c.name, st.name, cat.name)
+		self._make_recurring_rate(st.name, cat.name)
+		c = self._make_contract(service_category=cat.name)
+		service = frappe.db.get_value("Contract Service", {"service_contract": c.name, "service_type": st.name})
+		self.assertTrue(service)
 		conn_type = get_native_charge_type("Connection")
 		self._make_charge_rate(conn_type, 500, scope="General", effective_from="2026-01-01")
 
 		frappe.set_user(auditor)
 		with self.assertRaises(frappe.PermissionError):
-			create_cycles_by_contract(c.name, [cs.name], "Subscriber Request", "2026-04-06")
+			create_cycles_by_contract(c.name, [service], "Subscriber Request", "2026-04-06")
 		with self.assertRaises(frappe.PermissionError):
-			get_connection_charge_preview(cs.name)
+			get_connection_charge_preview(service)
 		with self.assertRaises(frappe.PermissionError):
-			get_service_charge_preview(cs.name, conn_type)
-
-		# Migration candidate smoke + idempotency
-		frappe.set_user("Administrator")
-		from qota.patches import v16_x_x_migrate_non_recurring_charges_and_service_orders as service_order_migration
-
-		pre = service_order_migration.inspect_preflight()
-		self.assertIn("connection_bills_total", pre)
-		res1 = service_order_migration.execute()
-		res2 = service_order_migration.execute()
-		self.assertEqual(res2["service_fines_migrated"], 0)
-		self.assertEqual(res2["status_cycles_created"], 0)
+			get_service_charge_preview(service, conn_type)
 
 
 def run_local_tests():

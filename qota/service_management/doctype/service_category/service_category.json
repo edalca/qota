@@ -9,10 +9,9 @@
  "engine": "InnoDB",
  "field_order": [
   "service_name",
-  "service_type",
   "is_active",
   "description",
-  "allow_discounts"
+  "members"
  ],
  "fields": [
   {
@@ -22,15 +21,6 @@
    "label": "Category Name",
    "reqd": 1,
    "unique": 1
-  },
-  {
-   "fieldname": "service_type",
-   "fieldtype": "Link",
-   "in_list_view": 1,
-   "in_standard_filter": 1,
-   "label": "Service Type",
-   "options": "Service Type",
-   "reqd": 1
   },
   {
    "default": "1",
@@ -46,13 +36,11 @@
    "label": "Description"
   },
   {
-   "default": "0",
-   "description": "Deprecated mirror of the Service Type discount policy, kept during historical data migration.",
-   "fieldname": "allow_discounts",
-   "fieldtype": "Check",
-   "hidden": 1,
-   "label": "Allow Social/Legal Discounts",
-   "read_only": 1
+   "fieldname": "members",
+   "fieldtype": "Table",
+   "label": "Included Services",
+   "options": "Service Category Member",
+   "reqd": 1
   }
  ],
  "icon": "tag",

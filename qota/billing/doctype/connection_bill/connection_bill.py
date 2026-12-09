@@ -7,6 +7,7 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, today
+from qota.service_management.doctype.contract_service.contract_service import category_on_date
 
 from qota.billing.doctype.service_charge_rate.service_charge_rate import (
 	resolve_and_validate_charge_amount,
@@ -132,7 +133,7 @@ class ConnectionBill(Document):
 				)
 			)
 		self.service_type = cs.service_type
-		self.service_category = cs.service_category
+		self.service_category = category_on_date(self.contract_service, self.posting_date or today())
 
 	def _resolve_and_validate_amount(self) -> None:
 		native_type = get_native_charge_type("Connection")
@@ -218,12 +219,12 @@ def get_connection_charge_preview(contract_service: str, posting_date: str | Non
 		charge_type=native_type,
 		target_date=posting_date or today(),
 		service_type=cs.service_type,
-		service_category=cs.service_category,
+		service_category=category_on_date(contract_service, posting_date or today()),
 	)
 	return {
 		"service_contract": cs.service_contract,
 		"service_type": cs.service_type,
-		"service_category": cs.service_category,
+		"service_category": category_on_date(contract_service, posting_date or today()),
 		"charge_type": resolved["charge_type"],
 		"service_charge_rate": resolved["rate_name"],
 		"default_amount": resolved["default_amount"],

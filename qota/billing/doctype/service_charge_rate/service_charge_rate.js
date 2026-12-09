@@ -6,16 +6,12 @@ frappe.ui.form.on("Service Charge Rate", {
 		frm.set_query("charge_type", () => ({
 			filters: { is_active: 1 },
 		}));
-		frm.set_query("service_type", () => ({
-			filters: { is_active: 1 },
-		}));
-		frm.set_query("service_category", () => {
-			const filters = { is_active: 1 };
-			if (frm.doc.service_type) {
-				filters.service_type = frm.doc.service_type;
-			}
-			return { filters };
-		});
+
+		frm.set_query("service_category", () => ({ filters: { is_active: 1 } }));
+		frm.set_query("service_type", () => frm.doc.service_category ? ({
+			query: "qota.service_management.doctype.service_category.service_category.category_service_type_query",
+			filters: { service_category: frm.doc.service_category },
+		}) : ({ filters: { is_active: 1 } }));
 	},
 	charge_type(frm) {
 		if (!frm.doc.charge_type) {
@@ -39,22 +35,7 @@ frappe.ui.form.on("Service Charge Rate", {
 			frm.set_value("service_category", "");
 		}
 	},
-	service_type(frm) {
-		if (frm.doc.service_category) {
-			frappe.db.get_value("Service Category", frm.doc.service_category, "service_type", (r) => {
-				if (r && r.service_type !== frm.doc.service_type) {
-					frm.set_value("service_category", "");
-				}
-			});
-		}
-	},
 	service_category(frm) {
-		if (frm.doc.service_category && !frm.doc.service_type) {
-			frappe.db.get_value("Service Category", frm.doc.service_category, "service_type", (r) => {
-				if (r && r.service_type) {
-					frm.set_value("service_type", r.service_type);
-				}
-			});
-		}
+		if (frm.doc.docstatus === 0 && frm.doc.service_category) frm.set_value("service_type", "");
 	},
 });

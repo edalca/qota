@@ -8,11 +8,13 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import add_days, cint, flt, getdate, now_datetime, today
 
+from qota.service_management.doctype.service_type.service_type import get_effective_policy_revision
 from qota.common.money import get_currency_quantum, to_decimal
 
 
 _PROTECTED_AFTER_CREATE_FIELDS = (
 	"service_category",
+	"requires_individual_rate",
 	"billing_basis",
 	"status",
 	"activation_date",
@@ -102,7 +104,7 @@ class ContractService(Document):
 
 	def validate(self):
 		contract = self._lock_and_validate_contract()
-		self._validate_type_category_and_modality()
+		self._validate_type_category_and_modality(contract)
 		self._validate_metering_requirements()
 		self._enforce_lifecycle_integrity(contract)
 		validate_history_sequence(self.plan_history or [])
@@ -113,7 +115,7 @@ class ContractService(Document):
 
 		rows = frappe.db.sql(
 			"""
-			SELECT name, docstatus, status, start_date, end_date, subscriber, premises, full_name
+			SELECT name, docstatus, status, start_date, end_date, subscriber, premises, full_name, service_category
 			FROM `tabService Contract`
 			WHERE name = %s
 			FOR UPDATE
@@ -144,39 +146,23 @@ class ContractService(Document):
 		self.premises = contract.premises
 		return contract
 
-	def _validate_type_category_and_modality(self):
-		if not self.service_type:
-			frappe.throw(_("Service Type is required."))
+	def _validate_type_category_and_modality(self, contract):
+		if self.is_new():
+			if not self.flags.get("_contract_assignment") or cint(contract.docstatus) != 1:
+				frappe.throw(_("Assign services through the Service Contract."))
+			self.service_category = contract.service_category
 		if not self.service_category:
 			frappe.throw(_("Service Category is required."))
 
-		service_type_doc = frappe.get_doc("Service Type", self.service_type)
-		category_info = frappe.db.get_value(
-			"Service Category",
-			self.service_category,
-			["service_type", "is_active"],
-			as_dict=True,
-		)
-		if not category_info:
-			frappe.throw(_("Service Category {0} does not exist.").format(self.service_category))
-
-		if category_info.service_type != self.service_type:
-			frappe.throw(
-				_("Service Category '{0}' belongs to Service Type '{1}', not '{2}'.").format(
-					self.service_category, category_info.service_type, self.service_type
-				)
-			)
-
+		service_type = frappe.get_doc("Service Type", self.service_type)
 		if self.is_new() or self.flags.get("_checking_plan_change"):
-			if not cint(service_type_doc.is_active):
-				frappe.throw(_("Service Type '{0}' is inactive.").format(service_type_doc.service_name))
-			if not cint(category_info.is_active):
-				frappe.throw(_("Service Category '{0}' is inactive.").format(self.service_category))
+			if not cint(service_type.is_active):
+				frappe.throw(_("Service Type '{0}' is inactive.").format(service_type.service_name))
 
-		if not service_type_doc.allows_modality(self.billing_basis):
+		if not service_type.allows_modality(self.billing_basis):
 			frappe.throw(
 				_("Billing basis '{0}' is not allowed for Service Type '{1}'.").format(
-					_(self.billing_basis), service_type_doc.service_name
+					_(self.billing_basis), service_type.service_name
 				)
 			)
 
@@ -233,6 +219,7 @@ class ContractService(Document):
 					"effective_from": self.start_date,
 					"effective_to": None,
 					"service_category": self.service_category,
+					"requires_individual_rate": self.requires_individual_rate,
 					"billing_basis": self.billing_basis,
 					"meter_id": self.meter_id if self.billing_basis == "Metered" else None,
 					"meter_reading": flt(self.initial_reading) if self.billing_basis == "Metered" else 0,
@@ -265,7 +252,7 @@ class ContractService(Document):
 			elif field in ("initial_reading", "meter_max_reading"):
 				prev_val = flt(prev_val)
 				curr_val = flt(curr_val)
-			elif field == "has_ambiguous_history":
+			elif field in ("has_ambiguous_history", "requires_individual_rate"):
 				prev_val = cint(prev_val)
 				curr_val = cint(curr_val)
 			if prev_val != curr_val:
@@ -295,6 +282,7 @@ def _serialize_history(rows) -> list[tuple]:
 			str(getdate(r.effective_from)) if r.effective_from else None,
 			str(getdate(r.effective_to)) if r.effective_to else None,
 			r.service_category,
+			cint(r.get("requires_individual_rate")),
 			r.billing_basis,
 			r.meter_id or "",
 			flt(r.meter_reading),
@@ -368,6 +356,7 @@ def _append_history(
 			"effective_from": getdate(effective_from),
 			"effective_to": None,
 			"service_category": service_doc.service_category,
+			"requires_individual_rate": service_doc.requires_individual_rate,
 			"billing_basis": service_doc.billing_basis,
 			"meter_id": service_doc.meter_id if service_doc.billing_basis == "Metered" else None,
 			"meter_reading": flt(meter_reading),
@@ -380,30 +369,83 @@ def _append_history(
 	)
 
 
-def _sync_transitional_contract_mirror(service_doc: ContractService) -> None:
-	"""Mirror primary service attributes onto hidden legacy fields if not yet populated or single-service."""
-	siblings = frappe.get_all(
-		"Contract Service",
-		filters={"service_contract": service_doc.service_contract},
-		fields=["name", "creation"],
-		order_by="creation asc, name asc",
-	)
-	if not siblings or siblings[0].name != service_doc.name:
-		return
+def validate_service_rate(service, effective_date, *, category=None, requires_individual_rate=None):
+	"""Use the same rate selection that will price the service's accrued days."""
+	from qota.billing.engine import resolve_rate_for_day
+	from qota.billing.periods import BillingIssueError
 
-	frappe.db.set_value(
-		"Service Contract",
-		service_doc.service_contract,
-		{
-			"service_category": service_doc.service_category,
-			"billing_basis": service_doc.billing_basis,
-			"meter_id": service_doc.meter_id if service_doc.billing_basis == "Metered" else "",
-			"start_reading": flt(service_doc.initial_reading)
-			if service_doc.billing_basis == "Metered"
-			else 0,
-		},
-		update_modified=False,
+	service_type = frappe.get_doc("Service Type", service.service_type)
+	get_effective_policy_revision(service.service_type, effective_date)
+	try:
+		return resolve_rate_for_day(
+			service_type=service.service_type,
+			service_category=category or service.service_category,
+			service_contract=service.service_contract,
+			contract_service=service.name,
+			billing_basis=service.billing_basis,
+			target_date=getdate(effective_date),
+			requires_individual_rate=bool(
+				service.requires_individual_rate if requires_individual_rate is None else requires_individual_rate
+			),
+		)
+	except BillingIssueError as exc:
+		frappe.throw(
+			_("Cannot assign or activate service {0}: {1}").format(service_type.service_name, exc.details)
+		)
+
+
+def register_contract_service(contract, service_type, billing_basis, effective_date, *, additional=False,
+                              require_rate=False):
+	"""Create the native service record and activate it when no operational condition is outstanding."""
+	service = frappe.new_doc("Contract Service")
+	service.update({
+		"service_contract": contract.name,
+		"service_type": service_type,
+		"service_category": contract.service_category,
+		"billing_basis": billing_basis,
+		"start_date": effective_date,
+		"requires_individual_rate": int(additional),
+	})
+	type_doc = frappe.get_doc("Service Type", service_type)
+	type_doc.check_permission("read")
+	can_activate = billing_basis == "Flat Rate" and not cint(type_doc.requires_connection_charge)
+	if require_rate or can_activate:
+		validate_service_rate(service, effective_date)
+	service.flags._contract_assignment = True
+	service.insert()
+	if can_activate:
+		activate_service(service.name, str(effective_date))
+		service.reload()
+	return service
+
+
+def set_contract_category(service, category, effective_date, *, additional, log_name):
+	"""Record a contract-directed category change without replacing the service."""
+	service.check_permission("write")
+	effective_date = _validate_transition_date(service, effective_date, "Effective Date")
+	service.service_category = category
+	service.requires_individual_rate = int(additional)
+	_append_history(
+		service, event_type="Category Change", operational_status=service.status,
+		effective_from=effective_date, meter_reading=service.initial_reading,
+		reference_doctype="Service Contract Log", reference_name=log_name,
 	)
+	service.flags._lifecycle_operation = True
+	service.save()
+
+
+def category_on_date(service_name, effective_date):
+	"""Return the contractual category recorded in the service's dated history."""
+	return frappe.db.get_value(
+		"Contract Service History",
+		filters=[
+			["parent", "=", service_name], ["parenttype", "=", "Contract Service"],
+			["parentfield", "=", "plan_history"], ["is_accredited", "=", 1],
+			["effective_from", "<=", getdate(effective_date)],
+		],
+		fieldname="service_category",
+		order_by="effective_from desc, sequence_no desc",
+	) or frappe.db.get_value("Contract Service", service_name, "service_category")
 
 
 @frappe.whitelist(methods=["POST"])
@@ -424,8 +466,8 @@ def update_pending_service(
 	if doc.status != "Pending Activation":
 		frappe.throw(_("Only services in 'Pending Activation' can be edited before activation."))
 
-	if service_category:
-		doc.service_category = service_category
+	if service_category and service_category != doc.service_category:
+		frappe.throw(_("Change the category through the Service Contract."))
 	if billing_basis:
 		doc.billing_basis = billing_basis
 	if doc.billing_basis == "Metered":
@@ -442,7 +484,6 @@ def update_pending_service(
 
 	if doc.plan_history:
 		latest = doc.plan_history[-1]
-		latest.service_category = doc.service_category
 		latest.billing_basis = doc.billing_basis
 		latest.meter_id = doc.meter_id
 		latest.meter_reading = flt(doc.initial_reading) if doc.billing_basis == "Metered" else 0
@@ -519,6 +560,7 @@ def activate_service(
 	if meter_max_reading is not None and doc.billing_basis == "Metered":
 		doc.meter_max_reading = flt(meter_max_reading)
 
+	validate_service_rate(doc, eff_date)
 	doc.status = "Active"
 	doc.activation_date = eff_date
 	if doc.billing_basis == "Metered":
@@ -542,7 +584,6 @@ def activate_service(
 	doc.flags._lifecycle_operation = True
 	doc.flags._checking_plan_change = True
 	doc.save()
-	_sync_transitional_contract_mirror(doc)
 	return doc.as_dict()
 
 
@@ -557,7 +598,7 @@ def change_service_plan(
 	meter_max_reading: float | str | None = None,
 	notes: str = "",
 ) -> dict:
-	"""Record an audited category, modality, or meter change without creating a new contract."""
+	"""Record an audited modality or meter change without creating a new contract."""
 	doc = frappe.get_doc("Contract Service", contract_service)
 	doc.check_permission("write")
 
@@ -578,30 +619,26 @@ def change_service_plan(
 
 	eff_date = _validate_transition_date(doc, effective_date, "Effective Date")
 
-	new_category = service_category or doc.service_category
+	if service_category and service_category != doc.service_category:
+		frappe.throw(_("Change the category through the Service Contract."))
 	new_basis = billing_basis or doc.billing_basis
 	new_meter = " ".join((meter_id if meter_id is not None else (doc.meter_id or "")).split())
 	if new_basis == "Flat Rate" and billing_basis == "Flat Rate":
 		new_meter = ""
 
-	cat_changed = new_category != doc.service_category
 	basis_changed = new_basis != doc.billing_basis
 	meter_changed = new_basis == "Metered" and new_meter != (doc.meter_id or "")
 
-	if not (cat_changed or basis_changed or meter_changed):
-		frappe.throw(_("Specify at least one change in category, billing basis, or meter."))
+	if not (basis_changed or meter_changed):
+		frappe.throw(_("Specify a change in billing basis or meter."))
 
-	changed_kinds = sum(1 for x in (cat_changed, basis_changed, meter_changed) if x)
-	if changed_kinds > 1:
+	if basis_changed and meter_changed:
 		event_type = "Plan Change"
-	elif cat_changed:
-		event_type = "Category Change"
 	elif basis_changed:
 		event_type = "Modality Change"
 	else:
 		event_type = "Meter Change"
 
-	doc.service_category = new_category
 	doc.billing_basis = new_basis
 	if new_basis == "Metered":
 		if not cint(frappe.db.get_single_value("Billing Settings", "reading_window_days") or 0):
@@ -623,6 +660,7 @@ def change_service_plan(
 		doc.meter_installation_date = None
 		reading_snapshot = 0.0
 
+	validate_service_rate(doc, eff_date)
 	_append_history(
 		doc,
 		event_type=event_type,
@@ -637,7 +675,6 @@ def change_service_plan(
 	doc.flags._lifecycle_operation = True
 	doc.flags._checking_plan_change = True
 	doc.save()
-	_sync_transitional_contract_mirror(doc)
 	return doc.as_dict()
 
 

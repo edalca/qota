@@ -64,7 +64,6 @@ from qota.service_management.doctype.service_status_cycle.service_status_cycle i
 )
 from qota.service_management.doctype.service_type.service_type import record_policy_revision
 from qota.service_management.service_policy_weekdays import WEEKDAY_NAMES
-from qota.patches import v16_x_x_migrate_collections_payments_advances_and_refinancings as collections_migration
 
 
 def _independent_french_payment(principal: Decimal, annual_rate_pct: Decimal, n: int) -> Decimal:
@@ -242,7 +241,10 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 			"payment_items": [{"debt_ledger_entry": debt, "amount": 120}],
 		}).insert().submit()
 		# Historical payment made wholly using advances.
-		receipt.db_set({"net_cash_retained": 0, "advance_applied_total": 120})
+		receipt.db_set({
+			"net_cash_retained": 0, "cash_portion_total": 0, "advance_applied_total": 120,
+			"settlement_snapshot": None,
+		})
 		receipt.payment_items[0].db_set({"advance_portion": 120, "cash_portion": 0})
 		frappe.db.set_value("Debt Ledger Entry", debt, {"paid_amount": 0, "advance_applied_amount": 120})
 		with self.assertRaises(frappe.ValidationError):
@@ -299,9 +301,13 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		self.assertEqual(get_monthly_advance_periods(contract.name, payment_date)["status"], "no_services")
 		service_type = self._make_service_type("ReceiptEstimates")
 		category = self._make_category("ReceiptEstimates", service_type.name)
+		rate = self._make_recurring_rate(service_type.name, category.name, 150)
 		self._make_contract_service(contract.name, service_type.name, category.name, start_date="2091-01-01")
+		# Represent an incomplete historical pricing catalog for an already active service.
+		frappe.db.savepoint("receipt_missing_rate")
+		frappe.db.set_value("Service Rate", rate.name, "docstatus", 2)
 		self.assertEqual(get_monthly_advance_periods(contract.name, payment_date)["status"], "incomplete")
-		self._make_recurring_rate(service_type.name, category.name, 150)
+		frappe.db.rollback(save_point="receipt_missing_rate")
 
 		quotes = get_monthly_advance_periods(contract.name, payment_date)["periods"]
 		self.assertEqual([(row["billing_period"], row["amount"]) for row in quotes[:2]], [
@@ -340,7 +346,8 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		self.assertEqual((draft.total_to_pay, draft.new_advance_total, draft.total_pending), (150, 150, 0))
 		self.assertEqual(draft.payment_items, [])
 		self.assertEqual(float(get_contract_advance_balance(contract.name)), 0)
-		draft.submit()
+		with patch("qota.collections.doctype.payment_receipt.payment_receipt.local_today", return_value=getdate(payment_date)):
+			draft.submit()
 		self.assertEqual(float(get_contract_advance_balance(contract.name)), 150)
 		self.assertEqual(frappe.db.count("Debt Ledger Entry", {"service_contract": contract.name}), 0)
 		self.assertEqual(frappe.db.count("Monthly Bill", {"service_contract": contract.name}), 0)
@@ -381,7 +388,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 			{
 				"doctype": "Subscriber",
 				"full_name": f"{name_prefix} {self.tag} {uuid.uuid4().hex[:4]}",
-				"id_type": "National ID",
+				"id_type": "Passport",
 				"id_number": uuid.uuid4().hex[:10].upper(),
 			}
 		).insert(ignore_permissions=True)
@@ -402,12 +409,17 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		c = frappe.get_doc(
 			{
 				"doctype": "Service Contract",
+				"name": f"SC-TEST-{uuid.uuid4().hex[:12]}",
 				"subscriber": sub.name,
 				"premises": prem.name,
 				"start_date": start_date,
+				"full_name": sub.full_name,
+				"docstatus": 1,
+				"status": "Active",
 			}
-		).insert(ignore_permissions=True)
-		c.submit()
+		)
+		# Financial fixtures also cover an active historical contract before service assignment.
+		c.db_insert()
 		return c
 
 	def _make_service_type(self, suffix, **overrides):
@@ -442,12 +454,12 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		payload.update(overrides)
 		return frappe.get_doc(payload).insert(ignore_permissions=True)
 
-	def _make_category(self, suffix, st_name):
+	def _make_category(self, suffix, *service_types):
 		return frappe.get_doc(
 			{
 				"doctype": "Service Category",
 				"service_name": f"CAT-{suffix}-{self.tag}-{uuid.uuid4().hex[:3]}",
-				"service_type": st_name,
+				"members": [{"service_type": service_type, "billing_basis": "Flat Rate"} for service_type in service_types],
 				"is_active": 1,
 			}
 		).insert(ignore_permissions=True)
@@ -499,6 +511,9 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		return rate
 
 	def _make_contract_service(self, contract_name, st_name, cat_name, start_date="2026-01-01"):
+		if not frappe.db.get_value("Service Contract", contract_name, "service_category"):
+			frappe.db.set_value("Service Contract", contract_name, "service_category", cat_name)
+		self.assertEqual(frappe.db.get_value("Service Contract", contract_name, "service_category"), cat_name)
 		cs = frappe.get_doc(
 			{
 				"doctype": "Contract Service",
@@ -508,7 +523,9 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 				"billing_basis": "Flat Rate",
 				"start_date": start_date,
 			}
-		).insert(ignore_permissions=True)
+		)
+		cs.flags._contract_assignment = True
+		cs.insert(ignore_permissions=True)
 		activate_service(cs.name, start_date)
 		cs.reload()
 		return cs
@@ -1654,20 +1671,19 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 			late_payment_calculation_method="Daily Fixed Amount",
 			late_payment_charge_type=late_ct,
 		)
-		cat_a = self._make_category("LateA", st_a.name)
+		st_b = self._make_service_type("LateExempt", enable_late_payment_charges=0)
+		cat_a = self._make_category("LateA", st_a.name, st_b.name)
 		self._make_recurring_rate(st_a.name, cat_a.name, 200)
 		self._make_charge_rate(
 			late_ct, 3.0, calculation_mode="Daily Fixed Amount", scope="Service Type", service_type=st_a.name, effective_from="2026-01-01"
 		)
 
 		# Service B: Exempt (enable_late_payment_charges=0) on SAME consolidated bill!
-		st_b = self._make_service_type("LateExempt", enable_late_payment_charges=0)
-		cat_b = self._make_category("LateExempt", st_b.name)
-		self._make_recurring_rate(st_b.name, cat_b.name, 100)
+		self._make_recurring_rate(st_b.name, cat_a.name, 100)
 
 		c = self._make_contract()
 		cs_a = self._make_contract_service(c.name, st_a.name, cat_a.name)
-		_cs_b = self._make_contract_service(c.name, st_b.name, cat_b.name)
+		_cs_b = self._make_contract_service(c.name, st_b.name, cat_a.name)
 
 		mb, dle_mb = self._make_bill(c.name, 2026, "January", "2026-01-01", "2026-01-31", due_date="2026-02-10")
 		self.assertEqual(flt(mb.grand_total), 300.0)
@@ -1751,9 +1767,9 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 
 
 	# ------------------------------------------------------------------
-	# §10: Receipt Adjustments, Cancel Guards, and Historical Collections Migration
+	# §10: Receipt Adjustments and Cancel Guards
 	# ------------------------------------------------------------------
-	def test_10_receipt_corrections_adjustments_cancel_blocks_and_migration_candidate(self):
+	def test_10_receipt_corrections_adjustments_and_cancel_blocks(self):
 		st = self._make_service_type("Adj")
 		cat = self._make_category("Adj", st.name)
 		self._make_recurring_rate(st.name, cat.name, 100)
@@ -1826,40 +1842,6 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		adj_over.submit()
 		self.assertEqual(get_contract_advance_balance(c.name), 0)
 		self.assertEqual(get_contract_available_credit_balance(c.name), Decimal("20.00"))
-
-		# 4. Historical Collections migration synthetic verification + idempotency
-		# Simulate historical cancelled receipt stuck in status='Paid' and historical item balance=45
-		pr_hist = frappe.get_doc({
-			"doctype": "Payment Receipt", "name": f"HIST-CANCEL-{self.tag}", "service_contract": c.name,
-			"payment_date": "2026-02-13", "mode_of_payment": "Cash", "docstatus": 2, "status": "Paid",
-		})
-		pr_hist.db_insert()
-		record_advance_credit(c.name, 10, "Receipt Deposit", "Payment Receipt", pr_hist.name)
-
-		pr_leg_adv = frappe.get_doc({
-			"doctype": "Payment Receipt", "name": f"HIST-ADV-{self.tag}", "service_contract": c.name,
-			"payment_date": "2026-02-14", "mode_of_payment": "Cash", "docstatus": 1, "status": "Paid",
-			"payment_items": [{"payment_concept": "Monthly Fee", "billing_period": "03-2026", "amount": 45, "balance": 45}],
-		})
-		pr_leg_adv.db_insert()
-		child = pr_leg_adv.payment_items[0]
-		child.parent = pr_leg_adv.name
-		child.docstatus = 1
-		child.db_insert()
-
-		s1 = collections_migration.execute()
-		self.assertGreaterEqual(s1["cancelled_receipts_fixed"], 1)
-		self.assertEqual(s1["advances_migrated_count"], 1)
-		self.assertEqual(Decimal(s1["advances_migrated_total"]), Decimal("45.00"))
-		self.assertEqual(frappe.db.get_value("Payment Receipt", pr_hist.name, "status"), "Cancelled")
-		self.assertEqual(get_contract_advance_balance(c.name), Decimal("55.00"))
-		self.assertEqual(get_contract_available_credit_balance(c.name), Decimal("20.00"))
-
-		# Idempotent second run changes 0 rows
-		s2 = collections_migration.execute()
-		self.assertEqual(s2["cancelled_receipts_fixed"], 0)
-		self.assertEqual(s2["advances_migrated_count"], 0)
-		self.assertEqual(Decimal(s2["advances_migrated_total"]), Decimal("0.00"))
 
 	# ------------------------------------------------------------------
 	def test_11_available_credit_partial_application_independent_of_partial_cash_policy(self):

@@ -9,8 +9,9 @@
   "general_info_sb",
   "rate_name",
   "rate_scope",
-  "service_type",
   "service_category",
+  "service_contract",
+  "service_type",
   "contract_service",
   "billing_basis",
   "column_break_3",
@@ -81,7 +82,6 @@
    "fieldtype": "Link",
    "in_list_view": 1,
    "label": "Contract Service",
-   "mandatory_depends_on": "eval:doc.rate_scope=='Individual'",
    "options": "Contract Service"
   },
   {
@@ -237,6 +237,13 @@
    "options": "Service Rate",
    "print_hide": 1,
    "read_only": 1
+  },
+  {
+   "fieldname": "service_contract",
+   "fieldtype": "Link",
+   "label": "Service Contract",
+   "options": "Service Contract",
+   "depends_on": "eval:doc.rate_scope=='Individual'"
   }
  ],
  "grid_page_length": 50,
