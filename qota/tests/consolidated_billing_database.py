@@ -100,12 +100,13 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		).insert()
 		return doc.name
 
-	def _make_contract(self, subscriber: str, premises: str, start_date: str = "2026-01-01"):
+	def _make_contract(self, subscriber: str, premises: str, category: str, start_date: str = "2026-01-01"):
 		doc = frappe.get_doc(
 			{
 				"doctype": "Service Contract",
 				"subscriber": subscriber,
 				"premises": premises,
+				"service_category": category,
 				"start_date": start_date,
 			}
 		).insert()
@@ -121,6 +122,7 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		threshold: int = 0,
 		effective_from: str = "2026-01-01",
 		modalities: str = "Both",
+		requires_connection_charge: int = 0,
 	):
 		st = frappe.get_doc(
 			{
@@ -128,6 +130,7 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 				"service_name": f"{label} {self.tag} {self._next_num()}",
 				"is_active": 1,
 				"allowed_billing_modalities": modalities,
+				"requires_connection_charge": requires_connection_charge,
 				"allow_discounts": allow_discounts,
 				"incomplete_period_policy": incomplete_policy,
 				"incomplete_period_threshold_days": threshold,
@@ -136,12 +139,12 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		).insert()
 		return st.name
 
-	def _make_category(self, service_type: str, label: str):
+	def _make_category(self, label, *members):
 		cat = frappe.get_doc(
 			{
 				"doctype": "Service Category",
 				"service_name": f"{label} {self.tag} {self._next_num()}",
-				"service_type": service_type,
+				"members": [{"service_type": service_type, "billing_basis": basis} for service_type, basis in members],
 				"is_active": 1,
 			}
 		).insert()
@@ -187,39 +190,8 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		doc.submit()
 		return doc
 
-	def _make_active_cs(
-		self,
-		contract_name: str,
-		service_type: str,
-		category: str,
-		*,
-		billing_basis: str = "Flat Rate",
-		activation_date: str = "2026-01-01",
-		meter_id: str | None = None,
-		initial_reading: float = 0.0,
-		meter_max_reading: float = 0.0,
-	):
-		cs = frappe.get_doc(
-			{
-				"doctype": "Contract Service",
-				"service_contract": contract_name,
-				"service_type": service_type,
-				"service_category": category,
-				"billing_basis": billing_basis,
-				"start_date": activation_date,
-				"meter_id": meter_id,
-				"initial_reading": initial_reading,
-				"meter_max_reading": meter_max_reading,
-			}
-		).insert()
-		activate_service(
-			cs.name,
-			activation_date=activation_date,
-			meter_id=meter_id,
-			initial_reading=initial_reading,
-			meter_max_reading=meter_max_reading,
-		)
-		return frappe.get_doc("Contract Service", cs.name)
+	def _get_service(self, contract_name, service_type):
+		return frappe.get_doc("Contract Service", {"service_contract": contract_name, "service_type": service_type})
 
 	def _make_user_with_role(self, role_name: str) -> str:
 		email = f"billing_{role_name.lower().replace(' ', '_')}_{self.tag.lower()}@example.com"
@@ -258,11 +230,11 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		self.assertEqual(frappe.db.get_value("DocType", "Debt Ledger Entry", "module"), "Collections")
 		sub = self._make_subscriber()
 		prem = self._make_premises()
-		contract = self._make_contract(sub, prem)
 		st = self._make_service_type(f"ST-DLE-{self.tag}")
-		cat = self._make_category(st, f"Cat-DLE-{self.tag}")
+		cat = self._make_category("DLE", (st, "Flat Rate"))
 		self._make_service_rate(service_type=st, service_category=cat, flat_rate_price=100, effective_from="2026-01-01")
-		cs = self._make_active_cs(contract.name, st, cat, activation_date="2026-01-01")
+		contract = self._make_contract(sub, prem, cat)
+		cs = self._get_service(contract.name, st)
 		ct = frappe.get_doc({
 			"doctype": "Service Charge Type",
 			"charge_name": f"Unauthorized Connection {self.tag}",
@@ -362,13 +334,13 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		# Check active Metered Contract Service blocks setting reading_window_days = 0
 		sub = self._make_subscriber()
 		prem = self._make_premises()
-		contract = self._make_contract(sub, prem, "2026-11-01")
 		st_m = self._make_service_type("WaterMeter", modalities="Both")
-		cat_m = self._make_category(st_m, "MeteredCat")
-		cs_m = self._make_active_cs(
-			contract.name, st_m, cat_m, billing_basis="Metered", activation_date="2026-11-01", meter_id=f"M-{self.tag}"
-		)
-		self.assertEqual(cs_m.status, "Active")
+		cat_m = self._make_category("MeteredCat", (st_m, "Metered"))
+		self._make_service_rate(service_type=st_m, service_category=cat_m, billing_basis="Metered", fixed_charge=100)
+		contract = self._make_contract(sub, prem, cat_m, "2026-11-01")
+		cs_m = self._get_service(contract.name, st_m)
+		activate_service(cs_m.name, "2026-11-01", meter_id=f"M-{self.tag}")
+		self.assertEqual(cs_m.reload().status, "Active")
 
 		settings.reading_window_days = 0
 		with self.assertRaises(frappe.ValidationError):
@@ -416,9 +388,8 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		self._isolate_cycle_timeline()
 		sub = self._make_subscriber()
 		prem = self._make_premises()
-		contract = self._make_contract(sub, prem, "2026-11-01")
 		st = self._make_service_type("WaterR", modalities="Both")
-		cat = self._make_category(st, "MeteredR")
+		cat = self._make_category("MeteredR", (st, "Metered"))
 		self._make_service_rate(
 			service_type=st,
 			service_category=cat,
@@ -429,16 +400,11 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 			metered_calculation_method="Progressive Tiered",
 			ranges=[{"from_unit": 10, "to_unit": 0, "price_per_unit": 5}],
 		)
-		cs = self._make_active_cs(
-			contract.name,
-			st,
-			cat,
-			billing_basis="Metered",
-			activation_date="2026-11-01",
-			meter_id=f"MR-{self.tag}",
-			initial_reading=9950,
-			meter_max_reading=10000,
-		)
+		contract = self._make_contract(sub, prem, cat, "2026-11-01")
+		cs = self._get_service(contract.name, st)
+		activate_service(cs.name, "2026-11-01", meter_id=f"MR-{self.tag}",
+			initial_reading=9950, meter_max_reading=10000)
+		cs.reload()
 
 		fy = self._ensure_billing_year(2026)
 		cycle = frappe.get_doc(
@@ -571,8 +537,6 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		sub = self._make_subscriber(birth_date="1950-01-01")
 		prem1 = self._make_premises()
 		prem2 = self._make_premises()
-		c1 = self._make_contract(sub, prem1, "2026-11-01")
-		c2 = self._make_contract(sub, prem2, "2026-11-01")
 
 		st_water = self._make_service_type(
 			"WaterA1",
@@ -581,7 +545,7 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 			threshold=10,
 			effective_from="2026-11-01",
 		)
-		cat_water = self._make_category(st_water, "DomA1")
+		cat_water = self._make_category("DomA1", (st_water, "Flat Rate"))
 		# Controlled policy revision mid-November (Nov 16 -> Prorate)
 		record_controlled_historical_policy_revision(
 			st_water,
@@ -593,9 +557,9 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		)
 
 		st_sewer = self._make_service_type("SewerA1", allow_discounts=0, incomplete_policy="Full Charge")
-		cat_sewer = self._make_category(st_sewer, "SewerCatA1")
+		cat_mixed = self._make_category("MixedA1", (st_water, "Metered"), (st_sewer, "Flat Rate"))
 
-		std_rate = self._make_service_rate(
+		self._make_service_rate(
 			service_type=st_water,
 			service_category=cat_water,
 			billing_basis="Flat Rate",
@@ -619,13 +583,14 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 
 		self._make_service_rate(
 			service_type=st_sewer,
-			service_category=cat_sewer,
+			service_category=cat_mixed,
 			billing_basis="Flat Rate",
 			effective_from="2026-11-01",
 			flat_rate_price=80,
 		)
 
-		cs1 = self._make_active_cs(c1.name, st_water, cat_water, billing_basis="Flat Rate", activation_date="2026-11-01")
+		c1 = self._make_contract(sub, prem1, cat_water, "2026-11-01")
+		cs1 = self._get_service(c1.name, st_water)
 		# Individual rate overrides Standard rate on c1 -> L 360.00
 		indiv_rate = self._make_service_rate(
 			rate_scope="Individual",
@@ -635,11 +600,8 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 			effective_from="2026-11-01",
 			flat_rate_price=360,
 		)
-		# Concurrent Metered rate on same key allowed cleanly
-		self._make_service_rate(
-			rate_scope="Standard",
+		metered_rate = dict(
 			service_type=st_water,
-			service_category=cat_water,
 			billing_basis="Metered",
 			effective_from="2026-11-01",
 			fixed_charge=100,
@@ -647,12 +609,15 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 			metered_calculation_method="Block Reached",
 			ranges=[{"from_unit": 10, "to_unit": 20, "price_per_unit": 5}, {"from_unit": 20, "to_unit": 0, "price_per_unit": 12}],
 		)
+		# Standard tariff modalities can coexist for the same category and type.
+		self._make_service_rate(service_category=cat_water, **metered_rate)
+		self._make_service_rate(service_category=cat_mixed, **metered_rate)
 
-		# C2 has Flat Rate Sewer (80, allow_discounts=0) + Metered Water (no reading yet -> sibling pending!)
-		self._make_active_cs(c2.name, st_sewer, cat_sewer, billing_basis="Flat Rate", activation_date="2026-11-01")
-		cs2_m = self._make_active_cs(
-			c2.name, st_water, cat_water, billing_basis="Metered", activation_date="2026-11-01", meter_id=f"MA2-{self.tag}"
-		)
+		# The second contract has non-discountable sewer and metered water without a reading yet.
+		c2 = self._make_contract(sub, prem2, cat_mixed, "2026-11-01")
+		cs2_m = self._get_service(c2.name, st_water)
+		activate_service(cs2_m.name, "2026-11-01", meter_id=f"MA2-{self.tag}")
+		cs2_m.reload()
 
 		# General Fixed Amount L 50 discount rule
 		frappe.get_doc(
@@ -670,9 +635,9 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		# Unrelated subscriber billed cleanly even while C2 lacks reading
 		sub_other = self._make_subscriber(birth_date="1990-01-01")
 		prem_other = self._make_premises()
-		c_other = self._make_contract(sub_other, prem_other, "2026-11-01")
-		# Activate Nov 10 (21 active days across A1 split: 6 days MinThreshold>=10 -> 6/21*300 = 85.71, 15 days Prorate -> 15/30*300 = 150.00 -> 235.71 gross - 50 = 185.71)
-		self._make_active_cs(c_other.name, st_water, cat_water, billing_basis="Flat Rate", activation_date="2026-11-10")
+		# With service beginning November 10, the first six days use the threshold
+		# policy and the last fifteen use proportional billing.
+		c_other = self._make_contract(sub_other, prem_other, cat_water, "2026-11-10")
 
 		fy = self._ensure_billing_year(2026)
 		cycle = frappe.get_doc(
@@ -768,17 +733,33 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		type_e = self._make_service_type("Eligible")
 		type_n = self._make_service_type("Ineligible", allow_discounts=0)
 		contracts = []
+		from qota.service_management.doctype.service_charge_type.service_charge_type import get_native_charge_type
+
+		type_delayed = self._make_service_type("Delayed eligible", requires_connection_charge=1)
+		frappe.get_doc({
+			"doctype": "Service Charge Rate", "charge_type": get_native_charge_type("Connection"),
+			"scope": "Service Type", "service_type": type_delayed, "effective_from": "2026-01-01", "amount": 0,
+		}).insert().submit()
 		for label, contract_start, eligible, ineligible in (
 			("A", start, 30, 170), ("B", start, 80, 0),
 			("C", "2026-10-30", 100, 0), ("D", start, 100, 0), ("E", start, 100, 0),
 		):
-			contract = self._make_contract(subscriber, self._make_premises(), contract_start)
+			eligible_type = type_delayed if label == "C" else type_e
+			prices = {eligible_type: eligible}
+			if ineligible:
+				prices[type_n] = ineligible
+			category = self._make_category(label, *((st, "Flat Rate") for st in prices))
+			for st, price in prices.items():
+				self._make_service_rate(service_type=st, service_category=category, flat_rate_price=price)
+			contract = self._make_contract(subscriber, self._make_premises(), category, contract_start)
 			contracts.append(contract.name)
-			for st, price in ((type_e, eligible), (type_n, ineligible)):
-				if price:
-					category = self._make_category(st, label)
-					self._make_service_rate(service_type=st, service_category=category, flat_rate_price=price)
-					self._make_active_cs(contract.name, st, category, activation_date=start)
+			if label == "C":
+				service = self._get_service(contract.name, eligible_type)
+				frappe.get_doc({
+					"doctype": "Connection Bill", "service_contract": contract.name,
+					"contract_service": service.name, "posting_date": start,
+				}).insert().submit()
+				activate_service(service.name, start)
 		def add_rule(label, fixed):
 			return frappe.get_doc(dict(doctype="Discount Rule", discount_name=f"{label}-{self.tag}",
 			                           condition_type="All Subscribers", application_scope="General", is_active=1,
@@ -821,12 +802,12 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		from qota.common.money import get_currency_quantum
 		from qota.billing.engine import compute_discount_totals
 		from decimal import Decimal
-		contract = self._make_contract(self._make_subscriber(), self._make_premises())
-		other = self._make_contract(self._make_subscriber(), self._make_premises())
-		st = self._make_service_type(f"ST-ORG-{self.tag}")
-		cat = self._make_category(st, f"Cat-ORG-{self.tag}")
+		st = self._make_service_type("Origin")
+		cat = self._make_category("Origin", (st, "Flat Rate"))
 		self._make_service_rate(service_type=st, service_category=cat, flat_rate_price=100, effective_from="2026-01-01")
-		cs = self._make_active_cs(contract.name, st, cat, activation_date="2026-01-01")
+		contract = self._make_contract(self._make_subscriber(), self._make_premises(), cat)
+		other = self._make_contract(self._make_subscriber(), self._make_premises(), cat)
+		cs = self._get_service(contract.name, st)
 		ct = frappe.get_doc({
 			"doctype": "Service Charge Type",
 			"charge_name": f"Origin Fine {self.tag}",
@@ -906,7 +887,10 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 	def test_annual_projection_preserves_currency_precision(self):
 		from qota.billing.utils import get_annual_payment_projection
 
-		contract = self._make_contract(self._make_subscriber(), self._make_premises())
+		st = self._make_service_type("Annual")
+		cat = self._make_category("Annual", (st, "Flat Rate"))
+		self._make_service_rate(service_type=st, service_category=cat, flat_rate_price=1.231)
+		contract = self._make_contract(self._make_subscriber(), self._make_premises(), cat)
 		year = self._ensure_billing_year(2026)
 		frappe.db.set_single_value("Billing Settings", "default_currency", "KWD")
 		with patch("qota.billing.utils.build_contract_bill_payload", return_value={"grand_total": 1.231}):

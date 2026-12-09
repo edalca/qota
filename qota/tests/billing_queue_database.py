@@ -14,6 +14,7 @@ from rq import Queue, SimpleWorker
 
 from qota.billing import tasks
 from qota.billing.utils import generate_bills_for_periods
+from qota.service_management.doctype.contract_service.contract_service import activate_service
 from qota.tests import consolidated_billing_database as fixtures
 
 
@@ -58,14 +59,17 @@ class BillingQueueTests(unittest.TestCase):
 			fx._ensure_billing_year(second_start.year)
 		cs_by_basis = {}
 		for basis in ("Flat Rate", "Metered"):
-			contract = fx._make_contract(fx._make_subscriber(), fx._make_premises(), str(first_start))
 			st = fx._make_service_type(basis, effective_from=str(first_start))
-			cat = fx._make_category(st, basis)
+			cat = fx._make_category(basis, (st, basis))
 			fx._make_service_rate(service_type=st, service_category=cat, billing_basis=basis,
 			                      effective_from=str(first_start), flat_rate_price=100, fixed_charge=100,
 			                      ranges=[{"from_unit":0, "to_unit":0, "price_per_unit":2}] if basis=="Metered" else [])
-			cs_by_basis[basis] = fx._make_active_cs(contract.name, st, cat, billing_basis=basis,
-			                                       activation_date=str(first_start), meter_id="M" if basis=="Metered" else None)
+			contract = fx._make_contract(fx._make_subscriber(), fx._make_premises(), cat, str(first_start))
+			service = fx._get_service(contract.name, st)
+			if basis == "Metered":
+				activate_service(service.name, str(first_start), meter_id="M")
+				service.reload()
+			cs_by_basis[basis] = service
 		first = frappe.get_doc(dict(doctype="Billing Cycle", fiscal_year=year, fiscal_month=first_start.strftime("%B"),
 		                            billing_basis="All", start_date=first_start, end_date=first_end, posting_date=now)).insert()
 		frappe.db.commit()
@@ -101,6 +105,10 @@ class BillingQueueTests(unittest.TestCase):
 				frappe.get_doc({
 					"doctype": "Monthly Bill",
 					"billing_cycle": cycles[1].name,
+					"fiscal_year": fx._ensure_billing_year(second_start.year),
+					"fiscal_month": second_start.strftime("%B"),
+					"start_date": second_start,
+					"end_date": last_end,
 					"service_contract": meter.service_contract,
 					"posting_date": now,
 				}).insert()

@@ -54,7 +54,7 @@ from qota.common.events import (
 	unregister_domain_event_subscriber,
 )
 from qota.service_management.contract_closure import evaluate_contract_closure
-from qota.service_management.doctype.contract_service.contract_service import activate_service
+from qota.service_management.doctype.contract_service.contract_service import activate_service, update_pending_service
 from qota.service_management.doctype.service_status_cycle.service_status_cycle import (
 	evaluate_service_suspension_eligibility,
 	execute_reconnection,
@@ -120,8 +120,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		service_type = self._make_service_type("FlatReview")
 		category = self._make_category("FlatReview", service_type.name)
 		self._make_recurring_rate(service_type.name, category.name, 1200)
-		contract = self._make_contract()
-		self._make_contract_service(contract.name, service_type.name, category.name)
+		contract = self._make_contract(category.name)
 		_bill, debt = self._make_bill(contract.name, 2026, "January", "2026-01-01", "2026-01-31")
 		refinancing = frappe.get_doc({
 			"doctype": "Debt Refinancing",
@@ -181,8 +180,8 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		st = self._make_service_type("AutomaticAdvance")
 		cat = self._make_category("AutomaticAdvance", st.name)
 		self._make_recurring_rate(st.name, cat.name, 100)
-		contract = self._make_contract()
-		cs = self._make_contract_service(contract.name, st.name, cat.name)
+		contract = self._make_contract(cat.name)
+		cs = self._get_service(contract, st.name)
 		self._deposit_advance(contract.name, "2026-01-05")
 		_, fine = self._make_fine(contract.name, cs.name, 30)
 		sources = (
@@ -232,8 +231,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		service_type = self._make_service_type("AdjustmentReview")
 		category = self._make_category("AdjustmentReview", service_type.name)
 		self._make_recurring_rate(service_type.name, category.name, 120)
-		contract = self._make_contract()
-		self._make_contract_service(contract.name, service_type.name, category.name)
+		contract = self._make_contract(category.name)
 		_bill, debt = self._make_bill(contract.name, 2026, "January", "2026-01-01", "2026-01-31")
 		receipt = frappe.get_doc({
 			"doctype": "Payment Receipt", "service_contract": contract.name,
@@ -262,8 +260,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		service_type = self._make_service_type("PreviewReview")
 		category = self._make_category("PreviewReview", service_type.name)
 		self._make_recurring_rate(service_type.name, category.name, 120)
-		contract = self._make_contract()
-		self._make_contract_service(contract.name, service_type.name, category.name)
+		contract = self._make_contract(category.name)
 		_bill, debt = self._make_bill(contract.name, 2026, "January", "2026-01-01", "2026-01-31")
 		refinancing = frappe.get_doc({
 			"doctype": "Debt Refinancing",
@@ -292,17 +289,29 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 
 	def test_receipt_estimates_require_billable_services_and_sequential_periods(self):
 		payment_date = "2091-01-15"
-		contract = self._make_contract(start_date="2091-01-01")
+		service_type = self._make_service_type("ReceiptEstimates")
+		category = frappe.get_doc({
+			"doctype": "Service Category", "service_name": f"Receipt estimates {self.tag}",
+			"members": [{"service_type": service_type.name, "billing_basis": "Metered"}],
+		}).insert()
+		rate = self._make_recurring_rate(service_type.name, category.name, 150)
+		contract = self._make_contract(category.name, start_date="2091-01-01")
+		service = self._get_service(contract, service_type.name)
+		self.assertEqual(service.status, "Pending Activation")
 		self.assertEqual(get_monthly_advance_periods(contract.name, payment_date)["status"], "no_periods")
 		frappe.get_doc({
 			"doctype": "Billing Year", "year_name": 2091,
 			"start_date": "2091-01-01", "end_date": "2091-12-31",
 		}).insert()
+		self.assertEqual(get_monthly_advance_periods(contract.name, payment_date), {"status": "no_periods", "periods": []})
+		# Pre-assignment historical contracts had no Contract Service records.
+		frappe.db.savepoint("receipt_without_historical_assignments")
+		frappe.db.delete("Contract Service History", {"parent": service.name})
+		frappe.db.delete("Contract Service", {"name": service.name})
 		self.assertEqual(get_monthly_advance_periods(contract.name, payment_date)["status"], "no_services")
-		service_type = self._make_service_type("ReceiptEstimates")
-		category = self._make_category("ReceiptEstimates", service_type.name)
-		rate = self._make_recurring_rate(service_type.name, category.name, 150)
-		self._make_contract_service(contract.name, service_type.name, category.name, start_date="2091-01-01")
+		frappe.db.rollback(save_point="receipt_without_historical_assignments")
+		update_pending_service(service.name, billing_basis="Flat Rate")
+		activate_service(service.name, "2091-01-01")
 		# Represent an incomplete historical pricing catalog for an already active service.
 		frappe.db.savepoint("receipt_missing_rate")
 		frappe.db.set_value("Service Rate", rate.name, "docstatus", 2)
@@ -403,24 +412,16 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 			}
 		).insert(ignore_permissions=True)
 
-	def _make_contract(self, subscriber=None, premises=None, start_date="2026-01-01"):
+	def _make_contract(self, category, subscriber=None, premises=None, start_date="2026-01-01"):
 		sub = subscriber or self._make_subscriber()
 		prem = premises or self._make_premises()
-		c = frappe.get_doc(
-			{
-				"doctype": "Service Contract",
-				"name": f"SC-TEST-{uuid.uuid4().hex[:12]}",
-				"subscriber": sub.name,
-				"premises": prem.name,
-				"start_date": start_date,
-				"full_name": sub.full_name,
-				"docstatus": 1,
-				"status": "Active",
-			}
-		)
-		# Financial fixtures also cover an active historical contract before service assignment.
-		c.db_insert()
-		return c
+		return frappe.get_doc({
+			"doctype": "Service Contract", "subscriber": sub.name, "premises": prem.name,
+			"service_category": category, "start_date": start_date,
+		}).insert().submit()
+
+	def _get_service(self, contract, service_type):
+		return frappe.get_doc("Contract Service", {"service_contract": contract.name, "service_type": service_type})
 
 	def _make_service_type(self, suffix, **overrides):
 		payload = {
@@ -509,26 +510,6 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		).insert(ignore_permissions=True)
 		rate.submit()
 		return rate
-
-	def _make_contract_service(self, contract_name, st_name, cat_name, start_date="2026-01-01"):
-		if not frappe.db.get_value("Service Contract", contract_name, "service_category"):
-			frappe.db.set_value("Service Contract", contract_name, "service_category", cat_name)
-		self.assertEqual(frappe.db.get_value("Service Contract", contract_name, "service_category"), cat_name)
-		cs = frappe.get_doc(
-			{
-				"doctype": "Contract Service",
-				"service_contract": contract_name,
-				"service_type": st_name,
-				"service_category": cat_name,
-				"billing_basis": "Flat Rate",
-				"start_date": start_date,
-			}
-		)
-		cs.flags._contract_assignment = True
-		cs.insert(ignore_permissions=True)
-		activate_service(cs.name, start_date)
-		cs.reload()
-		return cs
 
 	def _advance_selection(self, contract, payment_date):
 		year = getdate(payment_date).year
@@ -657,8 +638,8 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		st = self._make_service_type("Pay")
 		cat = self._make_category("Pay", st.name)
 		self._make_recurring_rate(st.name, cat.name, 100)
-		c = self._make_contract()
-		cs = self._make_contract_service(c.name, st.name, cat.name)
+		c = self._make_contract(cat.name)
+		cs = self._get_service(c, st.name)
 
 		_mb1, dle1 = self._make_bill(c.name, 2026, "January", "2026-01-01", "2026-01-31", due_date="2026-02-15")
 		_mb2, dle2 = self._make_bill(c.name, 2026, "February", "2026-02-01", "2026-02-28", due_date="2026-03-15")
@@ -766,11 +747,10 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		st = self._make_service_type("Adv")
 		cat = self._make_category("Adv", st.name)
 		self._make_recurring_rate(st.name, cat.name, 100, effective_from="2026-01-01")
-		c1 = self._make_contract(start_date="2026-02-01")
-		cs1 = self._make_contract_service(c1.name, st.name, cat.name, start_date="2026-02-01")
+		c1 = self._make_contract(cat.name, start_date="2026-02-01")
+		cs1 = self._get_service(c1, st.name)
 		# Second contract belonging to DIFFERENT subscriber with pending debt
-		c2 = self._make_contract(start_date="2026-01-01")
-		cs2 = self._make_contract_service(c2.name, st.name, cat.name)
+		c2 = self._make_contract(cat.name, start_date="2026-01-01")
 		_c2_mb, c2_dle = self._make_bill(c2.name, 2026, "January", "2026-01-01", "2026-01-31")
 
 		pr_a1 = self._deposit_advance(c1.name, "2026-01-05")
@@ -926,8 +906,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		service_type = self._make_service_type("ManualCredit")
 		category = self._make_category("ManualCredit", service_type.name)
 		self._make_recurring_rate(service_type.name, category.name, 100)
-		contract = self._make_contract()
-		self._make_contract_service(contract.name, service_type.name, category.name)
+		contract = self._make_contract(category.name)
 		_, first = self._make_bill(contract.name, 2026, "January", "2026-01-01", "2026-01-31")
 		deposit = self._deposit_advance(contract.name, "2026-02-01")
 		self._balance_operation(contract.name, "Conversion", 100).submit()
@@ -975,10 +954,9 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		category = self._make_category("BalanceTransfers", service_type.name)
 		self._make_recurring_rate(service_type.name, category.name, 100)
 		subscriber = self._make_subscriber()
-		source = self._make_contract(subscriber=subscriber)
-		same_owner = self._make_contract(subscriber=subscriber)
-		other_owner = self._make_contract()
-		self._make_contract_service(source.name, service_type.name, category.name)
+		source = self._make_contract(category.name, subscriber=subscriber)
+		same_owner = self._make_contract(category.name, subscriber=subscriber)
+		other_owner = self._make_contract(category.name)
 		deposit = self._deposit_advance(source.name, "2026-01-04")
 		self._balance_operation(source.name, "Conversion", 40).submit()
 		with self.assertRaisesRegex(frappe.ValidationError, "transfers are disabled"):
@@ -1025,8 +1003,8 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		service_type = self._make_service_type("HistoricalApplication")
 		category = self._make_category("HistoricalApplication", service_type.name)
 		self._make_recurring_rate(service_type.name, category.name, 100)
-		contract = self._make_contract()
-		service = self._make_contract_service(contract.name, service_type.name, category.name)
+		contract = self._make_contract(category.name)
+		service = self._get_service(contract, service_type.name)
 		deposit = self._deposit_advance(contract.name, "2026-01-05")
 		_, debt = self._make_fine(contract.name, service.name, 30)
 		lot = frappe.db.get_value("Advance Ledger Entry", {"reference_name": deposit.name}, "name")
@@ -1068,8 +1046,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		st = self._make_service_type("Res")
 		cat = self._make_category("Res", st.name)
 		self._make_recurring_rate(st.name, cat.name, 6000)
-		c = self._make_contract()
-		self._make_contract_service(c.name, st.name, cat.name)
+		c = self._make_contract(cat.name)
 
 		_mb1, dle1 = self._make_bill(c.name, 2026, "January", "2026-01-01", "2026-01-31")
 		_mb2, dle2 = self._make_bill(c.name, 2026, "February", "2026-02-01", "2026-02-28")
@@ -1225,8 +1202,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		st = self._make_service_type("Ref")
 		cat = self._make_category("Ref", st.name)
 		self._make_recurring_rate(st.name, cat.name, 500)
-		c = self._make_contract()
-		self._make_contract_service(c.name, st.name, cat.name)
+		c = self._make_contract(cat.name)
 		_mb1, dle1 = self._make_bill(c.name, 2026, "January", "2026-01-01", "2026-01-31")
 		_mb2, dle2 = self._make_bill(c.name, 2026, "February", "2026-02-01", "2026-02-28")
 
@@ -1286,8 +1262,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		st = self._make_service_type("Early")
 		cat = self._make_category("Early", st.name)
 		self._make_recurring_rate(st.name, cat.name, 1200)
-		c = self._make_contract()
-		self._make_contract_service(c.name, st.name, cat.name)
+		c = self._make_contract(cat.name)
 		_mb, dle1 = self._make_bill(c.name, 2026, "January", "2026-01-01", "2026-01-31")
 		self._deposit_advance(c.name, "2026-02-01")
 		self._deposit_advance(c.name, "2026-02-02")
@@ -1429,8 +1404,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		st = self._make_service_type("Restr")
 		cat = self._make_category("Restr", st.name)
 		self._make_recurring_rate(st.name, cat.name, 1000)
-		c = self._make_contract()
-		self._make_contract_service(c.name, st.name, cat.name)
+		c = self._make_contract(cat.name)
 		_mb1, dle1 = self._make_bill(c.name, 2026, "January", "2026-01-01", "2026-01-31")
 		_mb2, dle2 = self._make_bill(c.name, 2026, "February", "2026-02-01", "2026-02-28")
 
@@ -1557,8 +1531,8 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		)
 		cat = self._make_category("GovInt", st.name)
 		self._make_recurring_rate(st.name, cat.name, 100)
-		c = self._make_contract()
-		cs = self._make_contract_service(c.name, st.name, cat.name)
+		c = self._make_contract(cat.name)
+		cs = self._get_service(c, st.name)
 		_mb1, dle1 = self._make_bill(c.name, 2026, "January", "2026-01-01", "2026-01-31", due_date="2026-02-10")
 
 		# Schedule suspension on Monday 2026-02-16
@@ -1681,9 +1655,8 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		# Service B: Exempt (enable_late_payment_charges=0) on SAME consolidated bill!
 		self._make_recurring_rate(st_b.name, cat_a.name, 100)
 
-		c = self._make_contract()
-		cs_a = self._make_contract_service(c.name, st_a.name, cat_a.name)
-		_cs_b = self._make_contract_service(c.name, st_b.name, cat_a.name)
+		c = self._make_contract(cat_a.name)
+		cs_a = self._get_service(c, st_a.name)
 
 		mb, dle_mb = self._make_bill(c.name, 2026, "January", "2026-01-01", "2026-01-31", due_date="2026-02-10")
 		self.assertEqual(flt(mb.grand_total), 300.0)
@@ -1753,8 +1726,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		self._make_recurring_rate(st.name, category.name, 100)
 		self._make_charge_rate(st.late_payment_charge_type, 3, calculation_mode="Daily Fixed Amount",
 			scope="Service Type", service_type=st.name)
-		contract = self._make_contract()
-		self._make_contract_service(contract.name, st.name, category.name)
+		contract = self._make_contract(category.name)
 		self._deposit_advance(contract.name, "2026-01-05")
 		self._deposit_advance(contract.name, "2026-01-06")
 		with patch("qota.billing.doctype.service_charge.service_charge.local_today", return_value=date(2026, 2, 20)):
@@ -1773,8 +1745,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		st = self._make_service_type("Adj")
 		cat = self._make_category("Adj", st.name)
 		self._make_recurring_rate(st.name, cat.name, 100)
-		c = self._make_contract()
-		self._make_contract_service(c.name, st.name, cat.name)
+		c = self._make_contract(cat.name)
 		_mb, dle = self._make_bill(c.name, 2026, "January", "2026-01-01", "2026-01-31")
 
 		pr = frappe.get_doc(
@@ -1848,8 +1819,8 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		st = self._make_service_type("CredPart")
 		cat = self._make_category("CredPart", st.name)
 		self._make_recurring_rate(st.name, cat.name, 200)
-		c = self._make_contract()
-		cs = self._make_contract_service(c.name, st.name, cat.name)
+		c = self._make_contract(cat.name)
+		cs = self._get_service(c, st.name)
 
 		_mb1, dle_bill = self._make_bill(c.name, 2026, "January", "2026-01-01", "2026-01-31", due_date="2026-02-15")
 		_sc, dle_fine = self._make_fine(c.name, cs.name, 100)

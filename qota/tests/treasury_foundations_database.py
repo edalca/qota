@@ -95,8 +95,10 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 				"first_name": f"Test {label}",
 				"enabled": 1,
 				"user_type": "System User",
+				"send_welcome_email": 0,
 			}
 		)
+		user_doc.flags.no_welcome_email = True
 		user_doc.flags.ignore_permissions = True
 		user_doc.insert(ignore_permissions=True)
 		for role in roles:
@@ -1161,80 +1163,27 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 		cs.enable_change_calculation = 0
 		cs.save(ignore_permissions=True)
 
-		sub = frappe.get_doc(
-			{
-				"doctype": "Subscriber",
-				"name": f"SUB-TRE-{self.tag}",
-				"full_name": "Treasury Autonomy Subscriber",
-				"primary_phone": "91234567",
-				"primary_phone_region": "HN",
-				"primary_phone_national": "91234567",
-				"primary_phone_e164": "+50491234567",
-			}
-		)
-		sub.db_insert()
-		contract_name = f"SC-TRE-{self.tag}"
-		frappe.get_doc(
-			{
-				"doctype": "Service Contract",
-				"name": contract_name,
-				"docstatus": 1,
-				"subscriber": sub.name,
-				"status": "Active",
-				"start_date": "2026-01-01",
-			}
-		).db_insert()
-		year_name = "2026"
-		if not frappe.db.exists("Billing Year", year_name):
-			frappe.get_doc({"doctype": "Billing Year", "name": year_name, "year_name": year_name}).db_insert()
+		from qota.tests.collections_concurrency_database import CollectionsConcurrencyDatabaseTests
 
-		def make_debt(month_num: int, amount: float = 150.0) -> str:
+		fixtures = CollectionsConcurrencyDatabaseTests
+		contract, _, _ = fixtures._make_contract_with_service(self, 150, commit=False)
+		contract_name = contract.name
+
+		def make_debt(month_num):
 			start = date(2026, month_num, 1)
 			end = date(2026, month_num, monthrange(2026, month_num)[1])
-			bill_name = f"MB-TRE-{month_num}-{self.tag}"
-			frappe.get_doc(
-				{
-					"doctype": "Monthly Bill",
-					"name": bill_name,
-					"service_contract": contract_name,
-					"docstatus": 1,
-					"grand_total": amount,
-					"fiscal_month": month_name[month_num],
-					"fiscal_year": year_name,
-					"start_date": start,
-					"end_date": end,
-					"posting_date": start,
-					"status": "Unpaid",
-				}
-			).db_insert()
-			dle_name = f"DLE-TRE-{month_num}-{self.tag}"
-			frappe.get_doc(
-				{
-					"doctype": "Debt Ledger Entry",
-					"name": dle_name,
-					"service_contract": contract_name,
-					"entry_type": "Monthly Fee",
-					"billing_period": f"{month_num:02d}-2026",
-					"due_date": end + timedelta(days=1),
-					"amount": amount,
-					"outstanding_amount": amount,
-					"paid_amount": 0,
-					"status": "Unpaid",
-					"reference_doctype": "Monthly Bill",
-					"reference_name": bill_name,
-				}
-			).db_insert()
-			return dle_name
+			_, debt = fixtures._make_monthly_dle(
+				self, contract_name, month_name[month_num], start, end, end + timedelta(days=1), commit=False,
+			)
+			return debt
 
 		# 1. Submit Payment Receipt while enable_treasury == 0 -> succeeds, 0 TLE rows.
 		self.assertFalse(is_treasury_enabled())
-		dle1 = make_debt(1, 150.0)
+		dle1 = make_debt(1)
 		pr1 = frappe.get_doc(
 			{
 				"doctype": "Payment Receipt",
 				"service_contract": contract_name,
-				"subscriber": sub.name,
-				"full_name": sub.full_name,
 				"payment_date": "2026-02-10",
 				"mode_of_payment": "Cash",
 				"payment_items": [
@@ -1247,9 +1196,7 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 				],
 			}
 		)
-		pr1.flags.ignore_links = True
-		pr1.insert(ignore_permissions=True)
-		pr1.submit()
+		pr1.insert().submit()
 		self.assertEqual(pr1.docstatus, 1)
 		self.assertEqual(frappe.db.count("Treasury Ledger Entry"), 0)
 
@@ -1266,13 +1213,12 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 		self.assertEqual(tle_after_ob, 1)
 
 		frappe.set_user("Administrator")
-		dle2 = make_debt(2, 150.0)
+		dle2 = make_debt(2)
+		frappe.set_user(cashier)
 		pr2_blocked = frappe.get_doc(
 			{
 				"doctype": "Payment Receipt",
 				"service_contract": contract_name,
-				"subscriber": sub.name,
-				"full_name": sub.full_name,
 				"payment_date": "2026-03-10",
 				"mode_of_payment": "Cash",
 				"payment_items": [
@@ -1285,17 +1231,14 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 				],
 			}
 		)
-		pr2_blocked.flags.ignore_links = True
-		pr2_blocked.insert(ignore_permissions=True)
-		with self.assertRaises(Exception):
-			pr2_blocked.submit()
+		with self.assertRaisesRegex(frappe.ValidationError, "Cash Session"):
+			pr2_blocked.insert()
+		self.assertFalse(frappe.db.exists("Payment Receipt", {"service_contract": contract_name, "docstatus": 0}))
 
-		frappe.set_user(cashier)
 		sess_res = open_cash_session(cp.name, counted_opening_cash=200)
 		sess = frappe.get_doc("Cash Session", sess_res["name"])
 
-		pr2 = frappe.get_doc("Payment Receipt", pr2_blocked.name)
-		pr2.submit()
+		pr2 = frappe.get_doc(pr2_blocked.as_dict()).insert().submit()
 		self.assertEqual(pr2.docstatus, 1)
 		self.assertEqual(pr2.cash_session, sess.name)
 		self.assertEqual(frappe.db.count("Treasury Ledger Entry"), tle_after_ob + 1)

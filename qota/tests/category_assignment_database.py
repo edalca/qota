@@ -86,6 +86,24 @@ class CategoryAssignmentTests(unittest.TestCase):
 			)
 		}
 
+	def test_submitted_contract_requires_lifecycle_operations_for_status_and_end_date(self):
+		service_type = self.service_type("Lifecycle")
+		category = self.category("Lifecycle", service_type)
+		self.rate(service_type, category.name)
+		contract = self.contract(category.name)
+		original_services = self.services(contract.name)
+		for field, value, message in (
+			("status", "Closed", "status cannot be modified directly"),
+			("end_date", self.now, "only be set through authorized contract closure"),
+		):
+			with self.subTest(field=field):
+				contract.set(field, value)
+				with self.assertRaisesRegex(frappe.ValidationError, message):
+					contract.save()
+				contract.reload()
+				self.assertEqual((contract.status, contract.end_date), ("Active", None))
+				self.assertEqual(self.services(contract.name), original_services)
+
 	def test_submission_activates_independently_and_rolls_back_missing_rate(self):
 		ready = self.service_type("Ready")
 		connection = self.service_type("Connection", requires_connection_charge=1)

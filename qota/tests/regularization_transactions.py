@@ -58,18 +58,12 @@ class RegularizationTransactions(unittest.TestCase):
 		}).insert()
 		contract = frappe.get_doc({
 			"doctype": "Service Contract", "subscriber": party, "premises": premises.name, "start_date": "2026-01-01",
+			"service_category": model.service_category,
 		}).insert().submit()
-		return contract, self.attach_service(contract.name, model)
-
-	def attach_service(self, contract, model):
-		from qota.service_management.doctype.contract_service.contract_service import activate_service
-
-		service = frappe.get_doc({
-			"doctype": "Contract Service", "service_contract": contract, "service_type": model.service_type,
-			"service_category": model.service_category, "billing_basis": "Flat Rate", "start_date": "2026-01-01",
-		}).insert()
-		activate_service(service.name, "2026-01-01")
-		return service
+		service = frappe.get_doc("Contract Service", {
+			"service_contract": contract.name, "service_type": model.service_type,
+		})
+		return contract, service
 
 	def assert_serialized(self, first, second):
 		frappe.db.commit()
@@ -593,16 +587,23 @@ class RegularizationTransactions(unittest.TestCase):
 	def test_one_economic_adjustment_carries_joint_increase_and_decrease_across_services(self):
 		import json
 
+		from qota.service_management.doctype.service_contract.service_contract import add_contract_service
+
 		contract, first, _type = self._make_contract_with_service(200)
 		_other, model, _other_type = self._make_contract_with_service(100)
-		second = self.attach_service(contract.name, model)
+		frappe.get_doc({
+			"doctype": "Service Rate", "rate_name": f"Additional service {self.tag}",
+			"rate_scope": "Individual", "service_type": model.service_type, "service_contract": contract.name,
+			"billing_basis": "Flat Rate", "effective_from": "2026-01-01", "flat_rate_price": 100,
+		}).insert().submit()
+		second = add_contract_service(contract.name, model.service_type, "2026-01-01", "Flat Rate")["name"]
 		bill, _debt = self._make_monthly_dle(contract.name)
 		op, preview = self.prepare_mode("Billing Adjustment", monthly_bill=bill, target_amount=325,
-			recalculate_bill=0, corrected_service_amounts=json.dumps({first.name: 250, second.name: 75}))
+			recalculate_bill=0, corrected_service_amounts=json.dumps({first.name: 250, second: 75}))
 		self.assertEqual(preview["ready"], 1)
 		details = json.loads(op.items[0].details)
 		self.assertEqual({key: Decimal(value) for key, value in details["corrected_service_nets"].items()},
-			{first.name: Decimal(250), second.name: Decimal(75)})
+			{first.name: Decimal(250), second: Decimal(75)})
 		op.submit()
 		charges = frappe.get_all("Debt Ledger Entry", filters={"reference_name": op.name}, pluck="amount")
 		self.assertEqual(charges, [25])
@@ -774,15 +775,15 @@ class RegularizationTransactions(unittest.TestCase):
 		from qota.billing.doctype.billing_regularization.billing_regularization import execute_regularization_contract
 		from qota.service_management.doctype.contract_service.contract_service import activate_service
 
-		seed_contract, seed_svc, service_type = self._make_contract_with_service(100, late_surcharge=late_surcharge)
+		seed_contract, _seed_svc, service_type = self._make_contract_with_service(100, late_surcharge=late_surcharge)
 		party = frappe.db.get_value("Service Contract", seed_contract.name, "subscriber")
 		premises = frappe.get_doc({
 			"doctype": "Premises", "sector": f"Met-{self.tag}", "block": uuid4().hex[:6], "house_number": "1",
 		}).insert()
-		contract = frappe.get_doc({
-			"doctype": "Service Contract", "subscriber": party, "premises": premises.name, "start_date": "2026-01-01",
-		}).insert().submit()
-		cat_name = seed_svc.service_category
+		cat_name = frappe.get_doc({
+			"doctype": "Service Category", "service_name": f"Metered {self.tag}",
+			"members": [{"service_type": service_type.name, "billing_basis": "Metered"}],
+		}).insert().name
 		frappe.get_doc({
 			"doctype": "Service Rate", "rate_name": f"MetBase-{self.tag}", "rate_scope": "Standard",
 			"service_type": service_type.name, "service_category": cat_name, "billing_basis": "Metered",
@@ -790,12 +791,13 @@ class RegularizationTransactions(unittest.TestCase):
 			"metered_calculation_method": "Progressive Tiered",
 			"ranges": [{"from_unit": 0, "to_unit": 0, "price_per_unit": 10}],
 		}).insert().submit()
-		cs = frappe.get_doc({
-			"doctype": "Contract Service", "service_contract": contract.name, "service_type": service_type.name,
-			"service_category": cat_name, "billing_basis": "Metered", "start_date": "2026-01-01",
-			"meter_id": f"MTR-{self.tag}", "meter_initial_reading": 0,
-		}).insert()
-		activate_service(cs.name, "2026-01-01")
+		contract = frappe.get_doc({
+			"doctype": "Service Contract", "subscriber": party, "premises": premises.name, "start_date": "2026-01-01",
+			"service_category": cat_name,
+		}).insert().submit()
+		cs = frappe.get_doc("Contract Service", {"service_contract": contract.name, "service_type": service_type.name})
+		activate_service(cs.name, "2026-01-01", meter_id=f"MTR-{self.tag}", initial_reading=0)
+		cs.reload()
 
 		periods = [
 			("January", "2026-01-01", "2026-01-31", "2026-02-10", 10),

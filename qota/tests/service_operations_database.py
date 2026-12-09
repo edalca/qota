@@ -28,7 +28,7 @@ from qota.service_management.doctype.service_charge_type.service_charge_type imp
 )
 from qota.billing.engine import resolve_rate_for_day
 from qota.service_management.contract_closure import evaluate_contract_closure
-from qota.service_management.doctype.service_contract.service_contract import terminate_service
+from qota.service_management.doctype.service_contract.service_contract import add_contract_service, terminate_service
 from qota.service_management.doctype.contract_service.contract_service import (
 	activate_service,
 )
@@ -71,7 +71,6 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		self.tag = uuid.uuid4().hex[:8]
 		frappe.db.set_single_value("Billing Settings", "cycle_start_day", 1)
 		frappe.db.set_single_value("Billing Settings", "days_until_due", 15)
-		frappe.db.set_single_value("Billing Settings", "grace_period", 0)
 		frappe.db.set_single_value("Billing Settings", "reading_window_days", 5)
 		frappe.db.set_single_value("Billing Settings", "allow_connection_charge_modification", 0)
 		frappe.db.set_single_value("Billing Settings", "allow_reconnection_charge_modification", 0)
@@ -114,7 +113,7 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 			}
 		).insert(ignore_permissions=True)
 
-	def _make_contract(self, subscriber=None, premises=None, start_date="2026-01-01", service_category=None):
+	def _make_contract(self, service_category, subscriber=None, premises=None, start_date="2026-01-01"):
 		sub = subscriber or self._make_subscriber()
 		prem = premises or self._make_premises()
 		c = frappe.get_doc(
@@ -160,12 +159,15 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		payload.update(overrides)
 		return frappe.get_doc(payload).insert(ignore_permissions=True)
 
-	def _make_category(self, suffix, st_name):
+	def _make_category(self, suffix, *service_types, metered=()):
 		return frappe.get_doc(
 			{
 				"doctype": "Service Category",
 				"service_name": f"CAT-{suffix}-{self.tag}",
-				"members": [{"service_type": st_name, "billing_basis": "Flat Rate"}],
+				"members": [
+					{"service_type": st, "billing_basis": "Metered" if st in metered else "Flat Rate"}
+					for st in service_types
+				],
 				"is_active": 1,
 			}
 		).insert(ignore_permissions=True)
@@ -187,34 +189,8 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		r.submit()
 		return r
 
-	def _make_contract_service(
-		self,
-		contract_name,
-		st_name,
-		cat_name,
-		*,
-		basis="Flat Rate",
-		start_date="2026-01-01",
-		activate=True,
-		meter_id=None,
-	):
-		cs = frappe.get_doc(
-			{
-				"doctype": "Contract Service",
-				"service_contract": contract_name,
-				"service_type": st_name,
-				"service_category": cat_name,
-				"billing_basis": basis,
-				"start_date": start_date,
-				"meter_id": meter_id or (f"M-{uuid.uuid4().hex[:6]}" if basis == "Metered" else None),
-				"initial_reading": 0,
-				"meter_max_reading": 1000 if basis == "Metered" else 0,
-			}
-		).insert(ignore_permissions=True)
-		if activate:
-			activate_service(cs.name, activation_date=start_date)
-			cs.reload()
-		return cs
+	def _get_service(self, contract_name, service_type):
+		return frappe.get_doc("Contract Service", {"service_contract": contract_name, "service_type": service_type})
 
 	def _make_charge_type(self, name_suffix, category, allows_infraction=0):
 		return frappe.get_doc(
@@ -323,8 +299,8 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		st = self._make_service_type("SharedCategory")
 		category = self._make_category("SharedCategory", st.name)
 		rate = self._make_recurring_rate(st.name, category.name, price=175)
-		contract = self._make_contract()
-		service = self._make_contract_service(contract.name, st.name, category.name)
+		contract = self._make_contract(category.name)
+		service = self._get_service(contract.name, st.name)
 		self.assertEqual(category.meta.module, "Service Management")
 		self.assertEqual(service.service_category, category.name)
 		self.assertEqual(
@@ -358,8 +334,9 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 			requires_technical_reconnection=0,
 		)
 		cat = self._make_category("WeekdayCategory", st.name)
-		contract = self._make_contract()
-		service = self._make_contract_service(contract.name, st.name, cat.name)
+		self._make_recurring_rate(st.name, cat.name)
+		contract = self._make_contract(cat.name)
+		service = self._get_service(contract.name, st.name)
 
 		def suspend(order_date, scheduled_date):
 			cycle = frappe.get_doc(
@@ -459,26 +436,26 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		# Hierarchy: Service Category > Service Type > General
 		r_gen = self._make_charge_rate(conn_type, 1000, scope="General", effective_from="2026-01-01")
 		r_st = self._make_charge_rate(conn_type, 1200, scope="Service Type", service_type=st.name, effective_from="2026-01-01")
-		r_cat = self._make_charge_rate(conn_type, 1500, scope="Service Category", service_category=cat_a.name, effective_from="2026-01-01")
+		r_cat = self._make_charge_rate(conn_type, 1500, scope="Service Category", service_type=st.name, service_category=cat_a.name, effective_from="2026-01-01")
 
-		self.assertEqual(resolve_service_charge_rate(conn_type, "2026-02-01", service_category=cat_a.name).name, r_cat.name)
-		self.assertEqual(resolve_service_charge_rate(conn_type, "2026-02-01", service_category=cat_b.name).name, r_st.name)
+		self.assertEqual(resolve_service_charge_rate(conn_type, "2026-02-01", service_type=st.name, service_category=cat_a.name).name, r_cat.name)
+		self.assertEqual(resolve_service_charge_rate(conn_type, "2026-02-01", service_type=st.name, service_category=cat_b.name).name, r_st.name)
 		st_other = self._make_service_type("OtherRate")
 		self.assertEqual(resolve_service_charge_rate(conn_type, "2026-02-01", service_type=st_other.name).name, r_gen.name)
 
 		# Strictly ascending effective_from auto-closes previous rate; 0 is valid amount
 		r_cat2 = self._make_charge_rate(
-			conn_type, 0, scope="Service Category", service_category=cat_a.name, effective_from="2026-06-01"
+			conn_type, 0, scope="Service Category", service_type=st.name, service_category=cat_a.name, effective_from="2026-06-01"
 		)
 		r_cat.reload()
 		self.assertEqual(str(r_cat.effective_to), "2026-05-31")
 		self.assertEqual(r_cat.status, "Superseded")
-		self.assertEqual(resolve_service_charge_rate(conn_type, "2026-05-31", service_category=cat_a.name).name, r_cat.name)
-		self.assertEqual(resolve_service_charge_rate(conn_type, "2026-06-01", service_category=cat_a.name).amount, 0.0)
+		self.assertEqual(resolve_service_charge_rate(conn_type, "2026-05-31", service_type=st.name, service_category=cat_a.name).name, r_cat.name)
+		self.assertEqual(resolve_service_charge_rate(conn_type, "2026-06-01", service_type=st.name, service_category=cat_a.name).amount, 0.0)
 
 		with self.assertRaises(frappe.ValidationError):
 			self._make_charge_rate(
-				conn_type, 1800, scope="Service Category", service_category=cat_a.name, effective_from="2026-05-01"
+				conn_type, 1800, scope="Service Category", service_type=st.name, service_category=cat_a.name, effective_from="2026-05-01"
 			)
 
 		# Reconnection requires suspension_reason; Subscriber Request 0 valid
@@ -499,12 +476,12 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 
 		st_water = self._make_service_type("WaterConn", requires_connection_charge=1)
 		st_trash = self._make_service_type("TrashConn", requires_connection_charge=1)
-		cat_w = self._make_category("WaterC", st_water.name)
-		cat_t = self._make_category("TrashC", st_trash.name)
-
-		c = self._make_contract()
-		cs_w = self._make_contract_service(c.name, st_water.name, cat_w.name, activate=False)
-		cs_t = self._make_contract_service(c.name, st_trash.name, cat_t.name, activate=False)
+		category = self._make_category("Connections", st_water.name, st_trash.name)
+		self._make_recurring_rate(st_water.name, category.name)
+		self._make_recurring_rate(st_trash.name, category.name)
+		c = self._make_contract(category.name)
+		cs_w = self._get_service(c.name, st_water.name)
+		cs_t = self._get_service(c.name, st_trash.name)
 
 		# Direct activation blocked until Connection Bill paid
 		with self.assertRaisesRegex(frappe.ValidationError, "connection charge"):
@@ -642,15 +619,16 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 			allowed_suspension_weekdays=[{"weekday": "Monday"}, {"weekday": "Wednesday"}, {"weekday": "Friday"}],
 		)
 		st_t = self._make_service_type("Trash Arrears", min_overdue_monthly_count=2)
-		cat_w = self._make_category("WaterCat", st_w.name)
-		cat_t = self._make_category("TrashCat", st_t.name)
-		self._make_recurring_rate(st_w.name, cat_w.name, 100)
-		self._make_recurring_rate(st_t.name, cat_t.name, 50)
-
-		c = self._make_contract(start_date="2026-01-01")
-		cs_w = self._make_contract_service(c.name, st_w.name, cat_w.name, start_date="2026-01-01")
-		# Trash added only in March (NOT in Jan/Feb bills!)
-		cs_t = self._make_contract_service(c.name, st_t.name, cat_t.name, start_date="2026-03-01")
+		category = self._make_category("WaterCat", st_w.name)
+		self._make_recurring_rate(st_w.name, category.name, 100)
+		c = self._make_contract(category.name)
+		cs_w = self._get_service(c.name, st_w.name)
+		# A catalog addition leaves existing assignments untouched until the dated operation.
+		category.append("members", {"service_type": st_t.name, "billing_basis": "Flat Rate"})
+		category.save()
+		self._make_recurring_rate(st_t.name, category.name, 50)
+		add_contract_service(c.name, st_t.name, "2026-03-01")
+		cs_t = self._get_service(c.name, st_t.name)
 
 		mb_jan = self._make_cycle_and_bill(c.name, 2026, "January", "2026-01-01", "2026-01-31")
 		mb_feb = self._make_cycle_and_bill(c.name, 2026, "February", "2026-02-01", "2026-02-28")
@@ -709,8 +687,8 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		)
 		cat = self._make_category("CancelCat", st.name)
 		self._make_recurring_rate(st.name, cat.name, 100)
-		c = self._make_contract(start_date="2026-01-01")
-		cs = self._make_contract_service(c.name, st.name, cat.name, start_date="2026-01-01")
+		c = self._make_contract(cat.name)
+		cs = self._get_service(c.name, st.name)
 
 		mb_jan = self._make_cycle_and_bill(c.name, 2026, "January", "2026-01-01", "2026-01-31")
 		mb_feb = self._make_cycle_and_bill(c.name, 2026, "February", "2026-02-01", "2026-02-28")
@@ -815,10 +793,8 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 			allowed_reconnection_weekdays=[{"weekday": day} for day in WEEKDAY_NAMES[:5]],
 		)
 		st_t = self._make_service_type("TrashGate", policy_effective_from="2026-01-01", is_suspendable=0)
-		cat_w = self._make_category("WaterGateCat", st_w.name)
-		cat_t = self._make_category("TrashGateCat", st_t.name)
-		self._make_recurring_rate(st_w.name, cat_w.name, 200, effective_from="2026-01-01")
-		self._make_recurring_rate(st_t.name, cat_t.name, 50, effective_from="2026-01-01")
+		category = self._make_category("WaterGateCat", st_w.name, st_t.name, metered=(st_w.name,))
+		self._make_recurring_rate(st_t.name, category.name, 50)
 		self._make_charge_rate(
 			reconn_type,
 			350,
@@ -828,28 +804,28 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 			effective_from="2026-01-01",
 		)
 
-		c = self._make_contract(start_date="2026-01-01")
-		cs_w = self._make_contract_service(
-			c.name, st_w.name, cat_w.name, basis="Metered", start_date="2026-01-01"
-		)
 		mr_rate = frappe.get_doc(
 			{
 				"doctype": "Service Rate",
-				"rate_name": f"Metered-{cat_w.name}-{self.tag}",
+				"rate_name": f"Metered-{category.name}-{self.tag}",
 				"rate_scope": "Standard",
 				"service_type": st_w.name,
-				"service_category": cat_w.name,
+				"service_category": category.name,
 				"billing_basis": "Metered",
 				"effective_from": "2026-01-01",
-				"base_fee": 200,
+				"fixed_charge": 200,
 				"metered_calculation_method": "Progressive Tiered",
-				"ranges": [{"from_unit": 1, "to_unit": 100, "price_per_unit": 5}],
+				"ranges": [{"from_unit": 0, "to_unit": 0, "price_per_unit": 5}],
 				"is_active": 1,
 			}
 		).insert(ignore_permissions=True)
 		mr_rate.submit()
 
-		cs_t = self._make_contract_service(c.name, st_t.name, cat_t.name, start_date="2026-01-01")
+		c = self._make_contract(category.name)
+		cs_w = self._get_service(c.name, st_w.name)
+		activate_service(cs_w.name, "2026-01-01", meter_id=f"M-{self.tag}", initial_reading=0, meter_max_reading=1000)
+		cs_w.reload()
+		cs_t = self._get_service(c.name, st_t.name)
 
 		def _bill_month_with_reading(m_name, s_dt, e_dt, r_val):
 			if not frappe.db.exists("Billing Year", "2026"):
@@ -1094,14 +1070,20 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		from qota.service_management.doctype.service_status_cycle.service_status_cycle import IndeterminateServiceAttribution
 		from qota.service_management.report.delinquent_subscribers.delinquent_subscribers import get_data
 
-		c = self._make_contract()
-		services = []
-		for label, start in (("First", "2026-01-01"), ("Second", "2026-01-01"), ("Later", "2026-02-01")):
-			st = self._make_service_type(label, min_overdue_monthly_count=1,
-				min_overdue_monthly_amount=130, grace_period_days=2)
-			cat = self._make_category(label, st.name)
-			self._make_recurring_rate(st.name, cat.name, 75)
-			services.append(self._make_contract_service(c.name, st.name, cat.name, start_date=start).name)
+		types = [
+			self._make_service_type(label, min_overdue_monthly_count=1,
+				min_overdue_monthly_amount=130, grace_period_days=2).name
+			for label in ("First", "Second", "Later")
+		]
+		category = self._make_category("Shared", *types[:2])
+		for service_type in types[:2]:
+			self._make_recurring_rate(service_type, category.name, 75)
+		c = self._make_contract(category.name)
+		category.append("members", {"service_type": types[2], "billing_basis": "Flat Rate"})
+		category.save()
+		self._make_recurring_rate(types[2], category.name, 75)
+		add_contract_service(c.name, types[2], "2026-02-01")
+		services = [self._get_service(c.name, service_type).name for service_type in types]
 
 		def receipt(amount):
 			return frappe.get_doc({"doctype": "Payment Receipt", "service_contract": c.name,

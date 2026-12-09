@@ -11,7 +11,7 @@ from contextlib import ExitStack
 import os
 import unittest
 import uuid
-from datetime import date, time
+from datetime import date, datetime, time, timezone
 from unittest.mock import patch
 
 import frappe
@@ -83,7 +83,9 @@ class InstitutionalDatabaseTests(unittest.TestCase):
 			self.assertTrue(frappe.db.table_exists(doctype))
 			engine = frappe.db.sql("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s", ("tab" + doctype,))
 			self.assertEqual(engine, (("InnoDB",),))
-		self.assertEqual(frappe.db.get_single_value("System Settings", "time_zone"), office.TIMEZONE)
+		local = office.local_datetime(datetime(2026, 1, 1, 6, tzinfo=timezone.utc))
+		self.assertEqual(local.isoformat(), "2026-01-01T00:00:00-06:00")
+		self.assertEqual(local.tzinfo.key, office.TIMEZONE)
 
 	def test_save_intervals_exceptions_and_private_reason(self):
 		data = configuration()

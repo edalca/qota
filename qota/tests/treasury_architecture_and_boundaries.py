@@ -227,7 +227,10 @@ class TreasuryArchitectureAndBoundariesTests(unittest.TestCase):
 
 	def test_no_private_development_identifiers_or_unsafe_js_in_treasury(self):
 		private_re = re.compile(r"\b(P0[1-9]|P10|DP-TRE-\d+|ADR-\d+)\b")
-		unsafe_js_re = re.compile(r"\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write|alert|confirm|prompt)\b")
+		unsafe_js_re = re.compile(
+			r"\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b|(?<![\w.])(?:alert|confirm|prompt)\s*\("
+			r"|\b(?:window|globalThis)\.(?:alert|confirm|prompt)\s*\("
+		)
 
 		targets = [
 			QOTA_ROOT / "modules.txt",
@@ -274,7 +277,13 @@ class TreasuryArchitectureAndBoundariesTests(unittest.TestCase):
 				doctypes.append(data["name"])
 			elif data.get("doctype") == "Print Format":
 				print_formats.append(data["name"])
-		self.assertEqual(len(doctypes), 19)
+		self.assertEqual(len(doctypes), 28)
+		self.assertEqual(len(set(doctypes)), len(doctypes))
+		self.assertTrue({
+			"Fund Advance", "Fund Settlement", "Fund Settlement Expense", "Treasury Transfer",
+			"Treasury Reconciliation Operation", "Treasury Reconciliation Allocation", "Treasury Account Reconciliation",
+			"Treasury Account Reconciliation Item", "Treasury Period Lock",
+		}.issubset(doctypes))
 		self.assertEqual(
 			sorted(print_formats),
 			[

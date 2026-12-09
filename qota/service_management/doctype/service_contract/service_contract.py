@@ -62,6 +62,9 @@ class ServiceContract(Document):
 		elif self.docstatus == 1:
 			self.guard_submitted_mutations()
 
+	def before_update_after_submit(self):
+		self.guard_submitted_mutations()
+
 	def before_submit(self):
 		self.validate_parties()
 		self.check_premises_exclusivity(lock=True)
@@ -181,7 +184,7 @@ class ServiceContract(Document):
 		if self.flags.get("_authorized_contract_mutation"):
 			return
 
-		previous = frappe.get_doc("Service Contract", self.name)
+		previous = self.get_doc_before_save()
 		if previous.subscriber != self.subscriber or previous.premises != self.premises:
 			frappe.throw(_("Subscriber and Premises cannot be modified on a submitted contract."))
 		if getdate(previous.start_date) != getdate(self.start_date):

@@ -34,7 +34,7 @@ from qota.common.dates import local_now, local_today
 from qota.common.money import get_institutional_currency
 from qota.roles import DEFAULT_ROLES, ensure_default_roles
 from qota.service_management.contract_closure import evaluate_contract_closure
-from qota.service_management.doctype.contract_service.contract_service import activate_service
+from qota.service_management.doctype.service_charge_type.service_charge_type import ensure_native_charge_types
 from qota.service_management.doctype.service_status_cycle.service_status_cycle import (
 	evaluate_service_suspension_eligibility,
 )
@@ -210,6 +210,9 @@ class TreasuryCollectionsIntegrationDatabaseTests(unittest.TestCase):
 			{"doctype": "Premises", "sector": f"S-{self.tag}", "block": "2", "house_number": uuid.uuid4().hex[:4]}
 		).insert(ignore_permissions=True)
 
+		ensure_native_charge_types()
+		late_charge_type = frappe.db.get_value("Service Charge Type", {"surcharge_mode": "Automatic Late Payment"}, "name")
+		self.assertTrue(late_charge_type)
 		st = frappe.get_doc(
 			{
 				"doctype": "Service Type",
@@ -218,14 +221,18 @@ class TreasuryCollectionsIntegrationDatabaseTests(unittest.TestCase):
 				"allowed_billing_modalities": "Both",
 				"incomplete_period_policy": "Full Charge",
 				"is_suspendable": 1,
-				"overdue_cycles_for_suspension": 1,
+				"allow_suspension_for_arrears": 1,
+				"min_overdue_monthly_count": 1,
 				"min_suspension_notice_days": 0,
 				"allow_suspension_on_request": 1,
-				"allow_suspension_for_fine": 1,
+				"allow_suspension_for_infraction": 1,
+				"allows_fines": 1,
 				"requires_technical_cut": 0,
-				"requires_reconnection_charge": 0,
-				"apply_automatic_late_surcharge": 1 if late_daily > 0 else 0,
-				"late_surcharge_grace_days": 0,
+				"enable_late_payment_charges": int(late_daily > 0),
+				"late_payment_grace_days": 0,
+				"late_payment_max_days": 10 if late_daily else 0,
+				"late_payment_calculation_method": "Daily Fixed Amount" if late_daily else None,
+				"late_payment_charge_type": late_charge_type if late_daily else None,
 				"allowed_suspension_weekdays": [{"weekday": w} for w in WEEKDAY_NAMES],
 				"allowed_reconnection_weekdays": [{"weekday": w} for w in WEEKDAY_NAMES],
 			}
@@ -235,7 +242,7 @@ class TreasuryCollectionsIntegrationDatabaseTests(unittest.TestCase):
 			{
 				"doctype": "Service Category",
 				"service_name": f"CAT-{self.tag}-{uuid.uuid4().hex[:3]}",
-				"service_type": st.name,
+				"members": [{"service_type": st.name, "billing_basis": "Flat Rate"}],
 				"is_active": 1,
 			}
 		).insert(ignore_permissions=True)
@@ -256,27 +263,15 @@ class TreasuryCollectionsIntegrationDatabaseTests(unittest.TestCase):
 		rate.submit()
 
 		if late_daily > 0:
-			from qota.service_management.doctype.service_charge_type.service_charge_type import (
-				ensure_native_charge_types,
-			)
-
-			ensure_native_charge_types()
-			late_ct = frappe.db.get_value(
-				"Service Charge Type", {"charge_code": "LATE_PAYMENT_SURCHARGE"}, "name"
-			)
-			if late_ct:
-				scr = frappe.get_doc(
-					{
-						"doctype": "Service Charge Rate",
-						"charge_type": late_ct,
-						"scope": "Service Type",
-						"service_type": st.name,
-						"calculation_mode": "Daily Fixed Amount",
-						"amount": late_daily,
-						"effective_from": "2026-01-01",
-					}
-				).insert(ignore_permissions=True)
-				scr.submit()
+			frappe.get_doc({
+				"doctype": "Service Charge Rate",
+				"charge_type": late_charge_type,
+				"scope": "Service Type",
+				"service_type": st.name,
+				"calculation_mode": "Daily Fixed Amount",
+				"amount": late_daily,
+				"effective_from": "2026-01-01",
+			}).insert().submit()
 
 		fine_suffix = uuid.uuid4().hex[:3].upper()
 		fine_ct = frappe.get_doc(
@@ -301,36 +296,22 @@ class TreasuryCollectionsIntegrationDatabaseTests(unittest.TestCase):
 		fine_rate.submit()
 
 		c1 = frappe.get_doc(
-			{"doctype": "Service Contract", "subscriber": sub.name, "premises": prem1.name, "start_date": "2026-01-01"}
-		).insert(ignore_permissions=True)
-		c1.submit()
-		cs1 = frappe.get_doc(
 			{
-				"doctype": "Contract Service",
-				"service_contract": c1.name,
-				"service_type": st.name,
+				"doctype": "Service Contract", "subscriber": sub.name, "premises": prem1.name,
 				"service_category": cat.name,
-				"billing_basis": "Flat Rate",
 				"start_date": "2026-01-01",
 			}
-		).insert(ignore_permissions=True)
-		activate_service(cs1.name, "2026-01-01")
+		).insert().submit()
+		cs1 = frappe.get_doc("Contract Service", {"service_contract": c1.name, "service_type": st.name})
 
 		c2 = frappe.get_doc(
-			{"doctype": "Service Contract", "subscriber": sub.name, "premises": prem2.name, "start_date": "2026-01-01"}
-		).insert(ignore_permissions=True)
-		c2.submit()
-		cs2 = frappe.get_doc(
 			{
-				"doctype": "Contract Service",
-				"service_contract": c2.name,
-				"service_type": st.name,
+				"doctype": "Service Contract", "subscriber": sub.name, "premises": prem2.name,
 				"service_category": cat.name,
-				"billing_basis": "Flat Rate",
 				"start_date": "2026-01-01",
 			}
-		).insert(ignore_permissions=True)
-		activate_service(cs2.name, "2026-01-01")
+		).insert().submit()
+		cs2 = frappe.get_doc("Contract Service", {"service_contract": c2.name, "service_type": st.name})
 
 		return {
 			"subscriber": sub,
@@ -711,7 +692,6 @@ class TreasuryCollectionsIntegrationDatabaseTests(unittest.TestCase):
 		self.assertEqual(get_container_balances("Collection Point", cp.name, cycle)["physical_balance"], Decimal("120.00"))
 
 		# 3. Contract c1 blocks while verification is Pending:
-		frappe.set_user("Administrator")
 		# (a) Blocks any new Payment Receipt on c1 (even an advance deposit)
 		with self.assertRaisesRegex(frappe.ValidationError, "pending verification"):
 			frappe.get_doc(
@@ -724,8 +704,9 @@ class TreasuryCollectionsIntegrationDatabaseTests(unittest.TestCase):
 				}
 			).insert()
 
+		frappe.set_user("Administrator")
 		# (b) Blocks Service Suspension eligibility & order creation on c1
-		elig = evaluate_service_suspension_eligibility(stack["cs1"].name, "Delinquency", eval_date="2026-02-20")
+		elig = evaluate_service_suspension_eligibility(stack["cs1"].name, "Arrears", eval_date="2026-02-20")
 		self.assertFalse(elig["eligible"])
 		self.assertIn("pending verification", elig["reason"])
 
@@ -743,7 +724,7 @@ class TreasuryCollectionsIntegrationDatabaseTests(unittest.TestCase):
 				}
 			).insert()
 
-		# (d) Blocks Monthly Bill cancellation, Debt Refinancing, and Billing Regularization on c1
+		# (d) Blocks Monthly Bill cancellation and Debt Refinancing on c1
 		with self.assertRaisesRegex(frappe.ValidationError, "pending verification"):
 			mb1.cancel()
 		with self.assertRaisesRegex(frappe.ValidationError, "pending verification"):
@@ -752,7 +733,9 @@ class TreasuryCollectionsIntegrationDatabaseTests(unittest.TestCase):
 					"doctype": "Debt Refinancing",
 					"service_contract": stack["c1"].name,
 					"posting_date": "2026-02-15",
-					"num_installments": 3,
+					"installments": 3,
+					"start_payment_date": "2026-03-15",
+					"settled_debts": [{"debt_ledger_entry": dle1}],
 					"interest_modality": "No Interest",
 					"reason": "Blocked while pending verification",
 				}

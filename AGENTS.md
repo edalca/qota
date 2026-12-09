@@ -848,10 +848,12 @@ services awaiting installation and services awaiting paid connection remain
 `Pending Activation`.
 Submitting locks `Premises` with `SELECT ... FOR UPDATE` and blocks any other
 submitted contract whose `status` is not `Closed` or `Cancelled` (regardless of
-whether linked services are active or suspended). Direct mutations after submit
-are rejected; insecure `update_contract_property` has been removed and contract
-closure is executed only through `close_contract` (`qota/service_management/contract_closure.py`)
-after verifying all six closure conditions at `0.01` currency precision under
+whether linked services are active or suspended). The controller rejects direct
+changes to the parties, start date, category, status and end date during Frappe's
+update-after-submit lifecycle, including ordinary REST saves. The
+`Service Contract` controller closes contracts through `close_contract`.
+It uses `qota/service_management/contract_closure.py` to verify all six closure
+conditions at `0.01` currency precision under
 row locks (integrating Collections obligations, active/pending refinancing agreements,
 and both available balance types, while unresolved or indeterminate accrued periods block closure).
 

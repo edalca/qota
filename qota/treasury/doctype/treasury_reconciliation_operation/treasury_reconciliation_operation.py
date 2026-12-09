@@ -268,7 +268,7 @@ class TreasuryReconciliationOperation(Document):
 		error = _(
 			"Reinstatement requires a rejected historical transfer with an outstanding physical or bank debit."
 		)
-		# A P08 request always carries a reservation and its rejection has no physical debit.
+		# A pending request carries a reservation and rejecting it has no physical debit.
 		if (
 			not transfer or transfer.status != "Rejected" or transfer.reservation_entry
 			or item.origin_stage != "Transfer Rejection" or item.reference_doctype != "Treasury Transfer"

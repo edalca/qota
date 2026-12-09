@@ -31,30 +31,6 @@ def connect_local():
 	frappe.set_user("Administrator")
 
 
-class _Fixtures:
-	def __init__(self):
-		self.prefix = f"QOTA-PROC-{uuid.uuid4().hex[:8]}-"
-		self.rows = []
-
-	def insert(self, doctype, **values):
-		name = values.pop("name", f"{self.prefix}{uuid.uuid4().hex[:8]}")
-		doc = frappe.get_doc(dict(doctype=doctype, name=name, **values))
-		doc.db_insert()
-		self.rows.append((doctype, doc.name))
-		return doc.name
-
-	def contract(self):
-		code = str(uuid.uuid4().int)[:5].zfill(5)
-		name = f"SC-{code}"
-		while frappe.db.exists("Service Contract", name):
-			code = str(uuid.uuid4().int)[:5].zfill(5)
-			name = f"SC-{code}"
-		doc = frappe.get_doc(dict(doctype="Service Contract", name=name, docstatus=0, status="Draft"))
-		doc.db_insert()
-		self.rows.append(("Service Contract", name))
-		return name, code
-
-
 class ContractProcessTests(unittest.TestCase):
 	def setUp(self):
 		frappe.set_user("Administrator")
@@ -63,82 +39,65 @@ class ContractProcessTests(unittest.TestCase):
 		self.stack.enter_context(patch.object(frappe.db, "commit", lambda: None))
 		self.addCleanup(self.stack.close)
 		self.addCleanup(frappe.db.rollback)
-		self.fx = _Fixtures()
+		self.tag = uuid.uuid4().hex[:8]
 		# Monday 2026-10-12 so weekday policies pass cleanly
 		self.clock = datetime(2026, 10, 12, 10, 0, 0)
 		self.day = self.clock.date()
 		self.stack.enter_context(patch("frappe.utils.today", return_value=str(self.day)))
 		frappe.db.set_single_value("Billing Settings", "reading_window_days", 5)
 
-		self.st = frappe.get_doc(
-			{
-				"doctype": "Service Type",
-				"service_name": f"SVC-{self.fx.prefix}",
-				"policy_effective_from": "2026-01-01",
-				"allowed_billing_modalities": "Both",
-				"incomplete_period_policy": "Full Charge",
-				"is_suspendable": 1,
-				"allow_suspension_for_arrears": 1,
-				"allow_suspension_for_refinancing_arrears": 1,
-				"allow_suspension_on_request": 1,
-				"allow_suspension_for_infraction": 1,
-				"requires_technical_cut": 1,
-				"requires_technical_reconnection": 1,
-				"requires_connection_charge": 0,
-				"reconnection_charge_on_arrears": 1,
-				"reconnection_charge_on_infraction": 1,
-				"reconnection_charge_on_request": 0,
-				"allowed_suspension_weekdays": [{"weekday": day} for day in WEEKDAY_NAMES[:5]],
-				"allowed_reconnection_weekdays": [{"weekday": day} for day in WEEKDAY_NAMES[:5]],
-			}
-		).insert()
-		self.cat = frappe.get_doc(
-			{
-				"doctype": "Service Category",
-				"service_name": f"CAT-{self.fx.prefix}",
-				"service_type": self.st.name,
-				"is_active": 1,
-			}
-		).insert()
+		policy = {
+			"doctype": "Service Type",
+			"policy_effective_from": "2026-01-01",
+			"allowed_billing_modalities": "Both",
+			"incomplete_period_policy": "Full Charge",
+			"is_suspendable": 1,
+			"allow_suspension_for_arrears": 1,
+			"allow_suspension_for_refinancing_arrears": 1,
+			"allow_suspension_on_request": 1,
+			"allow_suspension_for_infraction": 1,
+			"requires_technical_cut": 1,
+			"requires_technical_reconnection": 1,
+			"reconnection_charge_on_arrears": 1,
+			"reconnection_charge_on_infraction": 1,
+			"allowed_suspension_weekdays": [{"weekday": day} for day in WEEKDAY_NAMES[:5]],
+			"allowed_reconnection_weekdays": [{"weekday": day} for day in WEEKDAY_NAMES[:5]],
+		}
+		self.st = frappe.get_doc(dict(policy, service_name=f"Flat {self.tag}")).insert()
+		metered = frappe.get_doc(dict(policy, service_name=f"Metered {self.tag}")).insert()
+		category = frappe.get_doc({
+			"doctype": "Service Category", "service_name": f"Category {self.tag}",
+			"members": [
+				{"service_type": self.st.name, "billing_basis": "Flat Rate"},
+				{"service_type": metered.name, "billing_basis": "Metered"},
+			],
+		}).insert()
+		for member in category.members:
+			frappe.get_doc({
+				"doctype": "Service Rate", "rate_name": f"{member.billing_basis} {self.tag}", "rate_scope": "Standard",
+				"service_category": category.name, "service_type": member.service_type, "billing_basis": member.billing_basis,
+				"effective_from": "2026-01-01", "flat_rate_price": 100 if member.billing_basis == "Flat Rate" else 0,
+				"fixed_charge": 100 if member.billing_basis == "Metered" else 0,
+			}).insert().submit()
+		subscriber = frappe.get_doc({
+			"doctype": "Subscriber", "full_name": f"Synthetic status {self.tag}", "id_type": "Passport",
+			"id_number": f"PROC{self.tag}", "subscriber_type": "Natural Person", "birth_date": "1990-01-01",
+			"gender": "Male", "primary_phone_region": "HN", "primary_phone": "99998888",
+		}).insert()
+		premises = frappe.get_doc({
+			"doctype": "Premises", "sector": "Center", "block": self.tag, "house_number": "1",
+		}).insert()
+		self.contract = frappe.get_doc({
+			"doctype": "Service Contract", "subscriber": subscriber.name, "premises": premises.name,
+			"service_category": category.name, "start_date": self.day - timedelta(days=30),
+		}).insert().submit().name
+		self.cs = frappe.get_doc("Contract Service", {"service_contract": self.contract, "service_type": self.st.name})
+		self.metered = frappe.get_doc("Contract Service", {"service_contract": self.contract, "service_type": metered.name})
 
-		self.contract, self.code = self.fx.contract()
-		subscriber = self.fx.insert("Subscriber", full_name="Synthetic status fixture")
-		premises = self.fx.insert("Premises", sector="Center", block="1", house_number=self.code)
-		frappe.db.set_value(
-			"Service Contract",
-			self.contract,
-			dict(
-				subscriber=subscriber,
-				premises=premises,
-				service_category=self.cat.name,
-				billing_basis="Flat Rate",
-				start_date=self.day - timedelta(days=30),
-				status="Active",
-			),
-		)
-		frappe.get_doc("Service Contract", self.contract).submit()
-		self.cs = self._make_contract_service(metered=False)
-
-	def _make_contract_service(self, metered=False):
-		cs = frappe.get_doc(
-			{
-				"doctype": "Contract Service",
-				"service_contract": self.contract,
-				"service_type": self.st.name,
-				"service_category": self.cat.name,
-				"billing_basis": "Metered" if metered else "Flat Rate",
-				"start_date": self.day - timedelta(days=30),
-				"activation_date": self.day - timedelta(days=30),
-				"status": "Active",
-				"meter_id": f"MTR-{self.fx.prefix}" if metered else None,
-				"initial_reading": 0 if metered else 0,
-				"meter_max_reading": 1000 if metered else 0,
-			}
-		)
-		cs.insert()
-		activate_service(cs.name, str(self.day - timedelta(days=30)))
-		cs.reload()
-		return cs
+	def _activate_metered_service(self):
+		activate_service(self.metered.name, str(self.metered.start_date),
+			meter_id=f"MTR-{self.tag}", initial_reading=0, meter_max_reading=1000)
+		return self.metered.reload()
 
 	def _ensure_reconn_rate(self, reason="Subscriber Request", amount=0):
 		ct = get_native_charge_type("Reconnection")
@@ -175,7 +134,7 @@ class ContractProcessTests(unittest.TestCase):
 		)
 
 	def cycle(self, cs=None, metered=False, execute=False, exec_offset=0):
-		target_cs = cs or (self._make_contract_service(metered=True) if metered else self.cs)
+		target_cs = cs or (self._activate_metered_service() if metered else self.cs)
 		doc = frappe.get_doc(
 			{
 				"doctype": "Service Status Cycle",

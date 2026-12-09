@@ -16,6 +16,7 @@ import frappe
 from frappe.utils import add_days, today
 
 from qota.setup import DOMAIN_ROLES
+from qota.service_management.doctype.service_charge_type.service_charge_type import get_native_charge_type
 
 from qota.service_management.contract_closure import evaluate_contract_closure
 from qota.service_management.doctype.contract_service.contract_service import (
@@ -29,6 +30,7 @@ from qota.service_management.doctype.premises.premises import premises_search
 from qota.service_management.doctype.service_contract import service_contract as sc_module
 from qota.service_management.doctype.service_contract.service_contract import (
 	terminate_service,
+	change_contract_category,
 	check_contract_closure_eligibility,
 	close_contract,
 	get_contract_services_overview,
@@ -139,28 +141,45 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 		payload.update(overrides)
 		return frappe.get_doc(payload).insert().name
 
-	def _make_category(self, service_type: str, label: str = "Standard") -> str:
+	def _make_category(self, service_type: str, label: str = "Standard", *, additional=(), basis="Flat Rate") -> str:
 		return frappe.get_doc(
 			{
 				"doctype": "Service Category",
 				"service_name": f"{label} {self.tag}-{self._next_num()}",
-				"service_type": service_type,
+				"members": [
+					{"service_type": member, "billing_basis": basis} for member in (service_type, *additional)
+				],
 				"is_active": 1,
 			}
 		).insert().name
 
-	def _make_contract(self, subscriber: str, premises: str, start_date: str = "2026-01-01", submit: bool = True):
+	def _make_contract(self, subscriber: str, premises: str, category: str, start_date: str = "2026-01-01", submit: bool = True):
 		doc = frappe.get_doc(
 			{
 				"doctype": "Service Contract",
 				"subscriber": subscriber,
 				"premises": premises,
+				"service_category": category,
 				"start_date": start_date,
 			}
 		).insert()
 		if submit:
 			doc.submit()
 		return doc
+
+	def _get_service(self, contract, service_type):
+		return frappe.get_doc("Contract Service", {"service_contract": contract.name, "service_type": service_type})
+
+	def _make_paid_zero_connection(self, contract, service):
+		frappe.get_doc({
+			"doctype": "Service Charge Rate", "charge_type": get_native_charge_type("Connection"),
+			"scope": "Service Type", "service_type": service.service_type,
+			"effective_from": service.start_date, "amount": 0,
+		}).insert().submit()
+		return frappe.get_doc({
+			"doctype": "Connection Bill", "service_contract": contract.name,
+			"contract_service": service.name, "posting_date": service.start_date,
+		}).insert().submit()
 
 	def _ensure_billing_year(self, year_num: int) -> str:
 		existing = frappe.db.get_value("Billing Year", {"year_name": str(year_num)}, "name")
@@ -258,55 +277,23 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 		):
 			self.assertTrue(frappe.db.exists("Role", role), f"Missing role {role}")
 
-	def test_scn01_contract_without_services_and_independent_service_states(self):
+	def test_scn01_draft_without_assignments_and_independent_submitted_service_states(self):
 		sub = self._make_subscriber()
 		prem = self._make_premises()
-		contract = self._make_contract(sub, prem, "2026-01-01", submit=True)
-		self.assertEqual((contract.docstatus, contract.status), (1, "Active"))
-		self.assertEqual(get_contract_services_overview(contract.name), [])
-
 		st_water = self._make_service_type("Water")
-		cat_water = self._make_category(st_water, "Domestic")
 		st_trash = self._make_service_type("Garbage", is_suspendable=0, allowed_billing_modalities="Flat Rate Only")
-		cat_trash = self._make_category(st_trash, "Garbage Flat")
 		st_contrib = self._make_service_type("Contribution", is_suspendable=0, allowed_billing_modalities="Flat Rate Only")
-		cat_contrib = self._make_category(st_contrib, "Contrib Flat")
-
-		cs_water = frappe.get_doc(
-			{
-				"doctype": "Contract Service",
-				"service_contract": contract.name,
-				"service_type": st_water,
-				"service_category": cat_water,
-				"billing_basis": "Flat Rate",
-				"start_date": "2026-01-05",
-			}
-		).insert()
-		cs_trash = frappe.get_doc(
-			{
-				"doctype": "Contract Service",
-				"service_contract": contract.name,
-				"service_type": st_trash,
-				"service_category": cat_trash,
-				"billing_basis": "Flat Rate",
-				"start_date": "2026-01-05",
-			}
-		).insert()
-		cs_contrib = frappe.get_doc(
-			{
-				"doctype": "Contract Service",
-				"service_contract": contract.name,
-				"service_type": st_contrib,
-				"service_category": cat_contrib,
-				"billing_basis": "Flat Rate",
-				"start_date": "2026-01-05",
-			}
-		).insert()
-
-		self.assertEqual(cs_water.status, "Pending Activation")
-		activate_service(cs_water.name, "2026-01-05")
-		activate_service(cs_trash.name, "2026-01-05")
-		activate_service(cs_contrib.name, "2026-01-05")
+		category = self._make_category(st_water, "Domestic", additional=(st_trash, st_contrib))
+		for service_type in (st_water, st_trash, st_contrib):
+			self._ensure_standard_rate(category, service_type, "Flat Rate", "2026-01-05")
+		with self.assertRaises(frappe.MandatoryError):
+			self._make_contract(sub, prem, None, "2026-01-05", submit=False)
+		contract = self._make_contract(sub, prem, category, "2026-01-05", submit=False)
+		self.assertEqual(get_contract_services_overview(contract.name), [])
+		contract.submit()
+		self.assertEqual((contract.docstatus, contract.status), (1, "Active"))
+		cs_water, cs_trash, cs_contrib = (self._get_service(contract, st) for st in (st_water, st_trash, st_contrib))
+		self.assertEqual([cs.status for cs in (cs_water, cs_trash, cs_contrib)], ["Active"] * 3)
 
 		# Suspending Water keeps Garbage, Contribution, and Service Contract Active
 		suspend_service(cs_water.name, "2026-02-01", "Arrears")
@@ -405,55 +392,35 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 		self.assertEqual(mar["incomplete_period_policy"], "Minimum Days Threshold")
 		self.assertEqual((mar["allow_discounts"], mar["incomplete_period_threshold_days"]), (0, 15))
 
-		# Contract Service category & modality transitions
-		cat1 = self._make_category(st_name, "Normal")
-		cat2 = self._make_category(st_name, "Cistern")
+		frappe.db.set_single_value("Billing Settings", "reading_window_days", 5)
+		cat1 = self._make_category(st_name, "Normal", basis="Metered")
+		cat2 = self._make_category(st_name, "Cistern", basis="Metered")
 		other_st = self._make_service_type("Trash")
 		other_cat = self._make_category(other_st, "Trash Cat")
-
-		sub = self._make_subscriber()
-		prem = self._make_premises()
-		contract = self._make_contract(sub, prem, "2026-01-01")
-
-		# Incompatible category/service_type rejected
-		with self.assertRaises(frappe.ValidationError):
-			frappe.get_doc(
-				{
-					"doctype": "Contract Service",
-					"service_contract": contract.name,
-					"service_type": st_name,
-					"service_category": other_cat,
-					"billing_basis": "Flat Rate",
-					"start_date": "2026-01-01",
-				}
-			).insert()
-
-		cs = frappe.get_doc(
-			{
-				"doctype": "Contract Service",
-				"service_contract": contract.name,
-				"service_type": st_name,
-				"service_category": cat1,
-				"billing_basis": "Flat Rate",
-				"start_date": "2026-01-01",
-			}
-		).insert()
-		update_pending_service(cs.name, service_category=cat2)
+		for category, basis in ((cat1, "Metered"), (cat1, "Flat Rate"), (cat2, "Flat Rate")):
+			self._ensure_standard_rate(category, st_name, basis, "2026-01-01")
+		contract = self._make_contract(self._make_subscriber(), self._make_premises(), cat1)
+		cs = self._get_service(contract, st_name)
+		with self.assertRaisesRegex(frappe.ValidationError, "Service Contract"):
+			update_pending_service(cs.name, service_category=other_cat)
+		update_pending_service(cs.name, billing_basis="Flat Rate")
 		activate_service(cs.name, "2026-01-01")
+		change_contract_category(contract.name, cat2, "2026-02-01", "Verified category change")
+		with self.assertRaisesRegex(frappe.ValidationError, "Service Contract"):
+			change_service_plan(cs.name, "2026-03-01", service_category=cat1, notes="Direct category assignment")
+		self._ensure_standard_rate(cat2, st_name, "Metered", "2026-01-01")
 		change_service_plan(
 			cs.name,
-			effective_date="2026-02-01",
-			service_category=cat1,
+			effective_date="2026-03-01",
 			billing_basis="Metered",
 			meter_id=f"MTR-{self.tag}",
 			initial_reading=10,
-			notes="Installed meter and moved to Normal",
+			notes="Installed meter",
 		)
 		cs.reload()
 		self.assertEqual(cs.billing_basis, "Metered")
-		self.assertEqual(cs.service_category, cat1)
-		self.assertEqual(len(cs.plan_history), 3)
-		self.assertEqual([h.event_type for h in cs.plan_history], ["Registration", "Activation", "Plan Change"])
+		self.assertEqual(cs.service_category, cat2)
+		self.assertEqual([h.event_type for h in cs.plan_history], ["Registration", "Activation", "Category Change", "Plan Change"])
 		self.assertEqual(cs.plan_history[1].effective_to, date(2026, 1, 31))
 
 		# Narrowing Service Type allowed modalities blocked while Metered service exists
@@ -463,7 +430,7 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 			st_doc.save()
 
 		# Direct bypass edit & deleting activated Contract Service blocked
-		cs.service_category = cat2
+		cs.service_category = cat1
 		with self.assertRaises(frappe.ValidationError):
 			cs.save()
 		cs.reload()
@@ -475,33 +442,20 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 		sub1 = self._make_subscriber()
 		sub2 = self._make_subscriber()
 		prem = self._make_premises()
-		c1 = self._make_contract(sub1, prem, "2026-01-01", submit=True)
-
-		# Draft on occupied premises is also rejected early
-		c2 = frappe.get_doc(
-			{"doctype": "Service Contract", "subscriber": sub2, "premises": prem, "start_date": "2026-01-10"}
-		)
-		with self.assertRaises(frappe.ValidationError):
-			c2.insert()
-
-		st = self._make_service_type("Water Close")
+		st = self._make_service_type("Water Close", requires_connection_charge=1)
 		cat = self._make_category(st, "Domestic Close")
-		cs = frappe.get_doc(
-			{
-				"doctype": "Contract Service",
-				"service_contract": c1.name,
-				"service_type": st,
-				"service_category": cat,
-				"billing_basis": "Flat Rate",
-				"start_date": "2026-01-01",
-			}
-		).insert()
+		self._ensure_standard_rate(cat, st, "Flat Rate", "2026-01-01")
+		c1 = self._make_contract(sub1, prem, cat)
+		cs = self._get_service(c1, st)
+		with self.assertRaises(frappe.ValidationError):
+			self._make_contract(sub2, prem, cat, "2026-01-10", submit=False)
 
 		# 1. Pending Activation service blocks closure
 		eval_pending = evaluate_contract_closure(c1.name, "2026-01-31")
 		self.assertFalse(eval_pending["can_close"])
 		self.assertEqual(eval_pending["conditions"]["services"]["status"], "impediment")
 
+		self._make_paid_zero_connection(c1, cs)
 		activate_service(cs.name, "2026-01-01")
 		# Even when service is Suspended, Premises remains exclusive and contract cannot close
 		suspend_service(cs.name, "2026-01-15", "Arrears")
@@ -613,7 +567,7 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 		self.assertEqual(res["status"], "Closed")
 		self.assertEqual(frappe.db.get_value("Service Contract", c1.name, "status"), "Closed")
 
-		c_new = self._make_contract(sub2, prem, "2026-02-01", submit=True)
+		c_new = self._make_contract(sub2, prem, cat, "2026-02-01")
 		self.assertEqual((c_new.docstatus, c_new.status), (1, "Active"))
 		self.assertEqual(frappe.db.get_value("Service Contract", c1.name, ["status", "subscriber"]), ("Closed", sub1))
 		self.assertEqual(frappe.db.get_value("Contract Service", cs.name, "service_contract"), c1.name)
@@ -629,8 +583,11 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 	def test_concurrent_contract_submissions(self):
 		self.stack.close()  # Both connections must observe real commits.
 		premises = self._make_premises()
-		first = self._make_contract(self._make_subscriber(), premises, submit=False)
-		second = self._make_contract(self._make_subscriber(), premises, submit=False)
+		service_type = self._make_service_type("Concurrent")
+		category = self._make_category(service_type)
+		self._ensure_standard_rate(category, service_type, "Flat Rate", "2026-01-01")
+		first = self._make_contract(self._make_subscriber(), premises, category, submit=False)
+		second = self._make_contract(self._make_subscriber(), premises, category, submit=False)
 		frappe.db.commit()
 		ready = Queue()
 		start = Event()
@@ -679,6 +636,56 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 		}, pluck="name"), [first.name])
 		self.assertEqual(frappe.db.get_value("Service Contract", second.name, "docstatus"), 0)
 
+	@unittest.skipUnless(
+		os.environ.get("QOTA_TEST_SITE", "").startswith("contract-services-review-"),
+		"The identification race commits synthetic records on a disposable review site.",
+	)
+	def test_concurrent_subscriber_identification_assignment(self):
+		from qota.tests.collections_concurrency_database import _run_two_threads_isolated
+
+		self.stack.close()
+		existing = self._make_subscriber()
+		frappe.db.commit()
+		identity = f"RACE{self.tag}"
+
+		def insert():
+			return self._make_subscriber(id_num=f"race-{self.tag.lower()}")
+
+		def update():
+			doc = frappe.get_doc("Subscriber", existing)
+			doc.id_number = identity
+			return doc.save().name
+
+		outcomes = _run_two_threads_isolated(frappe.local.site, insert, update)
+		self.assertEqual(sorted(status for status, _ in outcomes), ["err", "ok"], outcomes)
+		winner = next(value for status, value in outcomes if status == "ok")
+		frappe.db.rollback()
+		key = frappe.db.get_value("Subscriber", winner, "identification_key")
+		self.assertTrue(key)
+		self.assertEqual(frappe.get_all("Subscriber", filters={"identification_key": key}, pluck="name"), [winner])
+		with self.assertRaises(frappe.ValidationError):
+			self._make_subscriber(id_num=identity)
+
+	def test_unchanged_historical_duplicate_identifications_can_be_edited(self):
+		first = self._make_subscriber()
+		second = self._make_subscriber()
+		legacy = (f"LEGACY-{self.tag}", f"legacy{self.tag.lower()}")
+		for name, original in zip((first, second), legacy, strict=True):
+			# A historical duplicate predates the server-managed unique key.
+			frappe.db.set_value("Subscriber", name, {"id_number": original, "identification_key": None})
+			doc = frappe.get_doc("Subscriber", name)
+			doc.full_name = "Corrected historical subscriber name"
+			doc.save()
+			self.assertEqual(doc.reload().id_number, original)
+			self.assertIsNone(doc.identification_key)
+		with self.assertRaises(frappe.ValidationError):
+			self._make_subscriber(id_num=f"Legacy{self.tag}")
+		doc = frappe.get_doc("Subscriber", first)
+		doc.id_number = f"CORRECTED{self.tag}"
+		doc.save()
+		self.assertTrue(doc.reload().identification_key)
+		self.assertEqual(frappe.db.get_value("Subscriber", second, "id_number"), legacy[1])
+
 	def test_premises_subscriber_and_print_format_fnd16_fnd24_fnd17(self):
 		# FND-16: same (block, house_number) allowed in different sector; same triple rejected; 573-2 allowed
 		b, h = str(self._next_num()), f"{self._next_num()}-2"
@@ -717,20 +724,11 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 
 		# FND-17: Service Contract Print Format renders primary_phone & Contract Service table
 		sub = self._make_subscriber()
-		contract = self._make_contract(sub, p1, "2026-01-01")
 		st = self._make_service_type("Water Print")
 		cat = self._make_category(st, "Print Cat")
-		cs = frappe.get_doc(
-			{
-				"doctype": "Contract Service",
-				"service_contract": contract.name,
-				"service_type": st,
-				"service_category": cat,
-				"billing_basis": "Flat Rate",
-				"start_date": "2026-01-01",
-			}
-		).insert()
-		activate_service(cs.name, "2026-01-01")
+		self._ensure_standard_rate(cat, st, "Flat Rate", "2026-01-01")
+		contract = self._make_contract(sub, p1, cat)
+		cs = self._get_service(contract, st)
 		html = frappe.get_print("Service Contract", contract.name, print_format="Service Contract")
 		self.assertIn("+50499998888", html)
 		self.assertIn(cs.name, html)
@@ -739,19 +737,12 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 		self.assertFalse(hasattr(sc_module, "update_contract_property"))
 		sub = self._make_subscriber()
 		prem = self._make_premises()
-		contract = self._make_contract(sub, prem, "2026-01-01")
-		st = self._make_service_type("Water Sec")
+		st = self._make_service_type("Water Sec", requires_connection_charge=1)
 		cat = self._make_category(st, "Sec Cat")
-		cs = frappe.get_doc(
-			{
-				"doctype": "Contract Service",
-				"service_contract": contract.name,
-				"service_type": st,
-				"service_category": cat,
-				"billing_basis": "Flat Rate",
-				"start_date": "2026-01-01",
-			}
-		).insert()
+		self._ensure_standard_rate(cat, st, "Flat Rate", "2026-01-01")
+		contract = self._make_contract(sub, prem, cat)
+		cs = self._get_service(contract, st)
+		self._make_paid_zero_connection(contract, cs)
 
 		gov_mgr = self._make_user(["Governance Manager"])
 		gov_usr = self._make_user(["Governance User"])
@@ -835,20 +826,29 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 		self.assertEqual(get_effective_policy_revision(st, future).name, second.name)
 		self.assertEqual(get_effective_policy_revision(st, later_future).name, third.name)
 		self.assertEqual(get_effective_policy_revision(st, now).name, current.name)
-		for dt, name in (("Service Type", st), ("Service Category", cat)):
-			self.assertEqual(frappe.db.get_value(dt, name, "allow_discounts"), 1)
+		self.assertEqual(frappe.db.get_value("Service Type", st, "allow_discounts"), 1)
+		self.assertFalse(frappe.get_meta("Service Category").has_field("allow_discounts"))
+		self.assertEqual([member.service_type for member in frappe.get_doc("Service Category", cat).members], [st])
 
 		later = self._make_service_type("Future only", policy_effective_from=future)
 		record_policy_revision(later, later_future, 0, "Proportional", 0, "Later change")
 		with self.assertRaises(MissingPolicyRevision):
 			get_effective_policy_revision(later, now)
-		with patch("qota.service_management.doctype.service_category.service_category.today", return_value=now):
-			with self.assertRaises(MissingPolicyRevision):
-				self._make_category(later)
+		future_category = self._make_category(later)
+		contract = self._make_contract(self._make_subscriber(), self._make_premises(), future_category, now, submit=False)
+		frappe.db.savepoint("before_future_policy_submission")
+		with self.assertRaises(MissingPolicyRevision):
+			contract.submit()
+		frappe.db.rollback(save_point="before_future_policy_submission")
+		self.assertEqual(contract.reload().docstatus, 0)
+		self.assertFalse(frappe.db.exists("Contract Service", {"service_contract": contract.name}))
 		self.assertEqual(frappe.db.get_value("Service Type", later, "incomplete_period_policy"), "Full Charge")
 
 	def test_contract_submission_as_domain_users(self):
 		subscriber = self._make_subscriber()
+		service_type = self._make_service_type("Domain submit")
+		category = self._make_category(service_type)
+		self._ensure_standard_rate(category, service_type, "Flat Rate", "2026-01-01")
 		for role in ("Governance Manager", "Governance User"):
 			with self.subTest(role=role):
 				frappe.set_user("Administrator")
@@ -857,9 +857,9 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 				frappe.set_user(user)
 				if not frappe.has_permission("Service Contract", "create"):
 					with self.assertRaises(frappe.PermissionError):
-						self._make_contract(subscriber, premises, submit=False)
+						self._make_contract(subscriber, premises, category, submit=False)
 					continue
-				doc = self._make_contract(subscriber, premises, submit=False)
+				doc = self._make_contract(subscriber, premises, category, submit=False)
 				if frappe.has_permission("Service Contract", "submit", doc=doc):
 					doc.submit()
 					self.assertEqual(doc.status, "Active")
@@ -868,13 +868,11 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 						doc.submit()
 
 	def test_domain_actions_with_site_permissions(self):
-		contract = self._make_contract(self._make_subscriber(), self._make_premises())
 		st = self._make_service_type("Connection charge", requires_connection_charge=1)
-		cs = frappe.get_doc({
-			"doctype": "Contract Service", "service_contract": contract.name, "service_type": st,
-			"service_category": self._make_category(st), "billing_basis": "Flat Rate",
-			"start_date": contract.start_date,
-		}).insert()
+		category = self._make_category(st)
+		self._ensure_standard_rate(category, st, "Flat Rate", "2026-01-01")
+		contract = self._make_contract(self._make_subscriber(), self._make_premises(), category)
+		cs = self._get_service(contract, st)
 		for fn in (suspend_service, reconnect_service):
 			self.assertNotIn(fn, frappe.whitelisted)
 		for role in DOMAIN_ROLES:
@@ -907,7 +905,7 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 		self.assertEqual(frappe.db.get_value("Contract Service", cs.name, "status"), "Pending Activation")
 
 		frappe.set_user("Administrator")
-		frappe.db.set_value("Service Type", st, "requires_connection_charge", 0)
+		self._make_paid_zero_connection(contract, cs)
 		manager = self._make_user(["Governance Manager"])
 		frappe.set_user(manager)
 		activate_service(cs.name)
@@ -937,24 +935,13 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 	def test_terminate_service_correspondence_and_atomic_rollback(self):
 		frappe.db.set_single_value("Billing Settings", "reading_window_days", 5)
 		st = self._make_service_type("TermGuard", allowed_billing_modalities="Both")
-		cat = self._make_category(st)
+		cat = self._make_category(st, basis="Metered")
+		self._ensure_standard_rate(cat, st, "Metered", "2026-01-01")
 		sub = self._make_subscriber()
-		c1 = self._make_contract(sub, self._make_premises())
-		c2 = self._make_contract(sub, self._make_premises())
-		cs = frappe.get_doc(
-			{
-				"doctype": "Contract Service",
-				"service_contract": c1.name,
-				"service_type": st,
-				"service_category": cat,
-				"billing_basis": "Metered",
-				"start_date": "2026-01-01",
-				"meter_id": f"MTR-TG-{self.tag}",
-				"initial_reading": 10,
-				"meter_max_reading": 1000,
-			}
-		).insert()
-		activate_service(cs.name, "2026-01-01")
+		c1 = self._make_contract(sub, self._make_premises(), cat)
+		c2 = self._make_contract(sub, self._make_premises(), cat)
+		cs = self._get_service(c1, st)
+		activate_service(cs.name, "2026-01-01", meter_id=f"MTR-TG-{self.tag}", initial_reading=10, meter_max_reading=1000)
 		cs.reload()
 
 		with self.assertRaisesRegex(frappe.ValidationError, "does not belong to Service Contract"):

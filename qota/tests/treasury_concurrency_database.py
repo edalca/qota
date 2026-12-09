@@ -1262,67 +1262,16 @@ class TreasuryConcurrencyDatabaseTests(unittest.TestCase):
 		return acc
 
 	def _seed_contract_and_debt_committed(self, contract_suffix: str, amount: float = 200.0) -> tuple[str, str]:
-		sub_name = f"SUB-CONC-{contract_suffix}-{self.tag}"
-		frappe.get_doc(
-			{
-				"doctype": "Subscriber",
-				"name": sub_name,
-				"full_name": f"Conc Subscriber {contract_suffix}",
-				"primary_phone": "91234567",
-				"primary_phone_region": "HN",
-				"primary_phone_national": "91234567",
-				"primary_phone_e164": "+50491234567",
-			}
-		).db_insert()
-		contract_name = f"SC-CONC-{contract_suffix}-{self.tag}"
-		frappe.get_doc(
-			{
-				"doctype": "Service Contract",
-				"name": contract_name,
-				"docstatus": 1,
-				"subscriber": sub_name,
-				"full_name": f"Conc Subscriber {contract_suffix}",
-				"status": "Active",
-				"start_date": "2026-01-01",
-			}
-		).db_insert()
-		if not frappe.db.exists("Billing Year", "2026"):
-			frappe.get_doc({"doctype": "Billing Year", "name": "2026", "year_name": "2026"}).db_insert()
-		bill_name = f"MB-CONC-{contract_suffix}-{self.tag}"
-		frappe.get_doc(
-			{
-				"doctype": "Monthly Bill",
-				"name": bill_name,
-				"service_contract": contract_name,
-				"docstatus": 1,
-				"grand_total": amount,
-				"fiscal_month": "January",
-				"fiscal_year": "2026",
-				"start_date": "2026-01-01",
-				"end_date": "2026-01-31",
-				"posting_date": "2026-01-01",
-				"status": "Unpaid",
-			}
-		).db_insert()
-		dle_name = f"DLE-CONC-{contract_suffix}-{self.tag}"
-		frappe.get_doc(
-			{
-				"doctype": "Debt Ledger Entry",
-				"name": dle_name,
-				"service_contract": contract_name,
-				"entry_type": "Monthly Fee",
-				"billing_period": "01-2026",
-				"due_date": "2026-02-05",
-				"amount": amount,
-				"outstanding_amount": amount,
-				"paid_amount": 0,
-				"status": "Unpaid",
-				"reference_doctype": "Monthly Bill",
-				"reference_name": bill_name,
-			}
-		).db_insert()
+		from qota.tests.collections_concurrency_database import CollectionsConcurrencyDatabaseTests
+
+		contract, _, _ = CollectionsConcurrencyDatabaseTests._make_contract_with_service(
+			self, amount, commit=False, label=contract_suffix,
+		)
+		_, debt = CollectionsConcurrencyDatabaseTests._make_monthly_dle(
+			self, contract.name, due_date="2026-02-05", commit=False,
+		)
 		frappe.db.commit()
-		return contract_name, dle_name
+		return contract.name, debt
 
 	def test_series_gap_lock_vs_atomic_counter_concurrency(self):
 		"""Empirically verify native getseries gap-lock deadlock on missing .YY. key vs atomic naming.py."""
@@ -2013,7 +1962,9 @@ class TreasuryConcurrencyDatabaseTests(unittest.TestCase):
 		self._enable_and_open_point(point.name, 100)
 		contract, debt = self._seed_contract_and_debt_committed("CORR-OPEN-RACE", 20)
 		frappe.set_user(cashier)
+		preparation_session = open_cash_session(point.name, counted_opening_cash=100)
 		receipt = self._corrective_receipt(contract, debt, 20).name
+		close_session(preparation_session["name"], counted_closing_cash=100)
 		frappe.db.commit()
 		frappe.set_user("Administrator")
 
@@ -2037,7 +1988,7 @@ class TreasuryConcurrencyDatabaseTests(unittest.TestCase):
 			return lock_point(*args, **kwargs)
 
 		def competing_open():
-			self.assertFalse(frappe.db.exists("Cash Session", {"collection_point": point.name}))
+			self.assertFalse(frappe.db.exists("Cash Session", {"collection_point": point.name, "status": "Open"}))
 			snapshot.set()
 			if not opened.wait(10):
 				raise TimeoutError("Original session did not open")

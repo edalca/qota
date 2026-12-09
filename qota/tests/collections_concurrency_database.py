@@ -28,7 +28,6 @@ from qota.collections.doctype.debt_refinancing.debt_refinancing import (
 	expire_overdue_proposals,
 	generate_due_installments,
 )
-from qota.service_management.doctype.contract_service.contract_service import activate_service
 from qota.service_management.doctype.service_contract.service_contract import close_contract, terminate_service
 from qota.service_management.doctype.service_status_cycle.service_status_cycle import execute_suspension
 from qota.service_management.service_policy_weekdays import WEEKDAY_NAMES
@@ -92,11 +91,11 @@ class CollectionsConcurrencyDatabaseTests(unittest.TestCase):
 		cs.save(ignore_permissions=True)
 		frappe.db.commit()
 
-	def _make_contract_with_service(self, price=100, *, late_surcharge=False):
+	def _make_contract_with_service(self, price=100, *, late_surcharge=False, commit=True, label="ConcSub"):
 		sub = frappe.get_doc(
 			{
 				"doctype": "Subscriber",
-				"full_name": f"ConcSub-{self.tag}-{uuid.uuid4().hex[:4]}",
+				"full_name": f"{label}-{self.tag}-{uuid.uuid4().hex[:4]}",
 				"id_type": "National ID",
 				"id_number": uuid.uuid4().hex[:10].upper(),
 			}
@@ -109,16 +108,6 @@ class CollectionsConcurrencyDatabaseTests(unittest.TestCase):
 				"house_number": uuid.uuid4().hex[:4],
 			}
 		).insert(ignore_permissions=True)
-		c = frappe.get_doc(
-			{
-				"doctype": "Service Contract",
-				"subscriber": sub.name,
-				"premises": prem.name,
-				"start_date": "2026-01-01",
-			}
-		).insert(ignore_permissions=True)
-		c.submit()
-
 		st_payload = {
 			"doctype": "Service Type",
 			"service_name": f"CST-{self.tag}-{uuid.uuid4().hex[:4]}",
@@ -168,7 +157,7 @@ class CollectionsConcurrencyDatabaseTests(unittest.TestCase):
 			{
 				"doctype": "Service Category",
 				"service_name": f"CCAT-{self.tag}-{uuid.uuid4().hex[:4]}",
-				"service_type": st.name,
+				"members": [{"service_type": st.name, "billing_basis": "Flat Rate"}],
 				"is_active": 1,
 			}
 		).insert(ignore_permissions=True)
@@ -186,19 +175,18 @@ class CollectionsConcurrencyDatabaseTests(unittest.TestCase):
 			}
 		).insert(ignore_permissions=True)
 		rate.submit()
-		cs = frappe.get_doc(
+		c = frappe.get_doc(
 			{
-				"doctype": "Contract Service",
-				"service_contract": c.name,
-				"service_type": st.name,
+				"doctype": "Service Contract",
+				"subscriber": sub.name,
+				"premises": prem.name,
 				"service_category": cat.name,
-				"billing_basis": "Flat Rate",
 				"start_date": "2026-01-01",
 			}
-		).insert(ignore_permissions=True)
-		activate_service(cs.name, "2026-01-01")
-		cs.reload()
-		frappe.db.commit()
+		).insert().submit()
+		cs = frappe.get_doc("Contract Service", {"service_contract": c.name, "service_type": st.name})
+		if commit:
+			frappe.db.commit()
 		return c, cs, st
 
 	def _make_monthly_dle(self, contract_name, month_name="January", start_dt="2026-01-01", end_dt="2026-01-31", due_date="2026-02-10", *, commit=True):
