@@ -1213,6 +1213,8 @@ Every commit MUST include a descriptive body separated from the subject by a bla
 
 The body must describe the actual changes, their purpose, and relevant technical context. Use bullet points when multiple changes are involved. Include compatibility considerations and public issue references when applicable.
 
+When the primary purpose of a commit is to change code, focus the subject and body on the product change. Omit accompanying updates to `AGENTS.md` and other documentation from the commit message. When documentation is the primary purpose, identify the documentation change and explain why it was made.
+
 Before committing, review the staged diff and ensure that both the subject and body accurately represent the changes being committed. Avoid redundant, generic, or misleading descriptions.
 
 Keep internal phase and planning identifiers, checkpoint descriptions, AI model and agent details, private report paths, and confidential information out of commit messages.

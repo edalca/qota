@@ -228,6 +228,32 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 			}
 		).insert().name
 
+	def test_generated_bill_item_preserves_full_catalog_description(self):
+		label = "Proportional monthly service with complete names in the bill"
+		service_type = self._make_service_type(label, incomplete_policy="Proportional")
+		category = self._make_category(label, (service_type, "Flat Rate"))
+		self._make_service_rate(service_type=service_type, service_category=category, flat_rate_price=300)
+		contract = self._make_contract(self._make_subscriber(), self._make_premises(), category, "2026-11-18")
+		bill = frappe.get_doc({
+			"doctype": "Monthly Bill",
+			"service_contract": contract.name,
+			"fiscal_year": self._ensure_billing_year(2026),
+			"fiscal_month": "November",
+			"start_date": "2026-11-01",
+			"end_date": "2026-11-30",
+			"posting_date": "2026-12-10",
+		}).insert().submit().reload()
+		self.assertEqual(bill.grand_total, 130)
+		self.assertEqual(len(bill.items), 1)
+		description = bill.items[0].description
+		self.assertGreater(len(description), 140)
+		self.assertIn(frappe.db.get_value("Service Type", service_type, "service_name"), description)
+		self.assertIn(frappe.db.get_value("Service Category", category, "service_name"), description)
+		self.assertEqual(
+			frappe.db.get_value("Debt Ledger Entry", {"reference_doctype": "Monthly Bill", "reference_name": bill.name}, "amount"),
+			130,
+		)
+
 	def test_01_dle_in_collections_invariants_and_status_sync(self):
 		self.assertEqual(frappe.db.get_value("DocType", "Debt Ledger Entry", "module"), "Collections")
 		sub = self._make_subscriber()
