@@ -45,10 +45,14 @@ frappe.query_reports["Service Suspensions"] = {
 		},
 	],
 
+	get_datatable_options(options) {
+		return { ...options, checkboxColumn: true };
+	},
+
 	onload: function (report) {
 		report.page.add_inner_button(__("Print Selected"), function () {
-			const checked = report.datatable.rowmanager.getCheckedRows();
-			if (!checked.length) {
+			const checked = report.datatable?.rowmanager.getCheckedRows();
+			if (!checked?.length) {
 				frappe.msgprint(__("Select at least one suspension cycle to print."));
 				return;
 			}

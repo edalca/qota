@@ -16,8 +16,7 @@ def _migrate():
 	Release Monthly Fee advances that were applied to a different charge.
 
 	An advance may only settle the Monthly Fee of that same period. Older
-	runs applied it to any debt sharing the billing period, such as the
-	connection fee DLE-26-08411.
+	runs applied it to any debt sharing the billing period.
 	"""
 	rows = frappe.db.sql(
 		"""

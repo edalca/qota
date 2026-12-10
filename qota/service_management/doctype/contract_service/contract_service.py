@@ -31,11 +31,9 @@ _TERMINATION_ROLES = ("System Manager", "Governance Manager")
 
 
 def close_previous_history_row(history_rows, transition_date) -> None:
-	"""Close the latest open Contract Service History interval without creating overlaps."""
-	if not history_rows:
-		return
-	last = history_rows[-1]
-	if last.effective_to:
+	"""Close the last accredited interval without changing documentary evidence."""
+	last = next((row for row in reversed(history_rows or []) if cint(row.is_accredited)), None)
+	if not last or last.effective_to:
 		return
 	t_date = getdate(transition_date)
 	if last.effective_from and getdate(last.effective_from) < t_date:
@@ -322,8 +320,8 @@ def _validate_transition_date(service_doc: ContractService, transition_date, lab
 	t_date = getdate(transition_date)
 	if t_date < getdate(service_doc.start_date):
 		frappe.throw(_("{0} cannot precede the service Start Date.").format(_(label)))
-	if service_doc.plan_history:
-		last = service_doc.plan_history[-1]
+	last = next((row for row in reversed(service_doc.plan_history or []) if cint(row.is_accredited)), None)
+	if last:
 		if last.effective_from and t_date < getdate(last.effective_from):
 			frappe.throw(
 				_("{0} ({1}) cannot precede the latest history interval start ({2}).").format(

@@ -67,14 +67,14 @@
 			this.renderQuickFilters();
 		}
 
-		dayFilters(field, operator) {
+		dayFilters(field) {
 			if (!this.today) return [];
-			return [[DOCTYPE, field, operator, operator === "between" ? [this.today, this.today] : this.today]];
+			return [[DOCTYPE, field, "Between", [this.today, this.today]]];
 		}
 
 		getQuickFilter(key) {
-			if (key === "today") return this.dayFilters("creation", "between");
-			if (key === "collected") return [...STATUS_FILTERS.paid, ...this.dayFilters("payment_date", "between")];
+			if (key === "today") return this.dayFilters("creation");
+			if (key === "collected") return [...STATUS_FILTERS.paid, ...this.dayFilters("payment_date")];
 			return STATUS_FILTERS[key] || [];
 		}
 

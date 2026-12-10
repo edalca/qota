@@ -105,6 +105,11 @@ serializa el reconocimiento Pending → Seen. El primer reconocimiento registra
 el actor y la fecha del servidor. Los guardados posteriores preservan esos
 valores.
 
+`Archived Water Issue Report` belongs to Service Management. System Managers
+have read access to the immutable archive, including original report references,
+acknowledgment and attached files. The ordinary service incident controller
+applies to live reports.
+
 ## Modules
 
 `qota/modules.txt` lists four modules, in this order:
@@ -265,7 +270,8 @@ microanimations run through `--icon-motion-opacity` and respect
   Opens on Monthly Bill. Root links: Monthly Bill, Billing Regularization,
   Connection Bill and Service Charge. Reports has Billing and Collections,
   Billing Regularizations and Billing Continuity Monitor. The monitor opens
-  `/desk/billing` and uses the common contract-period resolver. A minimal
+  `/desk/billing` and uses the common contract-period resolver. Native read
+  permissions scope the contracts, billing years and cycles shown. A minimal
   Billing workspace supplies that monitor on new installations. Settings has
   Billing Year, Billing Cycle and Billing Settings. File:
   `qota/billing/sidebar/billing/billing.json`.
@@ -873,7 +879,10 @@ operations. `Contract Service` (`CS-.YY.-.#####`) retains independent identity
 and controlled transitions (`Pending Activation`, `Active`, `Suspended`,
 `Terminated`) with dated `Contract Service History` intervals. The history
 contains the category, billing basis and additional-service rate requirement
-applicable in each interval. The contract controller controls category changes
+applicable in each interval. Billing and the continuity resolver block periods
+that intersect unaccredited intervals. When ambiguity has no explicit interval,
+the service remains blocked for billing. Contract closure checks the complete
+history. The contract controller controls category changes
 and logs the previous and new categories and the effective date. It preserves
 the identities of common and retained services. A retained service outside the
 new category requires an individual rate. Explicit termination uses the ordinary
@@ -931,7 +940,9 @@ scheduling or executing reconnection (same-day allowed).
 
 `Service Suspension`, `Service Reconnection`, and `Service Fine` are operationally
 retired (kept read-only solely for historical records and migration); `Service Suspensions`
-report queries `Service Status Cycle`.
+report uses `Service Status Cycle` as its reference DocType and follows its native record permissions.
+The installation and migration setup reloads the standard report and the four
+service print formats when Frappe retains their legacy references.
 
 ## Institutional Settings and telephone capture
 
@@ -1066,6 +1077,48 @@ registration in `qota/patches.txt` and inclusion in Git require express release
 authorization and a repeat rehearsal using the final identities on an original
 unmigrated copy. Preserve published patch identities and their Patch Log history.
 
+Public migrations and product code must obey these permanent rules:
+- **Institutional independence and privacy:** Product modules, patches,
+  migration helpers, fixtures, defaults, and distributed tests must never
+  embed data from real installations, including production document
+  identifiers, precomputed record hashes, institution-specific tariff amounts,
+  local category names, fiscal-year cutoffs, expected document counts, or
+  site-specific financial totals.
+- **Generic structural transformations and administrative separation:**
+  Migrations derive all transformations from existing documents, historical
+  schema metadata, configured currency precision, and universal product rules,
+  preserving legitimate obligations and historical meaning across arbitrary
+  compatible installations. Discretionary administrative decisions of a
+  specific installation (such as selective historical cancellations, period
+  exclusions, or manual reclassifications that cannot be deduced objectively
+  from source records) remain separate from distributed patches.
+- **Versioned nomenclature and simplicity:** Release-specific patches and
+  migration-only helper modules use descriptive English versioned names
+  (`v<major>_<minor>_<patch>_<description>.py`, or `v16_x_x_<description>.py`
+  while provisional). Helper modules are introduced only when justified by
+  genuine reuse or complexity, are never listed in `qota/patches.txt` unless
+  they are standalone patches, and leave no permanent auxiliary state keys
+  after migration completes. Do not introduce generic institutional manifest
+  or plugin subsystems, wrappers, or parallel patch trackers.
+- **Persistence and transactional integrity:** Follow `Document persistence`
+  above—use the native Frappe document lifecycle by default and restrict direct
+  database writes (`db_insert`, `db_update`, `frappe.db.set_value`, SQL
+  writes) to documented exceptions where operational controller side effects
+  (such as duplicating ledger obligations or creating retroactive Treasury
+  movements) must be avoided while enforcing equivalent business validations
+  within Frappe's per-patch transaction.
+- **No planning or agent identifiers:** Never place internal phase labels,
+  private decision codes, audit tags, AI model names, or agent identifiers in
+  filenames, symbols, persistent database keys, generated document IDs,
+  comments, docstrings, or error messages.
+- **General verifiers and multi-environment validation:** Public migration
+  verifiers check universal relational, state, and monetary invariants derived
+  from the migrated database rather than fixed population counts or balances.
+  Candidate migrations must be validated against clean installations,
+  independent multi-category historical populations, accidental identifier
+  collisions, distinct currency precisions, supported historical upgrade paths,
+  and repeated native execution.
+
 ## Docker deployment
 
 The root Dockerfile follows the official Frappe v16 multistage pattern,
@@ -1152,16 +1205,17 @@ Spanish translation CSVs are retired.
 
 ## Commit messages
 
-Use Conventional Commits in English for the subject and any body. Write the
-subject as `type(scope): description`, using an imperative verb and a scope
-that identifies the affected component. Before committing, review the staged
-diff and describe the actual change. Use the body for technical context when
-needed and retain relevant public issue references and compatibility notes.
+Use Conventional Commits in English for both the subject and body of every commit.
 
-Keep internal phase and planning identifiers, checkpoint descriptions, AI
-model and agent details, private report paths, and confidential information
-out of commit messages. Rewriting published commits requires explicit
-authorization.
+Write the subject as `type(scope): description`, using an imperative verb and a scope that identifies the affected component.
+
+Every commit MUST include a descriptive body separated from the subject by a blank line. Subject-only commits are not permitted, regardless of the size or complexity of the change.
+
+The body must describe the actual changes, their purpose, and relevant technical context. Use bullet points when multiple changes are involved. Include compatibility considerations and public issue references when applicable.
+
+Before committing, review the staged diff and ensure that both the subject and body accurately represent the changes being committed. Avoid redundant, generic, or misleading descriptions.
+
+Keep internal phase and planning identifiers, checkpoint descriptions, AI model and agent details, private report paths, and confidential information out of commit messages.
 
 ## Local development environment
 

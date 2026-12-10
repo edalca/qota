@@ -161,7 +161,7 @@ def get_data(filters):
 	service_type_filter = filters.get("service_type")
 	premises_filter = filters.get("premises")
 
-	cycles = frappe.get_all(
+	cycles = frappe.get_list(
 		"Service Status Cycle",
 		filters=cycle_filters(status_filter, reason_filter, service_type_filter),
 		fields=[

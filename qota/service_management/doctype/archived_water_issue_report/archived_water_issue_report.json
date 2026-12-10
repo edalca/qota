@@ -1,0 +1,89 @@
+{
+ "doctype": "DocType",
+ "name": "Archived Water Issue Report",
+ "module": "Service Management",
+ "engine": "InnoDB",
+ "allow_rename": 0,
+ "fields": [
+  {
+   "fieldname": "status",
+   "fieldtype": "Data",
+   "label": "Status",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "reported_at",
+   "fieldtype": "Datetime",
+   "label": "Reported At",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "location",
+   "fieldtype": "Small Text",
+   "label": "Location",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "description",
+   "fieldtype": "Long Text",
+   "label": "Incident Description",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reported_contracts",
+   "fieldtype": "Small Text",
+   "label": "Reported Contracts",
+   "read_only": 1
+  },
+  {
+   "fieldname": "seen_by",
+   "fieldtype": "Link",
+   "label": "Seen By",
+   "read_only": 1,
+   "options": "User"
+  },
+  {
+   "fieldname": "seen_at",
+   "fieldtype": "Datetime",
+   "label": "Seen At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "service_incident_report",
+   "fieldtype": "Link",
+   "label": "Service Incident Report",
+   "read_only": 1,
+   "options": "Service Incident Report"
+  },
+  {
+   "fieldname": "source_references",
+   "fieldtype": "Long Text",
+   "label": "Source References",
+   "read_only": 1
+  }
+ ],
+ "field_order": [
+  "status",
+  "reported_at",
+  "location",
+  "description",
+  "reported_contracts",
+  "seen_by",
+  "seen_at",
+  "service_incident_report",
+  "source_references"
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1
+  }
+ ],
+ "sort_field": "reported_at",
+ "sort_order": "DESC",
+ "title_field": "location"
+}

@@ -186,11 +186,11 @@ def get_billing_gaps():
 	"""
 	frappe.has_permission("Monthly Bill", "read", throw=True)
 	curr_today = getdate(today())
-	open_years = frappe.get_all("Billing Year", filters={"is_closed": 0}, pluck="name")
+	open_years = frappe.get_list("Billing Year", filters={"is_closed": 0}, pluck="name")
 	if not open_years:
 		return []
 
-	cycles = frappe.get_all(
+	cycles = frappe.get_list(
 		"Billing Cycle",
 		filters={
 			"status": ["in", ["Pending", "Completed"]],
@@ -203,7 +203,7 @@ def get_billing_gaps():
 	if not cycles:
 		return []
 
-	contracts = frappe.get_all(
+	contracts = frappe.get_list(
 		"Service Contract",
 		filters={"status": ["in", ["Active", "Suspended"]], "docstatus": 1},
 		fields=["name", "full_name", "start_date"],

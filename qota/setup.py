@@ -37,6 +37,7 @@ def after_install():
 	ensure_weekdays()
 	ensure_navigation()
 	sync_legacy_expense_print_format()
+	sync_legacy_service_outputs()
 	frappe.db.commit()
 
 
@@ -44,6 +45,21 @@ def sync_legacy_expense_print_format():
 	"""Reload the relocated standard format if native sync kept the legacy module."""
 	if frappe.db.get_value("Print Format", "Expense Voucher", "module") == "Expenditures":
 		frappe.reload_doc("treasury", "print_format", "expense_voucher", force=True, reset_permissions=False)
+
+
+def sync_legacy_service_outputs():
+	"""Reload standard service reports and formats whose legacy metadata survived native sync."""
+	report = frappe.db.get_value(
+		"Report", "Service Suspensions", ["module", "ref_doctype", "is_standard"], as_dict=True
+	)
+	if report and report.is_standard == "Yes" and (
+		report.module == "Governance" or report.ref_doctype == "Service Suspension"
+	):
+		frappe.reload_doc("service_management", "report", "service_suspensions", force=True)
+
+	for name in ("Service Contract", "Delinquency Notice", "Service Suspension Notice", "Service Reconnection Order"):
+		if frappe.db.exists("Print Format", {"name": name, "module": "Governance", "standard": "Yes"}):
+			frappe.reload_doc("service_management", "print_format", frappe.scrub(name), force=True)
 
 
 def ensure_native_charge_types():

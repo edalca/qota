@@ -20513,3 +20513,26 @@ msgstr ""
 #, python-brace-format
 msgid "{} Actives"
 msgstr ""
+
+#. Name of a DocType
+#: qota/service_management/doctype/archived_water_issue_report/archived_water_issue_report.json:3
+msgid "Archived Water Issue Report"
+msgstr ""
+
+#. Label of the reported_contracts (Small Text) field in DocType 'Archived
+#. Water Issue Report'
+#: qota/service_management/doctype/archived_water_issue_report/archived_water_issue_report.json:38
+msgid "Reported Contracts"
+msgstr ""
+
+#. Label of the source_references (Long Text) field in DocType 'Archived Water
+#. Issue Report'
+#: qota/service_management/doctype/archived_water_issue_report/archived_water_issue_report.json:64
+msgid "Source References"
+msgstr ""
+
+#. Option for the 'Event Type' (Select) field in DocType 'Contract Service
+#. History'
+#: qota/service_management/doctype/contract_service_history/contract_service_history.json:44
+msgid "State Verification"
+msgstr ""

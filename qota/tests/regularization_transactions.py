@@ -215,6 +215,46 @@ class RegularizationTransactions(unittest.TestCase):
 		self._make_monthly_dle(contract.name, commit=False)
 		self.assertEqual(unresolved(selector), cycles[1:])
 
+	def test_billing_continuity_respects_contract_user_permission(self):
+		from qota.billing.utils import get_billing_gaps
+
+		seed, _, _ = self._make_contract_with_service(100, commit=False)
+		bill, _ = self._make_monthly_dle(seed.name, commit=False)
+		cycle = frappe.db.get_value("Monthly Bill", bill, "billing_cycle")
+		frappe.db.set_value("Billing Cycle", cycle, "status", "Completed")
+		allowed, _, _ = self._make_contract_with_service(100, commit=False)
+		restricted, _, _ = self._make_contract_with_service(100, commit=False)
+		operator = frappe.get_doc({
+			"doctype": "User",
+			"email": f"billing-continuity-{self.tag}@example.invalid",
+			"first_name": "Billing Operator",
+			"user_type": "System User",
+			"send_welcome_email": 0,
+			"roles": [{"role": "Billing User"}],
+		}).insert()
+		frappe.get_doc({
+			"doctype": "User Permission",
+			"user": operator.name,
+			"allow": "Service Contract",
+			"for_value": allowed.name,
+			"apply_to_all_doctypes": 1,
+		}).insert()
+
+		def contracts_in_cycle():
+			return {row["contract"] for row in get_billing_gaps() if row["billing_cycle"] == cycle}
+
+		self.assertTrue({allowed.name, restricted.name}.issubset(contracts_in_cycle()), "Both contracts have a gap")
+		frappe.set_user(operator.name)
+		try:
+			self.assertFalse(
+				frappe.has_permission("Service Contract", "read", doc=restricted.name),
+				"Native document read is denied for the restricted contract",
+			)
+			self.assertEqual(contracts_in_cycle(), {allowed.name})
+		finally:
+			frappe.set_user("Administrator")
+			frappe.db.rollback()
+
 	def test_replacement_restores_and_reuses_original_advance_lot(self):
 		from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import get_contract_advance_balance
 

@@ -777,6 +777,23 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		cycle2.reload()
 		self.assertEqual(cycle2.status, "Cancelled")
 
+	def test_standard_service_outputs_reload_after_legacy_module_move(self):
+		from qota.setup import sync_legacy_service_outputs
+
+		frappe.db.set_value("Report", "Service Suspensions", {
+			"module": "Governance", "ref_doctype": "Service Suspension",
+		})
+		formats = ("Service Contract", "Delinquency Notice", "Service Suspension Notice", "Service Reconnection Order")
+		for name in formats:
+			frappe.db.set_value("Print Format", name, "module", "Governance")
+		sync_legacy_service_outputs()
+		self.assertEqual(
+			frappe.db.get_value("Report", "Service Suspensions", ["module", "ref_doctype"]),
+			("Service Management", "Service Status Cycle"),
+		)
+		for name in formats:
+			self.assertEqual(frappe.db.get_value("Print Format", name, "module"), "Service Management")
+
 	def test_05_reconnection_gate_billing_exclusion_chronology_exception_and_termination(self):
 		frappe.db.set_single_value("Collections Settings", {
 			"available_credit_application": "Automatic",
@@ -992,6 +1009,14 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		self.assertEqual(cycle.reconnection_final_amount, 350.0)
 		self.assertEqual(cycle.reconnection_payment_status, "Unpaid")
 		self.assertIsNotNone(cycle.reconnection_dle)
+
+		from frappe.desk.query_report import run
+
+		report = run("Service Suspensions", filters={"status": cycle.status, "premises": c.premises})
+		row = next(row for row in report["result"] if row["cycle"] == cycle.name)
+		self.assertEqual(row["contract_service"], cs_w.name)
+		self.assertEqual(row["outstanding"], 350.0)
+		self.assertEqual(frappe.db.get_value("Report", "Service Suspensions", "ref_doctype"), "Service Status Cycle")
 
 		# Debt Refinancing CANNOT absorb Reconnection Fee (emitted refinancable balance is 0, unissued pool holds financed debt)
 		from qota.collections.doctype.debt_refinancing.debt_refinancing import get_contract_balance

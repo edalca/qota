@@ -16,7 +16,7 @@
  "name": "Service Suspensions",
  "owner": "Administrator",
  "prepared_report": 0,
- "ref_doctype": "Service Suspension",
+ "ref_doctype": "Service Status Cycle",
  "report_name": "Service Suspensions",
  "report_type": "Script Report",
  "roles": [

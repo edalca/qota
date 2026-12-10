@@ -33,7 +33,10 @@ def iter_dates(start: date, end: date):
 
 def active_service_days(service, period_start: date, period_end: date) -> list[dict]:
 	"""Resolve active days against the service's accredited interval history."""
-	if cint(service.has_ambiguous_history):
+	history = sorted(service.plan_history or [], key=lambda row: cint(row.sequence_no))
+	if cint(service.has_ambiguous_history) and not any(
+		row.event_type == "Historical Ambiguity" and not cint(row.is_accredited) for row in history
+	):
 		raise BillingIssueError(
 			"AMBIGUOUS_HISTORY", _("Ambiguous Contract Service History"),
 			service.ambiguity_notes or _("Service {0} is marked as having ambiguous history.").format(service.name),
@@ -41,7 +44,6 @@ def active_service_days(service, period_start: date, period_end: date) -> list[d
 		)
 	if service.status == "Pending Activation":
 		return []
-	history = sorted(service.plan_history or [], key=lambda row: cint(row.sequence_no))
 	if not history:
 		raise BillingIssueError(
 			"AMBIGUOUS_HISTORY", _("Missing Contract Service History"),

@@ -9,6 +9,8 @@ import uuid
 import frappe
 from frappe.utils import add_days
 
+from qota.billing.engine import _evaluate_contract_gross_lines
+from qota.billing.periods import BillingIssueError, ContractPeriodEvidence, billing_period
 from qota.billing.doctype.billing_settings.billing_settings import (
 	change_cycle_start_day,
 	preview_cycle_start_day_change,
@@ -528,6 +530,46 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		# Cancelling a billed reading is blocked
 		with self.assertRaises(frappe.ValidationError):
 			late_read.cancel()
+
+	def test_historical_ambiguity_only_blocks_overlapping_billing_periods(self):
+		service_type = self._make_service_type("Legacy service")
+		category = self._make_category("Legacy category", (service_type, "Flat Rate"))
+		rate = self._make_service_rate(service_type=service_type, service_category=category, flat_rate_price=125)
+		contract = self._make_contract(self._make_subscriber(), self._make_premises(), category)
+		service = self._get_service(contract.name, service_type)
+		service.has_ambiguous_history = 1
+		service.ambiguity_notes = "Legacy category change has no effective date."
+		service.plan_history[-1].effective_to = date(2026, 2, 28)
+		next_sequence = service.plan_history[-1].sequence_no + 1
+		service.append("plan_history", {
+			"sequence_no": next_sequence, "event_type": "Historical Ambiguity", "operational_status": "Unknown",
+			"is_accredited": 0, "effective_to": date(2026, 2, 28),
+		})
+		service.append("plan_history", {
+			"sequence_no": next_sequence + 1, "event_type": "State Verification", "operational_status": "Active",
+			"is_accredited": 1, "effective_from": date(2026, 3, 1),
+			"service_category": category, "billing_basis": "Flat Rate",
+		})
+		service.flags._lifecycle_operation = True
+		service.save()
+
+		old = (date(2026, 2, 1), date(2026, 2, 28))
+		current = (date(2026, 3, 1), date(2026, 3, 31))
+		evidence = ContractPeriodEvidence(contract.name)
+		self.assertTrue(evidence.classify(billing_period(*old)).get("issue"))
+		self.assertFalse(evidence.classify(billing_period(*current)).get("issue"))
+		with self.assertRaises(BillingIssueError):
+			_evaluate_contract_gross_lines(contract, None, *old, False, None)
+		lines, days = _evaluate_contract_gross_lines(contract, None, *current, False, None)
+		self.assertEqual(days, 31)
+		self.assertEqual(len(lines), 1)
+		self.assertEqual(lines[0]["service_rate"], rate.name)
+		suspend_service(service.name, "2026-04-01", "Subscriber Request")
+		service.reload()
+		self.assertEqual(service.status, "Suspended")
+		self.assertEqual(service.plan_history[-2].effective_to, date(2026, 3, 31))
+		self.assertEqual(service.plan_history[-3].effective_to, date(2026, 2, 28))
+		self.assertEqual(service.has_ambiguous_history, 1)
 
 	def test_04_service_rate_priority_ascending_block_and_a1_a2_cycle_execution(self):
 		self._isolate_cycle_timeline()
