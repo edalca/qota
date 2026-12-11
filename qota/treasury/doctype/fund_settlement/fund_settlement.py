@@ -12,14 +12,16 @@ from frappe.utils import cint, getdate
 from qota.common.dates import local_now, local_today
 from qota.common.files import validate_private_supporting_attachment
 from qota.common.money import to_decimal
+from qota.treasury.doctype.cash_session.cash_session import get_and_lock_active_cash_session
 from qota.treasury.doctype.fund_advance.fund_advance import (
 	create_complementary_advance,
 	exact_positive_amount,
 	get_complementary_advance_name,
 	get_fund_advance,
 	lock_fund_beneficiary,
-	lock_fund_container,
+	lock_fund_origin_headers,
 )
+from qota.treasury.doctype.treasury_account.treasury_account import get_authorized_treasury_account
 from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import lock_enablement_transition
 from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import (
 	ALLOWED_CONTAINER_TYPES,
@@ -45,14 +47,46 @@ class FundSettlement(Document):
 
 	def _lock_scope(self, *, operating):
 		lock_enablement_transition(shared=True)
-		confirmation = self.flags.return_confirmation
-		if operating and self.return_destination_type and self.return_destination_name and (
-			cint(self.docstatus) == 2 or confirmation and confirmation[0] is _RETURN_CONFIRMED
-		):
-			self.flags.return_cash_session = lock_fund_container(self.return_destination_type, self.return_destination_name)
 		advance = get_fund_advance(self.fund_advance)
+		self._lock_cash_origins(advance, operating=operating)
 		lock_fund_beneficiary(advance.treasury_beneficiary)
 		return get_fund_advance(self.fund_advance, for_update=True)
+
+	def _lock_cash_origins(self, advance, *, operating):
+		# Settlement and reversal change outstanding capacity at the original
+		# disbursement origins, even when cash is received somewhere else.
+		origins = {(advance.origin_type, advance.origin_name)}
+		complement = frappe.db.get_value(self.doctype, self.name, "complementary_advance")
+		if complement:
+			disbursement = frappe.db.get_value(
+				"Fund Advance", {"name": complement, "docstatus": 1}, ["origin_type", "origin_name"],
+			)
+			if disbursement:
+				origins.add(disbursement)
+		self.flags.locked_advance_origins = origins.copy()
+		confirmation = self.flags.return_confirmation
+		has_destination = self.return_destination_type and self.return_destination_name
+		receiving = operating and has_destination and (
+			cint(self.docstatus) == 2 or confirmation and confirmation[0] is _RETURN_CONFIRMED
+		)
+		if has_destination:
+			origins.add((self.return_destination_type, self.return_destination_name))
+		if receiving and self.return_destination_type == "Collection Point":
+			self.flags.return_cash_session = get_and_lock_active_cash_session(
+				self.return_destination_name,
+				additional_points={name for kind, name in origins if kind == "Collection Point"},
+				treasury_accounts={name for kind, name in origins if kind == "Treasury Account"},
+				current=True,
+			)
+		else:
+			lock_fund_origin_headers(origins, lock_operator=self.return_destination_type == "Collection Point")
+			if receiving:
+				if self.return_destination_type != "Treasury Account":
+					frappe.throw(_("Select an authorized return destination."))
+				get_authorized_treasury_account(
+					self.return_destination_name, for_update=True,
+					expected_account_types=("Main Cash",) if cint(self.docstatus) == 1 else None,
+				)
 
 	def validate(self):
 		previous = self.get_doc_before_save()
@@ -134,7 +168,14 @@ class FundSettlement(Document):
 		if self.return_destination_type or self.return_destination_name:
 			if self.return_destination_type not in ALLOWED_CONTAINER_TYPES or not self.return_destination_name:
 				frappe.throw(_("Select an authorized return destination."))
-			frappe.has_permission(self.return_destination_type, "read", doc=self.return_destination_name, throw=True)
+			if self.return_destination_type == "Treasury Account":
+				get_authorized_treasury_account(
+					self.return_destination_name, expected_account_types=("Main Cash",),
+				)
+			else:
+				frappe.has_permission(
+					"Collection Point", "read", doc=self.return_destination_name, throw=True,
+				)
 		self.return_reference = (self.return_reference or "").strip() or None
 		self.return_attachment = validate_private_supporting_attachment(self.return_attachment)
 
@@ -158,6 +199,8 @@ class FundSettlement(Document):
 				or getdate(complement.posting_date) > self.posting_date
 			):
 				frappe.throw(_("The complementary Fund Advance must be fully disbursed before submitting the settlement."))
+			if (complement.origin_type, complement.origin_name) not in self.flags.locked_advance_origins:
+				frappe.throw(_("The complementary disbursement has changed. Reload the Fund Settlement."))
 			self.complementary_advance = complement.name
 		if self.return_amount:
 			self._confirm_return(previous, quantum)

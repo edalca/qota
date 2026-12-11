@@ -231,6 +231,15 @@ Frappe 16.50 and later splits navigation into three steps:
    sidebars. Each sidebar has its own desk URL, so a refresh stays on that
    sidebar. DocTypes stay in their modules.
 
+Each of the four operational sidebars begins with a native `Home` workspace
+link, translated as `Inicio`, using Frappe's `house` icon. The Dock opens
+that workspace by default. Home uses Frappe's page title, indicators and
+Refresh action. Its sections use native Desk colors and typography and adapt
+to the available width. The projections use native document, field and record
+permissions and identify the visible scope. Incomplete evidence for a derived
+indicator makes that indicator unavailable. Home provides links into the
+operational lists and permitted reports.
+
 The apps screen hides the dock. The dock appears after the app icon is
 opened. `Desktop Settings` → `Desktop Page` = `Apps` is the new home. `Desktop
 Icons` is the old grid.
@@ -247,7 +256,7 @@ microanimations run through `--icon-motion-opacity` and respect
 - `Collection` (Cobranza), module Collections, icon `collections-wallet-duotone`.
   The glyph is a rounded horizontal wallet with a lateral clasp, an accent snap
   button, and a visible banknote tucked into the top opening that rises slightly
-  on hover. Opens on Payment Receipt. Root links:
+  on hover. Home opens at `/desk/collection`. The other root links are
   Payment Receipt, Payment Verification, Debt Refinancing, Debt Ledger Entry,
   Payment Receipt Adjustment.
   Advances has Advance Operation and Advance Ledger Entry. Reports has
@@ -257,8 +266,9 @@ microanimations run through `--icon-motion-opacity` and respect
 - `Service Management` (Gestión de servicios), module Service Management, icon
   `service-management-portfolio-duotone`. The glyph is a horizontal
   administrative portfolio with a split opening seam, a central accent clasp,
-  and a centered top handle that lifts slightly on hover. Opens on Subscriber.
-  Root links: Subscriber, Premises and Service Contract. Operations has Service
+  and a centered top handle that lifts slightly on hover. Home opens at
+  `/desk/service-management`. The other root links are Subscriber, Premises and
+  Service Contract. Operations has Service
   Status Cycle, Service Incident Report and Meter Reading. Services has Service Type,
   Service Category, Service Rate, Service Charge Type and Service Charge Rate.
   Benefits has Discount Rule and Benefit Discount. Reports has Delinquent
@@ -267,19 +277,19 @@ microanimations run through `--icon-motion-opacity` and respect
 - `Billing` (Facturación), module Billing, icon `billing-invoice-duotone`. The
   glyph is a vertical sawtooth-bottom invoice with interior lines and an
   overlapping accent coin bearing a vector dollar sign that rises on hover.
-  Opens on Monthly Bill. Root links: Monthly Bill, Billing Regularization,
+  Home opens at `/desk/billing`. The other root links are Monthly Bill, Billing Regularization,
   Connection Bill and Service Charge. Reports has Billing and Collections,
-  Billing Regularizations and Billing Continuity Monitor. The monitor opens
-  `/desk/billing` and uses the common contract-period resolver. Native read
-  permissions scope the contracts, billing years and cycles shown. A minimal
-  Billing workspace supplies that monitor on new installations. Settings has
+  Billing Regularizations. Billing Continuity loads separately inside Home and
+  uses the common contract-period resolver. Its paginated detail accepts
+  contract and date filters and retains the existing authorized issuance action.
+  Native read permissions scope the contracts, billing years and cycles. Settings has
   Billing Year, Billing Cycle and Billing Settings. File:
   `qota/billing/sidebar/billing/billing.json`.
 - `Treasury` (Tesorería), module Treasury, icon `treasury-safe-duotone`. The
   glyph is a rounded safe with an interior door seam, lateral hinges, bottom
   supports, a three-spoke accent dial that rotates on hover, and a corner
-  accent coin bearing a vector dollar sign that rises slightly on hover. Opens
-  on Treasury Monitor (`/desk/treasury`), the first root link. The other root
+  accent coin bearing a vector dollar sign that rises slightly on hover. Home
+  opens at `/desk/treasury` and uses the Treasury Monitor. The other root
   links are Cash Session, Collection Point, Treasury Account, Income Receipt
   and Expense Receipt. Operations has Treasury Opening Balance,
   Cash Session Exceptional Closure, Treasury Ledger Entry, Treasury Enablement
@@ -292,9 +302,8 @@ microanimations run through `--icon-motion-opacity` and respect
   Denomination, Income Category, Expense Category and Treasury Settings. The
   sidebar is `qota/treasury/sidebar/treasury/treasury.json`.
 
-The Service Management workspace is available at `/desk/service-management`.
-Contract Service remains accessible from links on Service Contract and related
-forms. The symbols `governance-house-duotone` and `expenditures-coin-duotone`
+Contract Service is accessible from Home and from links on Service Contract and
+related forms. The symbols `governance-house-duotone` and `expenditures-coin-duotone`
 remain in the sprite and are unused.
 
 Sidebar item labels and dock titles are stored in English. The desk
@@ -413,6 +422,11 @@ period until its authorized reversal. Confirmed advances or receipts, fictitious
 suspensions and artificial bills have no role in representing an exclusion.
 
 ## Collections
+
+Collections Home summarizes new tender by effective payment date, issued
+outstanding obligations by due date, active refinanced principal and
+available advances and credit under the reader's permissions. The native
+Payment Receipt list retains the daily operating dashboard and cash session actions.
 
 The native Payment Receipt list shows institutional daily collection and receipt
 counts, the operator's cash session when Treasury is enabled, and quick filters
@@ -783,23 +797,38 @@ reversals. The breakdown uses the session's frozen precision and existing
 ledger movements. Older closing snapshots render with the amounts they contain.
 
 `Fund Advance` (`FADV-.YY.-.#####`) records actual funds disbursed to a
-`Treasury Beneficiary`. The authorized origin requires an opening balance and
-enough available funds. A collection point also requires
-`allow_fund_advances` and the operator's current-day open session. The advance
-stores the issuer, date, purpose and due date. Treasury Settings govern the
-settlement deadline and whether a beneficiary can receive several ordinary
-outstanding advances. Drafts carry no disbursement. The remaining amount
-determines `Pending Settlement`, `Partially Settled` or `Settled`.
+`Treasury Beneficiary` from a `Collection Point` or `Main Cash` account.
+Each origin owns `allow_fund_advances`, `allow_multiple_pending_fund_advances`
+and `fund_advance_limit`. New origins default to disabled with a zero limit.
+An enabled origin requires a positive limit at the cycle's currency precision.
+Capacity is the positive remainder of the configured limit after all effective
+outstanding amounts from that origin, including complements. Zero authorizes
+zero. Reducing the limit can leave an origin over its limit while its existing
+advances remain valid. The origin also needs an opening balance and sufficient
+available cash. A collection point requires the operator's current-day open
+session. The capacity persists across sessions. The advance stores the issuer,
+date, purpose and due date. Treasury Settings retain the settlement deadline
+and the institution-wide limit on the number of ordinary advances per
+`Treasury Beneficiary` (`allow_multiple_fund_advances`). Each origin may
+independently limit itself to one outstanding ordinary advance. Drafts carry
+no disbursement. The outstanding amount determines `Pending Settlement`,
+`Partially Settled` or `Settled`.
 
 `Fund Settlement` (`FSET-.YY.-.#####`) checks an explicit partial or full amount
 against the locked outstanding balance and uniquely claims each submitted
 expense receipt. Spend above the amount to settle requires the unique
 complementary advance created by the settlement for the exact difference and
 the same beneficiary. The complementary advance chooses its own authorized
-origin, records its own disbursement and must be disbursed before the
-settlement closes both amounts. Spend below the amount to settle requires
-explicit confirmation of the exact money received at an authorized destination,
-which can differ from the original origin. The receiving operator, time and
+cash origin, requires that origin's authorization, capacity and available cash
+and records its own disbursement. Both ordinary-advance count policies exempt
+this exact complement. Its disbursement precedes settlement of both amounts.
+Spend below the amount to settle requires explicit confirmation of the exact
+money received at an authorized cash destination, which can differ from the
+original origin. Effective settlements restore capacity at the disbursement
+origin while the physical return credits the receiving cash origin. Disabling
+advances at an origin preserves settlement and return operations. Historical
+bank disbursements and returns retain their references and audit history.
+The receiving operator, time and
 unique destination reference accompany the return movement. Returns can
 repay the entire portion and post as `Fund Settlement Return`. Submission,
 receipt claims and derived balances are atomic. An authorized cancellation
@@ -828,10 +857,15 @@ financial posting and period administration share a transactional lock.
 Authorized release records its own actor, date and reason. The effective
 posting date governs new reconciliation operations on historical items.
 
-The Treasury Monitor shows the active cycle's authorized available balances,
-reserves, pending advances and cash differences, outstanding transfers and
-payment verifications, open sessions and overdue advances. It identifies
-reserve impairment separately from physical cash. The eight Treasury reports
+The Treasury Monitor groups the active cycle into funds availability, pending
+operations, fund advances and reconciliation. It totals authorized available
+balances across collection points, cash offices and bank accounts. It shows
+custody and reserves separately, links pending operations to Desk, and
+displays outstanding and overdue advances, utilization and remaining capacity
+per readable cash origin. A disabled origin with visible outstanding advances
+remains in the table. Shortages, surpluses and reserve impairment remain
+independent indicators. The satisfactory reconciliation indicator requires
+complete evidence of cleared differences and sufficient reserves. The eight Treasury reports
 use native document permissions and the viewer's account or point access
 before presenting movements, balances or totals. `Cash Session Summary` and
 `Collection Point Statement` require report permission on `Collection Point`

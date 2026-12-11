@@ -16,7 +16,11 @@
   "section_description",
   "description",
   "section_assignments",
-  "assigned_users"
+  "assigned_users",
+  "fund_advance_section",
+  "allow_fund_advances",
+  "allow_multiple_pending_fund_advances",
+  "fund_advance_limit"
  ],
  "fields": [
   {
@@ -92,6 +96,33 @@
    "fieldtype": "Table",
    "label": "Assigned Users",
    "options": "Collection Point Assignment"
+  },
+  {
+   "fieldname": "fund_advance_section",
+   "fieldtype": "Section Break",
+   "label": "Fund Advances"
+  },
+  {
+   "fieldname": "allow_fund_advances",
+   "fieldtype": "Check",
+   "label": "Allow Fund Advances",
+   "default": "0"
+  },
+  {
+   "fieldname": "allow_multiple_pending_fund_advances",
+   "fieldtype": "Check",
+   "label": "Allow Multiple Pending Fund Advances",
+   "default": "0",
+   "depends_on": "eval:doc.allow_fund_advances"
+  },
+  {
+   "fieldname": "fund_advance_limit",
+   "fieldtype": "Currency",
+   "label": "Outstanding Fund Advance Limit",
+   "default": "0",
+   "depends_on": "eval:doc.allow_fund_advances",
+   "mandatory_depends_on": "eval:doc.allow_fund_advances",
+   "description": "Maximum total outstanding balance for this cash origin."
   }
  ],
  "grid_page_length": 50,

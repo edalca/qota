@@ -15,7 +15,11 @@
   "bank_name",
   "account_reference",
   "section_description",
-  "description"
+  "description",
+  "fund_advance_section",
+  "allow_fund_advances",
+  "allow_multiple_pending_fund_advances",
+  "fund_advance_limit"
  ],
  "fields": [
   {
@@ -82,6 +86,35 @@
    "fieldname": "description",
    "fieldtype": "Small Text",
    "label": "Description"
+  },
+  {
+   "fieldname": "fund_advance_section",
+   "fieldtype": "Section Break",
+   "label": "Fund Advances",
+   "depends_on": "eval:doc.account_type === 'Main Cash'"
+  },
+  {
+   "fieldname": "allow_fund_advances",
+   "fieldtype": "Check",
+   "label": "Allow Fund Advances",
+   "default": "0",
+   "depends_on": "eval:doc.account_type === 'Main Cash'"
+  },
+  {
+   "fieldname": "allow_multiple_pending_fund_advances",
+   "fieldtype": "Check",
+   "label": "Allow Multiple Pending Fund Advances",
+   "default": "0",
+   "depends_on": "eval:doc.allow_fund_advances && doc.account_type === 'Main Cash'"
+  },
+  {
+   "fieldname": "fund_advance_limit",
+   "fieldtype": "Currency",
+   "label": "Outstanding Fund Advance Limit",
+   "default": "0",
+   "depends_on": "eval:doc.allow_fund_advances && doc.account_type === 'Main Cash'",
+   "mandatory_depends_on": "eval:doc.allow_fund_advances && doc.account_type === 'Main Cash'",
+   "description": "Maximum total outstanding balance for this cash origin."
   }
  ],
  "grid_page_length": 50,

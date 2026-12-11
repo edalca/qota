@@ -294,21 +294,10 @@ class TreasuryReportingP08DatabaseTests(unittest.TestCase):
 
 		# Reuse the same authorized Treasury cycle to verify economic recognition
 		# and the physical disbursement as independent facts.
-		main = (
-			frappe.get_doc(
-				{
-					"doctype": _ACCOUNT,
-					"account_name": f"Reporting main {self.tag}",
-					"account_type": "Main Cash",
-					"enabled": 1,
-				}
-			)
-			.insert()
-			.name
-		)
-		self.fixture._opening(_ACCOUNT, main, 40)
 		fund = fund_fixtures.TreasuryFundSettlementDatabaseTests()
-		fund.origin = main
+		fund.tag = self.tag
+		fund.origin = main = fund._account("reporting main")
+		self.fixture._opening(_ACCOUNT, main, 40)
 		fund.beneficiary = (
 			frappe.get_doc(
 				{
@@ -496,7 +485,9 @@ class TreasuryReportingP08DatabaseTests(unittest.TestCase):
 		self._as("Administrator")
 		self._transfer(bank, destination, 6)
 		fund = fund_fixtures.TreasuryFundSettlementDatabaseTests()
-		fund.origin = bank
+		fund.tag = self.tag
+		fund.origin = fund._account("monitor cash")
+		self.fixture._opening(_ACCOUNT, fund.origin, 100)
 		fund.beneficiary = frappe.get_doc({
 			"doctype": "Treasury Beneficiary",
 			"beneficiary_name": f"Monitor test {self.tag}",
@@ -506,6 +497,7 @@ class TreasuryReportingP08DatabaseTests(unittest.TestCase):
 		advance = fund._advance(13)
 		manager = self.fixture._user("Treasury User")
 		self._limit(manager, _ACCOUNT, bank)
+		self._limit(manager, _ACCOUNT, fund.origin)
 		self._limit(manager, _POINT, point)
 		self._as(manager)
 		with patch(
@@ -515,11 +507,17 @@ class TreasuryReportingP08DatabaseTests(unittest.TestCase):
 		m = data["metrics"]
 		self.assertEqual(data["enablement_cycle"], self.fixture.cycle)
 		self.assertEqual(Decimal(m["available_collection_points"]), 20)
-		self.assertEqual(Decimal(m["available_bank_accounts"]), 81)
+		self.assertEqual(Decimal(m["available_bank_accounts"]), 94)
+		self.assertEqual(Decimal(m["available_main_cash"]), 87)
+		self.assertEqual(Decimal(m["total_available"]), 201)
 		self.assertEqual(Decimal(m["reserved_for_transfers"]), 6)
 		self.assertEqual(Decimal(m["pending_shortages"]), 10)
 		self.assertEqual(Decimal(m["pending_surpluses"]), 5)
 		self.assertEqual(Decimal(m["pending_advances"]), 13)
 		self.assertEqual((m["overdue_advance_count"], Decimal(m["overdue_advances"])), (1, 13))
 		self.assertEqual((m["pending_transfers"], m["open_sessions"]), (1, 1))
+		self.assertTrue(data["reconciliation_pending"])
+		self.assertFalse(data["reconciliation_clear"])
+		cash, = data["capacity"]
+		self.assertEqual((cash["name"], Decimal(cash["outstanding"])), (fund.origin, 13))
 		self.assertNotIn(destination, str(data))

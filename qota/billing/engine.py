@@ -203,7 +203,6 @@ def _get_service_consumption_and_reading(
 	if not metered_days:
 		return Decimal("0"), []
 
-	last_metered_day = metered_days[-1]["date"]
 	periodic_row = None
 
 	if cycle_name:
@@ -236,15 +235,8 @@ def _get_service_consumption_and_reading(
 		as_dict=True,
 	)
 
-	# If service was Metered on cycle_end, Periodic reading is mandatory unless closed by end-day Suspension/Termination
-	still_active_on_end = metered_days[-1]["date"] == cycle_end
-	closing_types = {"Suspension Cut", "Termination Final", "Meter Replacement Final"}
-	has_end_closing_op = any(
-		r.reading_type in closing_types and getdate(r.reading_date) >= last_metered_day
-		for r in op_rows
-	)
-
-	if still_active_on_end and not periodic_row and not projection_mode:
+	missing = missing_meter_reading(metered_days, cycle_end, periodic_row, op_rows)
+	if missing == "Periodic" and not projection_mode:
 		raise BillingIssueError(
 			"MISSING_READING",
 			_("Missing Reading"),
@@ -252,7 +244,7 @@ def _get_service_consumption_and_reading(
 			contract_service=cs_doc.name,
 		)
 
-	if not still_active_on_end and not periodic_row and not has_end_closing_op and not projection_mode:
+	if missing == "Closing" and not projection_mode:
 		raise BillingIssueError(
 			"MISSING_READING",
 			_("Missing Closing Meter Reading"),
@@ -266,6 +258,21 @@ def _get_service_consumption_and_reading(
 	if periodic_row:
 		readings.append(periodic_row)
 	return sum((_dec(r.consumption) for r in readings), Decimal(0)), [r.name for r in readings]
+
+
+def missing_meter_reading(metered_days, cycle_end, periodic_row, operational_rows):
+	if not metered_days or periodic_row:
+		return None
+	last_metered_day = metered_days[-1]["date"]
+	if last_metered_day == cycle_end:
+		return "Periodic"
+	closing_types = {"Suspension Cut", "Termination Final", "Meter Replacement Final"}
+	if not any(
+		row.reading_type in closing_types and getdate(row.reading_date) >= last_metered_day
+		for row in operational_rows
+	):
+		return "Closing"
+	return None
 
 
 def _price_metered_consumption(total_m3: Decimal, rate: dict) -> Decimal:

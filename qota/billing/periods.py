@@ -151,14 +151,16 @@ def billing_periods_between(start, end, *, include_ordinary: bool = False) -> li
 class ContractPeriodEvidence:
 	"""Read one contract's evidence once, then classify all of its periods consistently."""
 
-	def __init__(self, contract: str, *, lock: bool = False, bills=None):
+	def __init__(
+		self, contract: str, *, lock: bool = False, bills=None, exclusions=None, services=None, consumption=None,
+	):
 		self.contract = contract
 		self.bills = bills if bills is not None else frappe.get_all(
 			"Monthly Bill", filters={"service_contract": contract, "docstatus": 1},
 			fields=["name", "docstatus", "billing_cycle", "fiscal_year", "fiscal_month", "start_date", "end_date"],
 		)
-		self.exclusions = []
-		if frappe.db.exists("DocType", "Billing Regularization"):
+		self.exclusions = exclusions if exclusions is not None else []
+		if exclusions is None and frappe.db.exists("DocType", "Billing Regularization"):
 			self.exclusions = frappe.db.sql(
 				"""
 				SELECT regularization.name, item.billing_cycle, item.billing_year AS fiscal_year, item.fiscal_month
@@ -170,7 +172,8 @@ class ContractPeriodEvidence:
 				""" + (" FOR UPDATE" if lock else ""),
 				(contract,), as_dict=True,
 			)
-		self.services = None
+		self.services = services
+		self.consumption = consumption
 
 	def classify(self, period: dict, *, ignored_bill: str | None = None, existing_only: bool = False) -> dict:
 		"""Return the state and any evidence issue. Missing history is never zero activity."""
@@ -215,14 +218,25 @@ class ContractPeriodEvidence:
 		if any(active_days):
 			return {"state": PENDING}
 
+		if self.consumption is not None:
+			has_consumption = any(
+				(cycle and reading.billing_cycle == cycle)
+				or (reading.reading_date and start <= reading.reading_date <= end)
+				for reading in self.consumption
+			)
+		else:
+			has_consumption = self.has_recorded_consumption(start, end, cycle)
+		if has_consumption:
+			return {"state": PENDING, "issue": _("Meter consumption exists without accredited active days.")}
+		return {"state": RESOLVED_WITHOUT_CHARGE}
+
+	def has_recorded_consumption(self, start, end, cycle):
 		reading_filters = {
 			"service_contract": self.contract, "docstatus": 1, "consumption": [">", 0],
 			"reading_date": ["between", [start, end]],
 		}
-		if frappe.db.exists("Meter Reading", reading_filters) or (
+		return frappe.db.exists("Meter Reading", reading_filters) or (
 			cycle and frappe.db.exists("Meter Reading", {
 				"service_contract": self.contract, "docstatus": 1, "consumption": [">", 0], "billing_cycle": cycle,
 			})
-		):
-			return {"state": PENDING, "issue": _("Meter consumption exists without accredited active days.")}
-		return {"state": RESOLVED_WITHOUT_CHARGE}
+		)

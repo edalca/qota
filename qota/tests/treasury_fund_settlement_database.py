@@ -27,6 +27,7 @@ from qota.treasury.doctype.fund_settlement.fund_settlement import (
 )
 from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import get_container_balances
 from qota.treasury.doctype.treasury_transfer.treasury_transfer import accept_transfer, cancel_pending_transfer
+from qota.treasury.report.monitor import get_treasury_monitor
 
 
 class TreasuryFundSettlementDatabaseTests(unittest.TestCase):
@@ -65,7 +66,6 @@ class TreasuryFundSettlementDatabaseTests(unittest.TestCase):
 		settings = frappe.get_single("Treasury Settings")
 		settings.enable_treasury = 1
 		settings.cash_count_mode = "Total Amount"
-		settings.allow_fund_advances = 0
 		settings.allow_multiple_fund_advances = 0
 		settings.fund_advance_settlement_days = 30
 		settings.save()
@@ -86,14 +86,33 @@ class TreasuryFundSettlementDatabaseTests(unittest.TestCase):
 		return frappe.get_doc({
 			"doctype": "Treasury Account", "account_name": f"{label} {self.tag}",
 			"account_type": "Main Cash", "enabled": 1,
+			"allow_fund_advances": 1, "fund_advance_limit": 10000,
 		}).insert().name
 
-	def _advance(self, amount=5000):
+	def _beneficiary(self, label):
 		return frappe.get_doc({
-			"doctype": "Fund Advance", "treasury_beneficiary": self.beneficiary,
-			"origin_type": "Treasury Account", "origin_name": self.origin,
+			"doctype": "Treasury Beneficiary", "beneficiary_name": f"{label} {self.tag}",
+			"beneficiary_type": "Individual", "enabled": 1,
+		}).insert().name
+
+	def _draft(self, amount, *, origin=None, beneficiary=None):
+		return frappe.get_doc({
+			"doctype": "Fund Advance", "treasury_beneficiary": beneficiary or self.beneficiary,
+			"origin_type": "Treasury Account", "origin_name": origin or self.origin,
 			"amount": amount, "posting_date": local_today(), "purpose": "Purchase materials",
-		}).insert().submit().reload()
+		}).insert()
+
+	def _advance(self, amount=5000, **kwargs):
+		return self._draft(amount, **kwargs).submit().reload()
+
+	def _policy(self, name=None, *, limit=10000, enabled=1, multiple=0, kind="Treasury Account"):
+		return frappe.get_doc(kind, name or self.origin).update({
+			"allow_fund_advances": enabled, "allow_multiple_pending_fund_advances": multiple,
+			"fund_advance_limit": limit,
+		}).save()
+
+	def _capacity(self, name=None):
+		return next(row for row in get_treasury_monitor()["capacity"] if row["name"] == (name or self.origin))
 
 	def _expense(self, advance, amount):
 		return frappe.get_doc({
@@ -137,9 +156,9 @@ class TreasuryFundSettlementDatabaseTests(unittest.TestCase):
 		}).insert().submit()
 		return point
 
-	def _point_advance(self, point, amount):
+	def _point_advance(self, point, amount, *, beneficiary=None):
 		return frappe.get_doc({
-			"doctype": "Fund Advance", "treasury_beneficiary": self.beneficiary,
+			"doctype": "Fund Advance", "treasury_beneficiary": beneficiary or self.beneficiary,
 			"origin_type": "Collection Point", "origin_name": point, "amount": amount,
 			"purpose": "Purchase supplies", "posting_date": local_today(),
 		}).insert()
@@ -258,10 +277,8 @@ class TreasuryFundSettlementDatabaseTests(unittest.TestCase):
 		advance = self._point_advance(point, 1200)
 		self._expect_rejection("No Open Cash Session", lambda: advance.reload().submit())
 		session = open_cash_session(point, counted_opening_cash=1000)["name"]
-		self._expect_rejection("Fund advances from Collection Points are disabled", lambda: advance.reload().submit())
-		settings = frappe.get_single("Treasury Settings")
-		settings.allow_fund_advances = 1
-		settings.save()
+		self._expect_rejection("disabled for this cash origin", lambda: advance.reload().submit())
+		self._policy(point, kind="Collection Point")
 		self._expect_rejection("Insufficient available funds", lambda: advance.reload().submit())
 		advance.reload()
 		advance.amount = 800
@@ -277,11 +294,161 @@ class TreasuryFundSettlementDatabaseTests(unittest.TestCase):
 		self.assertEqual(self._return_entry(settlement).cash_session, session)
 		self.assertEqual(get_container_balances("Collection Point", point, self.cycle)["physical_balance"], 1000)
 
+	def test_origin_limits_are_cumulative_and_restore_only_on_effective_settlement(self):
+		self._expect_rejection("zero or greater", lambda: self._policy(limit=-1, enabled=0))
+		self._expect_rejection("positive outstanding limit", lambda: self._policy(limit=0))
+		self._policy(limit=0, enabled=0)
+		# Simulate an older origin with an enabled flag and an empty limit.
+		frappe.db.set_value("Treasury Account", self.origin, "allow_fund_advances", 1)
+		self._expect_rejection("remaining fund advance capacity", lambda: self._advance(1))
+		self._policy(limit=5000, multiple=1)
+		total_movements = frappe.db.count("Treasury Ledger Entry")
+		first = self._advance(3500)
+		other = self._beneficiary("Second purchaser")
+		self._expect_rejection("remaining fund advance capacity", lambda: self._advance("1500.01", beneficiary=other))
+		second = self._advance(1500, beneficiary=other)
+		self.assertTrue(self._capacity()["no_capacity"])
+		self.assertEqual(frappe.db.count("Treasury Ledger Entry"), total_movements + 2)
+		self._policy(limit=3000, multiple=1)
+		row = self._capacity()
+		self.assertTrue(row["over_limit"])
+		self.assertEqual((Decimal(row["remaining"]), Decimal(row["utilization"]) > 100), (0, True))
+		partial = self._settlement(first, self._expense(first, 2500), settlement_type="Partial", amount=2500)
+		self.assertEqual(Decimal(self._capacity()["outstanding"]), 5000)
+		partial.submit()
+		self.assertEqual(Decimal(self._capacity()["remaining"]), 500)
+		self._policy(limit=3000, enabled=0, multiple=1)
+		self.assertFalse(self._capacity()["enabled"])
+		self._expect_rejection("disabled for this cash origin", lambda: self._advance(1))
+		self.assertEqual((second.reload().pending_amount, first.reload().pending_amount), (1500, 1000))
+		last = self._settlement(first, return_destination=self.alternate, reference=self.tag)
+		receive_return_and_submit(last.name, 1000)
+		self.assertEqual((first.reload().pending_amount, Decimal(self._capacity()["remaining"])), (0, 1500))
+		self._assert_balance(self.origin, 5000)
+		self._assert_balance(self.alternate, 11000)
+
+	def test_ordinary_origin_and_beneficiary_rules_are_independent(self):
+		self._advance(100)
+		other = self._beneficiary("Second purchaser")
+		self._expect_rejection("cash origin already has", lambda: self._advance(100, beneficiary=other))
+		self._expect_rejection("Beneficiary .* already has", lambda: self._advance(100, origin=self.alternate))
+		self._policy(multiple=1)
+		self._advance(100, beneficiary=other)
+		settings = frappe.get_single("Treasury Settings")
+		settings.allow_multiple_fund_advances = 1
+		settings.save()
+		self._advance(100)
+		self._advance(100, origin=self.alternate)
+		self._expect_rejection("cash origin already has", lambda: self._advance(100, origin=self.alternate, beneficiary=other))
+		settings.reload()
+		settings.enable_treasury = 0
+		self._expect_rejection("Fund Advance", settings.save)
+
+	def test_cash_session_reopening_keeps_outstanding_capacity(self):
+		point = self._cashier_point()
+		self._policy(point, limit=500, multiple=1, kind="Collection Point")
+		session = open_cash_session(point, counted_opening_cash=1000)["name"]
+		self._point_advance(point, 450).submit()
+		close_session(session, counted_closing_cash=550)
+		reopened = open_cash_session(point, counted_opening_cash=550)["name"]
+		self.assertNotEqual(reopened, session)
+		self.assertEqual(Decimal(self._capacity(point)["remaining"]), 50)
+		draft = self._point_advance(point, "50.01", beneficiary=self._beneficiary("Other point purchaser"))
+		self._expect_rejection("remaining fund advance capacity", lambda: draft.reload().submit())
+
+	def test_bank_cannot_disburse_or_receive_a_new_return(self):
+		bank = frappe.get_doc({
+			"doctype": "Treasury Account", "account_name": f"Bank {self.tag}",
+			"account_type": "Bank", "bank_name": "Test Bank", "enabled": 1,
+		}).insert().name
+		self._expect_rejection("not allowed for this operation", lambda: self._draft(100, origin=bank))
+		self._expect_rejection("policies apply only to cash", lambda: self._policy(bank))
+		advance = self._advance(100)
+		self._expect_rejection(
+			"not allowed for this operation", lambda: self._settlement(advance, return_destination=bank, reference=self.tag),
+		)
+
+	def test_historical_bank_advance_can_be_settled_at_a_cash_destination(self):
+		advance = self._advance(100)
+		# Model the recorded origin type of a disbursement made before the
+		# cash-only rule on this disposable database.
+		frappe.db.set_value("Treasury Account", self.origin, {"account_type": "Bank", "bank_name": "Historical Bank"})
+		self.assertNotIn(self.origin, [row["name"] for row in get_treasury_monitor()["capacity"]])
+		settlement = self._settlement(advance, return_destination=self.alternate, reference=self.tag)
+		receive_return_and_submit(settlement.name, 100)
+		self.assertEqual((advance.reload().origin_name, advance.pending_amount), (self.origin, 0))
+		self.assertEqual(self._return_entry(settlement).container_name, self.alternate)
+
+	def test_complement_checks_limit_and_cash_but_ignores_ordinary_counts(self):
+		self._advance(9500, origin=self.alternate, beneficiary=self._beneficiary("Other cash office purchaser"))
+		original = self._advance(1000)
+		settlement = self._settlement(original, self._expense(original, 1500))
+		complement = frappe.get_doc("Fund Advance", request_complementary_advance(settlement.name))
+		complement.origin_type = "Treasury Account"
+		complement.origin_name = self.alternate
+		complement.save()
+		self._policy(self.alternate, limit=9999)
+		self._expect_rejection("remaining fund advance capacity", lambda: complement.reload().submit())
+		self._policy(self.alternate, limit=10000, enabled=0)
+		self._expect_rejection("disabled for this cash origin", lambda: complement.reload().submit())
+		self._policy(self.alternate, limit=10000)
+		transfer = self._transfer("Treasury Account", self.alternate, "Treasury Account", self.origin, 100)
+		self._expect_rejection("Insufficient available funds", lambda: complement.reload().submit())
+		cancel_pending_transfer(transfer, "Test transfer did not move", True)
+		complement.reload().submit()
+		self.assertTrue(self._capacity(self.alternate)["no_capacity"])
+		settlement.reload().submit()
+		self.assertEqual((original.reload().pending_amount, complement.reload().pending_amount), (0, 0))
+		self.assertEqual(Decimal(self._capacity(self.alternate)["remaining"]), 500)
+
+	def test_concurrent_disbursements_recheck_capacity_and_beneficiary(self):
+		if os.environ.get("QOTA_TEST_FUND_CONCURRENCY") != "1":
+			self.skipTest("Requires committed fixtures on a disposable site.")
+		self._policy(limit=500, multiple=1)
+		other = self._beneficiary("Concurrent purchaser")
+		same_origin = (self._draft(300), self._draft(300, beneficiary=other))
+		same_beneficiary = (self._draft(100), self._draft(100, origin=self.alternate))
+		frappe.db.commit()
+		for drafts, message in (
+			(same_origin, "remaining fund advance capacity"),
+			(same_beneficiary, "already has a pending Fund Advance"),
+		):
+			# Finish the first race before setting up a neutral beneficiary scope
+			# for the second. Both requests use independent MariaDB connections.
+			if drafts == same_beneficiary:
+				winner = next(doc for doc in same_origin if doc.reload().docstatus == 1)
+				cancel_fund_advance(winner.name, "Reset first concurrent fixture")
+				frappe.db.commit()
+			results = _run_two_threads_isolated(
+				frappe.local.site,
+				lambda: frappe.get_doc("Fund Advance", drafts[0].name).submit().name,
+				lambda: frappe.get_doc("Fund Advance", drafts[1].name).submit().name,
+			)
+			self.assertEqual(len([value for status, value in results if status == "ok"]), 1, results)
+			failure, = [value for status, value in results if status == "err"]
+			self.assertTrue(issubclass(failure[0], frappe.ValidationError), results)
+			self.assertIn(message, failure[1])
+			frappe.db.rollback()
+
+	def test_concurrent_insert_and_submit_shares_the_origin_limit(self):
+		if os.environ.get("QOTA_TEST_FUND_CONCURRENCY") != "1":
+			self.skipTest("Requires committed fixtures on a disposable site.")
+		self._policy(limit=500, multiple=1)
+		other = self._beneficiary("Concurrent new purchaser")
+		frappe.db.commit()
+		results = _run_two_threads_isolated(
+			frappe.local.site,
+			lambda: self._advance(300).name,
+			lambda: self._advance(300, beneficiary=other).name,
+		)
+		self.assertEqual(len([value for status, value in results if status == "ok"]), 1, results)
+		failure, = [value for status, value in results if status == "err"]
+		self.assertTrue(issubclass(failure[0], frappe.ValidationError), results)
+		self.assertIn("remaining fund advance capacity", failure[1])
+
 	def test_cash_closing_breakdown_matches_ledger_and_renders_historical_summary(self):
 		point = self._cashier_point()
-		settings = frappe.get_single("Treasury Settings")
-		settings.allow_fund_advances = 1
-		settings.save()
+		self._policy(point, kind="Collection Point")
 		session = open_cash_session(point, counted_opening_cash=1000)["name"]
 		cancelled_advance = self._point_advance(point, 600).submit()
 		cancel_fund_advance(cancelled_advance.name, "Beneficiary returned the full disbursement")

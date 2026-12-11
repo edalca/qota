@@ -48,21 +48,20 @@ class NavigationStructureTest(unittest.TestCase):
                 sections[current] = []
             elif row['type'] == 'Link':
                 sections[current].append(row['link_to'])
-        self.assertEqual(sections['root'], ['Subscriber', 'Premises', 'Service Contract'])
+        self.assertEqual(sections['root'], ['Service Management', 'Subscriber', 'Premises', 'Service Contract'])
         self.assertEqual(sections['Operations'], ['Service Status Cycle', 'Service Incident Report', 'Meter Reading'])
         self.assertEqual(sections['Services'], ['Service Type', 'Service Category', 'Service Rate', 'Service Charge Type', 'Service Charge Rate'])
         self.assertEqual(sections['Benefits'], ['Discount Rule', 'Benefit Discount'])
         self.assertNotIn('Contract Service', sum(sections.values(), []))
         billing = load('billing/sidebar/billing/billing.json')
         roots = [r['link_to'] for r in billing['items'] if r['type'] == 'Link' and not r.get('child')]
-        self.assertEqual(roots, ['Monthly Bill', 'Billing Regularization', 'Connection Bill', 'Service Charge'])
-        monitor = next(r for r in billing['items'] if r.get('label') == 'Billing Continuity Monitor')
-        self.assertEqual((monitor['link_type'], monitor['link_to']), ('Workspace', 'Billing'))
+        self.assertEqual(roots, ['Billing', 'Monthly Bill', 'Billing Regularization', 'Connection Bill', 'Service Charge'])
+        self.assertNotIn('Billing Continuity Monitor', [r['label'] for r in billing['items']])
         collection = load('collections/sidebar/collection/collection.json')
         collection_roots = [r['link_to'] for r in collection['items'] if r['type'] == 'Link' and not r.get('child')]
         self.assertEqual(
             collection_roots,
-            ['Payment Receipt', 'Payment Verification', 'Debt Refinancing', 'Debt Ledger Entry', 'Payment Receipt Adjustment'],
+            ['Collection', 'Payment Receipt', 'Payment Verification', 'Debt Refinancing', 'Debt Ledger Entry', 'Payment Receipt Adjustment'],
         )
         treasury = load('treasury/sidebar/treasury/treasury.json')
         treasury_sections = {'root': []}
@@ -110,6 +109,20 @@ class NavigationStructureTest(unittest.TestCase):
         self.assertEqual([r['custom_block_name'] for r in workspace['custom_blocks']], ['Billing Continuity Monitor'])
         content = json.loads(workspace['content'])
         self.assertEqual([r['data']['custom_block_name'] for r in content if r['type'] == 'custom_block'], ['Billing Continuity Monitor'])
+
+    def test_each_dock_sidebar_lands_on_its_home_workspace(self):
+        fixtures = {row['name'] for row in load('fixtures/custom_html_block.json')}
+        for path in ROOT.glob('*/sidebar/*/*.json'):
+            sidebar = load(path)
+            first = sidebar['items'][0]
+            self.assertEqual(
+                (first['label'], first['icon'], first['link_type'], first['link_to']),
+                ('Home', 'house', 'Workspace', sidebar['name']),
+            )
+            workspace = load(path.relative_to(ROOT).as_posix().replace('/sidebar/', '/workspace/'))
+            self.assertEqual((workspace['name'], workspace['module']), (sidebar['name'], sidebar['module']))
+            for block in workspace['custom_blocks']:
+                self.assertIn(block['custom_block_name'], fixtures)
 
     def test_treasury_workspace_contains_monitor(self):
         workspace = load('treasury/workspace/treasury/treasury.json')

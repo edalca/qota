@@ -16,6 +16,7 @@ from qota.treasury.doctype.collection_user.collection_user import (
 	get_collection_user_for_user,
 	lock_collection_users,
 )
+from qota.treasury.fund_advance_policy import validate_fund_advance_policy
 
 ALLOWED_ACCESS_MODES: tuple[str, ...] = ("Open Access", "Restricted Access")
 
@@ -103,6 +104,8 @@ class CollectionPoint(Document):
 			frappe.throw(_("Point Name is required."))
 		if self.access_mode not in ALLOWED_ACCESS_MODES:
 			frappe.throw(_("Access Mode must be Open Access or Restricted Access."))
+
+		validate_fund_advance_policy(self)
 
 		if not self.is_new():
 			self._validate_identity_immutability(self.point_name, self.location)

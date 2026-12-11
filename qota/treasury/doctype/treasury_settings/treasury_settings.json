@@ -12,7 +12,6 @@
   "section_audit",
   "status_change_reason",
   "fund_advance_section",
-  "allow_fund_advances",
   "allow_multiple_fund_advances",
   "fund_advance_settlement_days"
  ],
@@ -64,16 +63,11 @@
    "label": "Fund Advances"
   },
   {
-   "fieldname": "allow_fund_advances",
-   "fieldtype": "Check",
-   "label": "Allow Fund Advances",
-   "default": "0"
-  },
-  {
    "fieldname": "allow_multiple_fund_advances",
    "fieldtype": "Check",
-   "label": "Allow Multiple Fund Advances",
-   "default": "0"
+   "label": "Allow Multiple Fund Advances per Beneficiary",
+   "default": "0",
+   "description": "Allows a beneficiary to hold several ordinary fund advances across cash origins."
   },
   {
    "fieldname": "fund_advance_settlement_days",

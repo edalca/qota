@@ -32,17 +32,7 @@ msgstr ""
 msgid "91+ Days"
 msgstr ""
 
-#. Header text in the Service Management Workspace
-#: qota/service_management/workspace/service_management/service_management.json
-msgid "<span class=\"h4\">Service Management Dashboard</span>"
-msgstr ""
-
-#. Header text in the Service Management Workspace
-#: qota/service_management/workspace/service_management/service_management.json
-msgid "<span class=\"h4\">Shortcut</span>"
-msgstr ""
-
-#: qota/treasury/doctype/fund_advance/fund_advance.py:201
+#: qota/treasury/doctype/fund_advance/fund_advance.py:235
 msgid "A Collection Point disbursement must be posted on the current institutional date."
 msgstr ""
 
@@ -192,7 +182,7 @@ msgstr ""
 msgid "A new Treasury Enablement Cycle must start in Active status."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:95
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:129
 msgid "A partial settlement must be less than the pending Fund Advance balance."
 msgstr ""
 
@@ -333,26 +323,26 @@ msgid "Accept Receipt"
 msgstr ""
 
 #. Label of the access_mode (Select) field in DocType 'Collection Point'
-#: qota/treasury/doctype/collection_point/collection_point.json:51
+#: qota/treasury/doctype/collection_point/collection_point.json:55
 msgid "Access Mode"
 msgstr ""
 
-#: qota/treasury/doctype/collection_point/collection_point.py:105
+#: qota/treasury/doctype/collection_point/collection_point.py:106
 msgid "Access Mode must be Open Access or Restricted Access."
 msgstr ""
 
 #. Label of the section_account (Section Break) field in DocType 'Treasury
 #. Account'
-#: qota/treasury/doctype/treasury_account/treasury_account.json:33
+#: qota/treasury/doctype/treasury_account/treasury_account.json:37
 msgid "Account Details"
 msgstr ""
 
 #. Label of the account_name (Data) field in DocType 'Treasury Account'
-#: qota/treasury/doctype/treasury_account/treasury_account.json:39
+#: qota/treasury/doctype/treasury_account/treasury_account.json:43
 msgid "Account Name"
 msgstr ""
 
-#: qota/treasury/doctype/treasury_account/treasury_account.py:68
+#: qota/treasury/doctype/treasury_account/treasury_account.py:69
 msgid "Account Name is required."
 msgstr ""
 
@@ -363,22 +353,22 @@ msgid "Account Reconciliation"
 msgstr ""
 
 #. Label of the account_reference (Data) field in DocType 'Treasury Account'
-#: qota/treasury/doctype/treasury_account/treasury_account.json:75
+#: qota/treasury/doctype/treasury_account/treasury_account.json:79
 msgid "Account Reference"
 msgstr ""
 
 #. Label of the account_type (Select) field in DocType 'Treasury Account'
-#: qota/treasury/doctype/treasury_account/treasury_account.json:48
+#: qota/treasury/doctype/treasury_account/treasury_account.json:52
 #: qota/treasury/report/treasury_fund_status/treasury_fund_status.py:26
 msgid "Account Type"
 msgstr ""
 
-#: qota/treasury/doctype/treasury_account/treasury_account.py:104
+#: qota/treasury/doctype/treasury_account/treasury_account.py:107
 msgid "Account Type cannot be changed after the Treasury Account is created."
 msgstr ""
 
-#: qota/treasury/doctype/treasury_account/treasury_account.py:62
-#: qota/treasury/doctype/treasury_account/treasury_account.py:70
+#: qota/treasury/doctype/treasury_account/treasury_account.py:63
+#: qota/treasury/doctype/treasury_account/treasury_account.py:71
 msgid "Account Type must be Main Cash or Bank."
 msgstr ""
 
@@ -510,6 +500,10 @@ msgstr ""
 msgid "Active Cash Session"
 msgstr ""
 
+#: qota/public/js/service_management_home.js:73
+msgid "Active Contracts"
+msgstr ""
+
 #. Label of the active_days (Int) field in DocType 'Monthly Bill Item'
 #: qota/billing/doctype/monthly_bill_item/monthly_bill_item.json:112
 msgid "Active Days"
@@ -521,6 +515,16 @@ msgstr ""
 
 #: qota/collections/report/aging_report/aging_report.py:198
 msgid "Active Refinancing"
+msgstr ""
+
+#: qota/public/js/collections_home.js:67
+msgid "Active Refinancings"
+msgstr ""
+
+#: qota/public/js/service_management_home.js:44
+#: qota/public/js/service_management_home.js:75
+#: qota/public/js/service_management_home.js:78
+msgid "Active Services"
 msgstr ""
 
 #: qota/service_management/report/service_suspensions/service_suspensions.py:285
@@ -815,6 +819,10 @@ msgstr ""
 msgid "Advance Operation amount must be greater than zero."
 msgstr ""
 
+#: qota/public/js/collections_home.js:44
+msgid "Advance Operations"
+msgstr ""
+
 #. Name of a report
 #. Label of a Sidebar Item
 #: qota/collections/report/advance_payments/advance_payments.json:20
@@ -847,7 +855,7 @@ msgstr ""
 msgid "Advances"
 msgstr ""
 
-#: qota/treasury/report/monitor.py:45
+#: qota/treasury/report/monitor.py:49
 msgid "Advances Pending Settlement"
 msgstr ""
 
@@ -856,6 +864,10 @@ msgstr ""
 #: qota/collections/report/advances_and_surpluses/advances_and_surpluses.json:20
 #: qota/collections/sidebar/collection/collection.json:222
 msgid "Advances and Surpluses"
+msgstr ""
+
+#: qota/public/js/billing_home.js:77
+msgid "Affected Contracts"
 msgstr ""
 
 #. Option for the 'Condition Type' (Select) field in DocType 'Discount Rule'
@@ -909,7 +921,7 @@ msgstr ""
 msgid "All allocations must belong to the selected reconciliation container."
 msgstr ""
 
-#: qota/public/js/custom_block_strings.js:9
+#: qota/public/js/billing_home.js:78
 msgid "All billed to date."
 msgstr ""
 
@@ -944,9 +956,10 @@ msgstr ""
 msgid "Allow Fine Modification"
 msgstr ""
 
-#. Label of the allow_fund_advances (Check) field in DocType 'Treasury
-#. Settings'
-#: qota/treasury/doctype/treasury_settings/treasury_settings.json:69
+#. Label of the allow_fund_advances (Check) field in DocType 'Collection Point'
+#. Label of the allow_fund_advances (Check) field in DocType 'Treasury Account'
+#: qota/treasury/doctype/collection_point/collection_point.json:108
+#: qota/treasury/doctype/treasury_account/treasury_account.json:99
 msgid "Allow Fund Advances"
 msgstr ""
 
@@ -976,8 +989,17 @@ msgstr ""
 
 #. Label of the allow_multiple_fund_advances (Check) field in DocType 'Treasury
 #. Settings'
-#: qota/treasury/doctype/treasury_settings/treasury_settings.json:75
-msgid "Allow Multiple Fund Advances"
+#: qota/treasury/doctype/treasury_settings/treasury_settings.json:68
+msgid "Allow Multiple Fund Advances per Beneficiary"
+msgstr ""
+
+#. Label of the allow_multiple_pending_fund_advances (Check) field in DocType
+#. 'Collection Point'
+#. Label of the allow_multiple_pending_fund_advances (Check) field in DocType
+#. 'Treasury Account'
+#: qota/treasury/doctype/collection_point/collection_point.json:114
+#: qota/treasury/doctype/treasury_account/treasury_account.json:106
+msgid "Allow Multiple Pending Fund Advances"
 msgstr ""
 
 #. Label of the allow_partial_balance_transfer (Check) field in DocType
@@ -1133,6 +1155,12 @@ msgstr ""
 msgid "Allows Infraction Suspension is only permitted for Service Charge Types in category 'Fine'."
 msgstr ""
 
+#. Description of the 'Allow Multiple Fund Advances per Beneficiary' (Check)
+#. field in DocType 'Treasury Settings'
+#: qota/treasury/doctype/treasury_settings/treasury_settings.json:70
+msgid "Allows a beneficiary to hold several ordinary fund advances across cash origins."
+msgstr ""
+
 #. Description of the 'Allows Infraction Suspension' (Check) field in DocType
 #. 'Service Charge Type'
 #: qota/service_management/doctype/service_charge_type/service_charge_type.json:78
@@ -1281,10 +1309,11 @@ msgstr ""
 #: qota/collections/doctype/advance_operation/advance_operation.json:143
 #: qota/collections/doctype/amortization_schedule_item/amortization_schedule_item.json:110
 #: qota/collections/doctype/payment_receipt/payment_receipt.js:801
-#: qota/collections/doctype/payment_receipt_item/payment_receipt_item.json:47
+#: qota/collections/doctype/payment_receipt_item/payment_receipt_item.json:45
 #: qota/collections/doctype/payment_receipt_payment/payment_receipt_payment.json:32
 #: qota/collections/print_format/payment_receipt/payment_receipt.html:91
 #: qota/collections/report/advances_and_surpluses/advances_and_surpluses.py:53
+#: qota/public/js/billing_home.js:33
 #: qota/treasury/doctype/expense_receipt/expense_receipt.json:213
 #: qota/treasury/doctype/fund_advance/fund_advance.json:66
 #: qota/treasury/doctype/fund_settlement_expense/fund_settlement_expense.json:23
@@ -1335,7 +1364,7 @@ msgstr ""
 #: qota/collections/doctype/payment_receipt/payment_receipt.js:921
 #: qota/collections/doctype/payment_receipt/payment_receipt.json:540
 #: qota/collections/print_format/payment_receipt/payment_receipt.html:190
-#: qota/treasury/doctype/fund_settlement/fund_settlement.js:52
+#: qota/treasury/doctype/fund_settlement/fund_settlement.js:57
 msgid "Amount Received"
 msgstr ""
 
@@ -1508,6 +1537,10 @@ msgstr ""
 msgid "Apply Changes"
 msgstr ""
 
+#: qota/public/js/billing_home.js:102
+msgid "Apply Filters"
+msgstr ""
+
 #. Label of the apply_late_fee (Check) field in DocType 'Billing Settings'
 #: qota/billing/doctype/billing_settings/billing_settings.json:265
 msgid "Apply Late Fees automatically?"
@@ -1558,6 +1591,11 @@ msgstr ""
 msgid "April"
 msgstr ""
 
+#. Name of a DocType
+#: qota/service_management/doctype/archived_water_issue_report/archived_water_issue_report.json:3
+msgid "Archived Water Issue Report"
+msgstr ""
+
 #. Option for the 'Suspension Reason' (Select) field in DocType 'Service Charge
 #. Rate'
 #. Option for the 'Suspension Reason' (Select) field in DocType 'Service Status
@@ -1598,22 +1636,22 @@ msgstr ""
 msgid "Assign this region to the reviewed historical records?"
 msgstr ""
 
-#: qota/treasury/doctype/collection_point/collection_point.py:115
+#: qota/treasury/doctype/collection_point/collection_point.py:118
 msgid "Assigned Collection User is required."
 msgstr ""
 
 #. Label of the section_assignments (Section Break) field in DocType
 #. 'Collection Point'
-#: qota/treasury/doctype/collection_point/collection_point.json:87
+#: qota/treasury/doctype/collection_point/collection_point.json:91
 msgid "Assigned Operators"
 msgstr ""
 
 #. Label of the assigned_users (Table) field in DocType 'Collection Point'
-#: qota/treasury/doctype/collection_point/collection_point.json:93
+#: qota/treasury/doctype/collection_point/collection_point.json:97
 msgid "Assigned Users"
 msgstr ""
 
-#: qota/treasury/doctype/collection_point/collection_point.py:123
+#: qota/treasury/doctype/collection_point/collection_point.py:126
 msgid "Assigned Users cannot be configured on an Open Access Collection Point. Clear Assigned Users first."
 msgstr ""
 
@@ -1712,7 +1750,7 @@ msgstr ""
 #: qota/service_management/doctype/weekday/weekday.json:70
 #: qota/treasury/doctype/cash_session/cash_session.json:396
 #: qota/treasury/doctype/cash_session_exceptional_closure/cash_session_exceptional_closure.json:276
-#: qota/treasury/doctype/collection_point/collection_point.json:162
+#: qota/treasury/doctype/collection_point/collection_point.json:193
 #: qota/treasury/doctype/collection_user/collection_user.json:129
 #: qota/treasury/doctype/currency_denomination/currency_denomination.json:131
 #: qota/treasury/doctype/expense_category/expense_category.json:99
@@ -1722,7 +1760,7 @@ msgstr ""
 #: qota/treasury/doctype/fund_settlement/fund_settlement.json:296
 #: qota/treasury/doctype/income_category/income_category.json:101
 #: qota/treasury/doctype/income_receipt/income_receipt.json:250
-#: qota/treasury/doctype/treasury_account/treasury_account.json:149
+#: qota/treasury/doctype/treasury_account/treasury_account.json:182
 #: qota/treasury/doctype/treasury_account_reconciliation/treasury_account_reconciliation.json:293
 #: qota/treasury/doctype/treasury_beneficiary/treasury_beneficiary.json:145
 #: qota/treasury/doctype/treasury_enablement_cycle/treasury_enablement_cycle.json:172
@@ -1731,7 +1769,7 @@ msgstr ""
 #: qota/treasury/doctype/treasury_period_lock/treasury_period_lock.json:127
 #: qota/treasury/doctype/treasury_reconciliation_item/treasury_reconciliation_item.json:311
 #: qota/treasury/doctype/treasury_reconciliation_operation/treasury_reconciliation_operation.json:307
-#: qota/treasury/doctype/treasury_settings/treasury_settings.json:126
+#: qota/treasury/doctype/treasury_settings/treasury_settings.json:120
 #: qota/treasury/doctype/treasury_transfer/treasury_transfer.json:253
 msgid "Auditor"
 msgstr ""
@@ -1830,6 +1868,10 @@ msgstr ""
 #: qota/collections/doctype/advance_ledger_entry/advance_ledger_entry.json:173
 #: qota/collections/report/advances_and_surpluses/advances_and_surpluses.py:51
 msgid "Authorized Destination"
+msgstr ""
+
+#: qota/public/js/treasury_monitor.js:135
+msgid "Authorized Limit"
 msgstr ""
 
 #. Label of the public_reason (Small Text) field in DocType 'Institutional
@@ -1979,6 +2021,7 @@ msgstr ""
 #: qota/collections/report/customer_statement/customer_statement.py:498
 #: qota/collections/report/daily_collection/daily_collection.js:25
 #: qota/collections/report/daily_collection/daily_collection.py:134
+#: qota/public/js/collections_home.js:49
 #: qota/service_management/doctype/service_status_cycle/service_status_cycle.js:38
 #: qota/service_management/report/delinquent_subscribers/delinquent_subscribers.py:108
 msgid "Available Credit"
@@ -2056,6 +2099,10 @@ msgstr ""
 msgid "Available Monthly Advance"
 msgstr ""
 
+#: qota/public/js/collections_home.js:47
+msgid "Available Monthly Advances"
+msgstr ""
+
 #: qota/treasury/report/ledger_statement.py:57
 msgid "Available Movement"
 msgstr ""
@@ -2080,18 +2127,6 @@ msgstr ""
 
 #: qota/treasury/doctype/treasury_reconciliation_operation/treasury_reconciliation_operation.py:197
 msgid "Available funds are insufficient to reverse this reconciliation operation."
-msgstr ""
-
-#: qota/treasury/report/monitor.py:43
-msgid "Available in Bank Accounts"
-msgstr ""
-
-#: qota/treasury/report/monitor.py:41
-msgid "Available in Collection Points"
-msgstr ""
-
-#: qota/treasury/report/monitor.py:42
-msgid "Available in Main Cash"
 msgstr ""
 
 #. Label of the balance (Currency) field in DocType 'Payment Receipt Item'
@@ -2143,8 +2178,12 @@ msgid "Balances After Movement"
 msgstr ""
 
 #. Option for the 'Account Type' (Select) field in DocType 'Treasury Account'
-#: qota/treasury/doctype/treasury_account/treasury_account.json:49
+#: qota/treasury/doctype/treasury_account/treasury_account.json:53
 msgid "Bank"
+msgstr ""
+
+#: qota/treasury/report/monitor.py:47
+msgid "Bank Accounts"
 msgstr ""
 
 #. Option for the 'Refund Mode' (Select) field in DocType 'Advance Operation'
@@ -2164,11 +2203,11 @@ msgid "Bank Deposit"
 msgstr ""
 
 #. Label of the bank_name (Data) field in DocType 'Treasury Account'
-#: qota/treasury/doctype/treasury_account/treasury_account.json:68
+#: qota/treasury/doctype/treasury_account/treasury_account.json:72
 msgid "Bank Name"
 msgstr ""
 
-#: qota/treasury/doctype/treasury_account/treasury_account.py:75
+#: qota/treasury/doctype/treasury_account/treasury_account.py:78
 msgid "Bank Name is required for Bank accounts."
 msgstr ""
 
@@ -2407,14 +2446,16 @@ msgstr ""
 msgid "Billing Breakdown"
 msgstr ""
 
+#: qota/public/js/billing_home.js:186
+msgid "Billing Continuity"
+msgstr ""
+
 #: qota/billing/doctype/monthly_bill/monthly_bill.py:262
 #, python-brace-format
 msgid "Billing Continuity Error: Missing Monthly Bill for prior cycle {0} ({1} to {2})."
 msgstr ""
 
-#. Label of a Sidebar Item
-#: qota/billing/sidebar/billing/billing.json:128
-#: qota/public/js/custom_block_strings.js:4
+#: qota/public/js/custom_block_strings.js:3
 msgid "Billing Continuity Monitor"
 msgstr ""
 
@@ -2431,6 +2472,7 @@ msgstr ""
 #: qota/billing/doctype/monthly_bill/monthly_bill.json:88
 #: qota/billing/sidebar/billing/billing.json:174
 #: qota/collections/doctype/debt_ledger_entry/debt_ledger_entry.json:324
+#: qota/public/js/billing_home.js:132
 msgid "Billing Cycle"
 msgstr ""
 
@@ -2676,8 +2718,28 @@ msgstr ""
 msgid "Billing basis '{0}' is not allowed for Service Type '{1}'."
 msgstr ""
 
+#: qota/public/js/billing_home.js:43 qota/public/js/billing_home.js:187
+msgid "Billing by Service Type"
+msgstr ""
+
+#: qota/public/js/billing_home.js:124 qota/public/js/billing_home.js:193
+msgid "Billing continuity could not be loaded."
+msgstr ""
+
+#: qota/public/js/billing_home.js:191
+msgid "Billing data could not be loaded."
+msgstr ""
+
+#: qota/public/js/billing_home.js:185
+msgid "Billing for the Period"
+msgstr ""
+
 #: qota/collections/doctype/payment_receipt/payment_receipt.js:721
 msgid "Billing information is incomplete for estimating one or more future periods."
+msgstr ""
+
+#: qota/public/js/billing_home.js:25
+msgid "Bills Issued"
 msgstr ""
 
 #. Label of the birth_date (Date) field in DocType 'Subscriber'
@@ -2771,7 +2833,7 @@ msgstr ""
 #: qota/treasury/doctype/cash_session_exceptional_closure/cash_session_exceptional_closure.json:139
 #: qota/treasury/doctype/treasury_account_reconciliation/treasury_account_reconciliation.json:98
 #: qota/treasury/doctype/treasury_opening_balance/treasury_opening_balance.json:109
-#: qota/treasury/doctype/treasury_settings/treasury_settings.json:47
+#: qota/treasury/doctype/treasury_settings/treasury_settings.json:46
 msgid "By Denomination"
 msgstr ""
 
@@ -2867,11 +2929,11 @@ msgstr ""
 msgid "Cancel Expense Receipt"
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.js:39
+#: qota/treasury/doctype/fund_advance/fund_advance.js:45
 msgid "Cancel Fund Advance"
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.js:76
+#: qota/treasury/doctype/fund_settlement/fund_settlement.js:81
 msgid "Cancel Fund Settlement"
 msgstr ""
 
@@ -2919,7 +2981,7 @@ msgstr ""
 msgid "Cancel the Fund Settlement before cancelling its Expense Receipt."
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:239
+#: qota/treasury/doctype/fund_advance/fund_advance.py:306
 msgid "Cancel the settlement before reversing its complementary advance."
 msgstr ""
 
@@ -2961,9 +3023,9 @@ msgstr ""
 #: qota/service_management/doctype/service_status_cycle/service_status_cycle.json:398
 #: qota/treasury/doctype/expense_receipt/expense_receipt.js:44
 #: qota/treasury/doctype/expense_receipt/expense_receipt.json:266
-#: qota/treasury/doctype/fund_advance/fund_advance.js:31
+#: qota/treasury/doctype/fund_advance/fund_advance.js:37
 #: qota/treasury/doctype/fund_advance/fund_advance.json:186
-#: qota/treasury/doctype/fund_settlement/fund_settlement.js:68
+#: qota/treasury/doctype/fund_settlement/fund_settlement.js:73
 #: qota/treasury/doctype/fund_settlement/fund_settlement.json:239
 #: qota/treasury/doctype/income_receipt/income_receipt.js:29
 #: qota/treasury/doctype/income_receipt/income_receipt.json:182
@@ -2990,8 +3052,8 @@ msgstr ""
 #: qota/collections/doctype/payment_receipt/payment_receipt.py:2431
 #: qota/treasury/doctype/expense_receipt/expense_receipt.js:52
 #: qota/treasury/doctype/expense_receipt/expense_receipt.py:344
-#: qota/treasury/doctype/fund_advance/fund_advance.py:233
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:204
+#: qota/treasury/doctype/fund_advance/fund_advance.py:300
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:247
 #: qota/treasury/doctype/income_receipt/income_receipt.js:37
 #: qota/treasury/doctype/income_receipt/income_receipt.py:218
 #: qota/treasury/doctype/treasury_account_reconciliation/treasury_account_reconciliation.js:70
@@ -3348,7 +3410,7 @@ msgstr ""
 msgid "Cannot delete Billing Cycle {0} with linked Monthly Bills."
 msgstr ""
 
-#: qota/treasury/doctype/collection_point/collection_point.py:243
+#: qota/treasury/doctype/collection_point/collection_point.py:246
 #, python-brace-format
 msgid "Cannot delete Collection Point {0} because it is referenced by {1} {2}."
 msgstr ""
@@ -3388,7 +3450,7 @@ msgstr ""
 msgid "Cannot delete Subscriber {0} because Service Contract records reference it."
 msgstr ""
 
-#: qota/treasury/doctype/treasury_account/treasury_account.py:167
+#: qota/treasury/doctype/treasury_account/treasury_account.py:170
 #, python-brace-format
 msgid "Cannot delete Treasury Account {0} because it is referenced by {1} {2}."
 msgstr ""
@@ -3402,7 +3464,7 @@ msgstr ""
 msgid "Cannot delete a Contract Service with lifecycle history beyond registration."
 msgstr ""
 
-#: qota/treasury/doctype/collection_point/collection_point.py:203
+#: qota/treasury/doctype/collection_point/collection_point.py:206
 #, python-brace-format
 msgid "Cannot disable Collection Point {0} while Cash Session {1} is Open."
 msgstr ""
@@ -3412,12 +3474,12 @@ msgstr ""
 msgid "Cannot disable Collection User {0} while Cash Session {1} is Open."
 msgstr ""
 
-#: qota/treasury/doctype/treasury_account/treasury_account.py:129
+#: qota/treasury/doctype/treasury_account/treasury_account.py:132
 #, python-brace-format
 msgid "Cannot disable Treasury Account {0} while active reserves exist in the current cycle."
 msgstr ""
 
-#: qota/treasury/doctype/treasury_account/treasury_account.py:121
+#: qota/treasury/doctype/treasury_account/treasury_account.py:124
 #, python-brace-format
 msgid "Cannot disable Treasury Account {0} while reconciliation item {1} is pending."
 msgstr ""
@@ -3542,7 +3604,7 @@ msgstr ""
 msgid "Cannot register or modify services on a {0} Service Contract."
 msgstr ""
 
-#: qota/treasury/doctype/collection_point/collection_point.py:210
+#: qota/treasury/doctype/collection_point/collection_point.py:213
 #, python-brace-format
 msgid "Cannot remove access for Collection User {0} while Cash Session {1} is Open on Collection Point {2}."
 msgstr ""
@@ -3621,6 +3683,14 @@ msgstr ""
 #: qota/service_management/doctype/service_status_cycle/service_status_cycle.py:853
 #, python-brace-format
 msgid "Cannot trace source obligation {0} on this contract."
+msgstr ""
+
+#: qota/public/js/treasury_monitor.js:96 qota/public/js/treasury_monitor.js:131
+msgid "Capacity by Cash Origin"
+msgstr ""
+
+#: qota/public/js/treasury_monitor.js:98
+msgid "Capacity is the maximum outstanding amount each cash origin may hold. It differs from available cash."
 msgstr ""
 
 #. Option for the 'Refinancing Operation Type' (Select) field in DocType
@@ -3804,7 +3874,7 @@ msgid "Cash Count Denomination"
 msgstr ""
 
 #. Label of the cash_count_mode (Select) field in DocType 'Treasury Settings'
-#: qota/treasury/doctype/treasury_settings/treasury_settings.json:46
+#: qota/treasury/doctype/treasury_settings/treasury_settings.json:45
 msgid "Cash Count Mode"
 msgstr ""
 
@@ -4004,6 +4074,10 @@ msgstr ""
 msgid "Cash Surplus"
 msgstr ""
 
+#: qota/treasury/report/monitor.py:50
+msgid "Cash in Custody"
+msgstr ""
+
 #: qota/collections/doctype/payment_receipt/payment_receipt.py:1335
 #, python-brace-format
 msgid "Cash payment on {0}"
@@ -4113,6 +4187,10 @@ msgstr ""
 msgid "Change to Return"
 msgstr ""
 
+#: qota/public/js/billing_home.js:55
+msgid "Change vs. Previous Period"
+msgstr ""
+
 #: qota/service_management/doctype/institutional_settings/institutional_settings.js:178
 msgid "Changes pending save"
 msgstr ""
@@ -4219,11 +4297,7 @@ msgstr ""
 msgid "Check Date"
 msgstr ""
 
-#: qota/public/js/custom_block_strings.js:5
-msgid "Checking ledger consistency..."
-msgstr ""
-
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:89
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:123
 msgid "Choose a disbursed Fund Advance with a pending balance."
 msgstr ""
 
@@ -4551,7 +4625,12 @@ msgstr ""
 msgid "Collectability Status"
 msgstr ""
 
+#: qota/public/js/collections_home.js:31
+msgid "Collected This Month"
+msgstr ""
+
 #: qota/collections/doctype/payment_receipt/payment_receipt_list.js:199
+#: qota/public/js/collections_home.js:30
 msgid "Collected Today"
 msgstr ""
 
@@ -4614,7 +4693,7 @@ msgstr ""
 #: qota/public/js/payment_receipt_cash_session.js:50
 #: qota/treasury/doctype/cash_session/cash_session.json:69
 #: qota/treasury/doctype/cash_session_exceptional_closure/cash_session_exceptional_closure.json:65
-#: qota/treasury/doctype/collection_point/collection_point.json:103
+#: qota/treasury/doctype/collection_point/collection_point.json:134
 #: qota/treasury/doctype/fund_advance/fund_advance.json:54
 #: qota/treasury/doctype/fund_settlement/fund_settlement.json:126
 #: qota/treasury/doctype/treasury_account_reconciliation/treasury_account_reconciliation.json:41
@@ -4650,7 +4729,7 @@ msgstr ""
 
 #. Label of the section_point (Section Break) field in DocType 'Collection
 #. Point'
-#: qota/treasury/doctype/collection_point/collection_point.json:34
+#: qota/treasury/doctype/collection_point/collection_point.json:38
 msgid "Collection Point Details"
 msgstr ""
 
@@ -4663,11 +4742,11 @@ msgstr ""
 
 #: qota/treasury/doctype/cash_session/cash_session.py:492
 #: qota/treasury/doctype/cash_session/cash_session.py:738
-#: qota/treasury/doctype/collection_point/collection_point.py:256
+#: qota/treasury/doctype/collection_point/collection_point.py:259
 msgid "Collection Point is required."
 msgstr ""
 
-#: qota/treasury/doctype/collection_point/collection_point.py:84
+#: qota/treasury/doctype/collection_point/collection_point.py:85
 msgid "Collection Point records cannot be renamed."
 msgstr ""
 
@@ -4676,14 +4755,14 @@ msgstr ""
 msgid "Collection Point {0} already has an Open Cash Session ({1})."
 msgstr ""
 
-#: qota/treasury/doctype/collection_point/collection_point.py:147
-#: qota/treasury/doctype/collection_point/collection_point.py:279
+#: qota/treasury/doctype/collection_point/collection_point.py:150
+#: qota/treasury/doctype/collection_point/collection_point.py:282
 #: qota/treasury/doctype/treasury_opening_balance/treasury_opening_balance.py:322
 #, python-brace-format
 msgid "Collection Point {0} does not exist."
 msgstr ""
 
-#: qota/treasury/doctype/collection_point/collection_point.py:281
+#: qota/treasury/doctype/collection_point/collection_point.py:284
 #: qota/treasury/doctype/treasury_opening_balance/treasury_opening_balance.py:325
 #, python-brace-format
 msgid "Collection Point {0} is disabled."
@@ -4697,6 +4776,10 @@ msgstr ""
 #: qota/treasury/doctype/cash_session/cash_session.py:199
 #, python-brace-format
 msgid "Collection Point {0} still has an unclosed Cash Session ({1}) from {2}. Close that session first before opening a new session."
+msgstr ""
+
+#: qota/treasury/report/monitor.py:45
+msgid "Collection Points"
 msgstr ""
 
 #. Label of the collection_user (Link) field in DocType 'Cash Session'
@@ -4720,17 +4803,17 @@ msgstr ""
 msgid "Collection User {0} already has an Open Cash Session ({1})."
 msgstr ""
 
-#: qota/treasury/doctype/collection_point/collection_point.py:130
+#: qota/treasury/doctype/collection_point/collection_point.py:133
 #, python-brace-format
 msgid "Collection User {0} does not exist."
 msgstr ""
 
-#: qota/treasury/doctype/collection_point/collection_point.py:264
+#: qota/treasury/doctype/collection_point/collection_point.py:267
 #, python-brace-format
 msgid "Collection User {0} does not match the authenticated operator ({1})."
 msgstr ""
 
-#: qota/treasury/doctype/collection_point/collection_point.py:178
+#: qota/treasury/doctype/collection_point/collection_point.py:181
 #, python-brace-format
 msgid "Collection User {0} is already assigned to Restricted Access Collection Point {1}."
 msgstr ""
@@ -4740,7 +4823,7 @@ msgstr ""
 msgid "Collection User {0} is disabled."
 msgstr ""
 
-#: qota/treasury/doctype/collection_point/collection_point.py:299
+#: qota/treasury/doctype/collection_point/collection_point.py:302
 #, python-brace-format
 msgid "Collection User {0} is not assigned to Restricted Access Collection Point {1}."
 msgstr ""
@@ -4748,6 +4831,10 @@ msgstr ""
 #: qota/treasury/doctype/cash_session/cash_session.py:228
 #, python-brace-format
 msgid "Collection User {0} still has an unclosed Cash Session ({1}) from {2}. Close that session first before opening a new session."
+msgstr ""
+
+#: qota/public/js/custom_block_strings.js:5
+msgid "Collections Home"
 msgstr ""
 
 #. Name of a role
@@ -4783,15 +4870,19 @@ msgstr ""
 #: qota/service_management/doctype/weekday/weekday.json:60
 #: qota/treasury/doctype/cash_session/cash_session.json:368
 #: qota/treasury/doctype/cash_session_exceptional_closure/cash_session_exceptional_closure.json:260
-#: qota/treasury/doctype/collection_point/collection_point.json:138
+#: qota/treasury/doctype/collection_point/collection_point.json:169
 #: qota/treasury/doctype/collection_user/collection_user.json:106
 #: qota/treasury/doctype/currency_denomination/currency_denomination.json:117
-#: qota/treasury/doctype/treasury_account/treasury_account.json:136
+#: qota/treasury/doctype/treasury_account/treasury_account.json:169
 #: qota/treasury/doctype/treasury_enablement_cycle/treasury_enablement_cycle.json:158
 #: qota/treasury/doctype/treasury_reconciliation_item/treasury_reconciliation_item.json:296
-#: qota/treasury/doctype/treasury_settings/treasury_settings.json:118
+#: qota/treasury/doctype/treasury_settings/treasury_settings.json:112
 #: qota/treasury/doctype/treasury_transfer/treasury_transfer.json:273
 msgid "Collections Manager"
+msgstr ""
+
+#: qota/public/js/collections_home.js:28
+msgid "Collections Received"
 msgstr ""
 
 #. Name of a DocType
@@ -4832,18 +4923,22 @@ msgstr ""
 #: qota/service_management/doctype/subscriber/subscriber.json:301
 #: qota/service_management/doctype/weekday/weekday.json:65
 #: qota/treasury/doctype/cash_session/cash_session.json:378
-#: qota/treasury/doctype/collection_point/collection_point.json:154
+#: qota/treasury/doctype/collection_point/collection_point.json:185
 #: qota/treasury/doctype/collection_user/collection_user.json:122
 #: qota/treasury/doctype/currency_denomination/currency_denomination.json:124
 #: qota/treasury/doctype/fund_advance/fund_advance.json:245
 #: qota/treasury/doctype/fund_settlement/fund_settlement.json:303
-#: qota/treasury/doctype/treasury_account/treasury_account.json:141
+#: qota/treasury/doctype/treasury_account/treasury_account.json:174
 #: qota/treasury/doctype/treasury_beneficiary/treasury_beneficiary.json:101
 #: qota/treasury/doctype/treasury_enablement_cycle/treasury_enablement_cycle.json:165
 #: qota/treasury/doctype/treasury_reconciliation_item/treasury_reconciliation_item.json:304
-#: qota/treasury/doctype/treasury_settings/treasury_settings.json:122
+#: qota/treasury/doctype/treasury_settings/treasury_settings.json:116
 #: qota/treasury/doctype/treasury_transfer/treasury_transfer.json:260
 msgid "Collections User"
+msgstr ""
+
+#: qota/public/js/collections_home.js:99
+msgid "Collections data could not be loaded."
 msgstr ""
 
 #. Option for the 'Mode of Payment' (Select) field in DocType 'Payment Receipt'
@@ -4889,11 +4984,11 @@ msgstr ""
 msgid "Complementary Advance"
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.js:32
+#: qota/treasury/doctype/fund_settlement/fund_settlement.js:37
 msgid "Complementary Fund Advance"
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:91
+#: qota/treasury/doctype/fund_advance/fund_advance.py:111
 #, python-brace-format
 msgid "Complementary disbursement for Fund Settlement {0}."
 msgstr ""
@@ -4949,7 +5044,7 @@ msgstr ""
 msgid "Confirm Execution"
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.js:62
+#: qota/treasury/doctype/fund_settlement/fund_settlement.js:67
 msgid "Confirm Fund Return"
 msgstr ""
 
@@ -5098,6 +5193,10 @@ msgstr ""
 msgid "Connection fee for Contract Service {0} ({1})."
 msgstr ""
 
+#: qota/public/js/billing_home.js:78
+msgid "Consistency Status"
+msgstr ""
+
 #. Option for the 'Regularization Charge Presentation' (Select) field in
 #. DocType 'Billing Settings'
 #: qota/billing/doctype/billing_settings/billing_settings.json:382
@@ -5177,6 +5276,14 @@ msgstr ""
 msgid "Container name is required."
 msgstr ""
 
+#: qota/public/js/billing_home.js:81 qota/public/js/billing_home.js:88
+msgid "Continuity and Pending Period Details"
+msgstr ""
+
+#: qota/public/js/billing_home.js:71 qota/public/js/billing_home.js:127
+msgid "Continuity is unavailable for this scope."
+msgstr ""
+
 #: qota/billing/print_format/annual_coupon_book/annual_coupon_book.html:171
 #: qota/billing/print_format/annual_payment_breakdown/annual_payment_breakdown.html:86
 #: qota/billing/print_format/connection_bill/connection_bill.html:38
@@ -5186,7 +5293,7 @@ msgstr ""
 #: qota/collections/report/advances_and_surpluses/advances_and_surpluses.py:44
 #: qota/collections/report/aging_report/aging_report.py:34
 #: qota/collections/report/daily_collection/daily_collection.py:39
-#: qota/public/js/custom_block_strings.js:13
+#: qota/public/js/billing_home.js:91 qota/public/js/billing_home.js:132
 #: qota/service_management/print_format/delinquency_notice/delinquency_notice.html:49
 #: qota/service_management/print_format/service_reconnection_order/service_reconnection_order.html:38
 #: qota/service_management/print_format/service_suspension_notice/service_suspension_notice.html:34
@@ -5489,6 +5596,10 @@ msgstr ""
 msgid "Contracts that could not be billed during this cycle."
 msgstr ""
 
+#: qota/public/js/billing_home.js:57
+msgid "Contracts with Rate Adjustments"
+msgstr ""
+
 #. Description of the 'Regularization Charge Presentation' (Select) field in
 #. DocType 'Billing Settings'
 #: qota/billing/doctype/billing_settings/billing_settings.json:378
@@ -5659,8 +5770,8 @@ msgstr ""
 msgid "Coverage dates of Billing Cycle {0} cannot be modified once readings, bills, or submission exist."
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.js:18
-#: qota/treasury/doctype/fund_advance/fund_advance.js:25
+#: qota/treasury/doctype/fund_advance/fund_advance.js:24
+#: qota/treasury/doctype/fund_advance/fund_advance.js:31
 msgid "Create"
 msgstr ""
 
@@ -5680,11 +5791,11 @@ msgstr ""
 msgid "Create Suspension Order"
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:129
+#: qota/treasury/doctype/fund_advance/fund_advance.py:165
 msgid "Create a complementary advance from its Fund Settlement."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:151
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:192
 msgid "Create and disburse the complementary Fund Advance before submitting."
 msgstr ""
 
@@ -5842,8 +5953,12 @@ msgstr ""
 
 #. Label of the current_enablement_cycle (Link) field in DocType 'Treasury
 #. Settings'
-#: qota/treasury/doctype/treasury_settings/treasury_settings.json:34
+#: qota/treasury/doctype/treasury_settings/treasury_settings.json:33
 msgid "Current Enablement Cycle"
+msgstr ""
+
+#: qota/public/js/service_management_home.js:72
+msgid "Current Premises"
 msgstr ""
 
 #. Label of the current_reading (Float) field in DocType 'Meter Reading'
@@ -6035,6 +6150,11 @@ msgstr ""
 #. Label of the transition_sb (Section Break) field in DocType 'Billing Cycle'
 #: qota/billing/doctype/billing_cycle/billing_cycle.json:146
 msgid "Cycle Transition Metadata"
+msgstr ""
+
+#: qota/public/js/treasury_monitor.js:20
+#, python-brace-format
+msgid "Cycle {0}"
 msgstr ""
 
 #: qota/collections/print_format/debt_refinancing_agreement/debt_refinancing_agreement.html:22
@@ -6678,19 +6798,19 @@ msgstr ""
 #: qota/billing/print_format/connection_bill/connection_bill.html:99
 #: qota/billing/print_format/service_charge_voucher/service_charge_voucher.html:40
 #: qota/collections/doctype/debt_ledger_entry/debt_ledger_entry.json:296
-#: qota/collections/doctype/payment_receipt_item/payment_receipt_item.json:55
+#: qota/collections/doctype/payment_receipt_item/payment_receipt_item.json:53
 #: qota/collections/print_format/payment_receipt/payment_receipt.html:89
 #: qota/collections/report/customer_statement/customer_statement.py:52
 #: qota/service_management/doctype/service_category/service_category.json:36
 #: qota/service_management/doctype/service_charge_type/service_charge_type.json:91
 #: qota/service_management/doctype/service_contract/service_contract.js:470
 #: qota/service_management/doctype/service_type/service_type.json:89
-#: qota/treasury/doctype/collection_point/collection_point.json:81
+#: qota/treasury/doctype/collection_point/collection_point.json:85
 #: qota/treasury/doctype/expense_category/expense_category.json:28
 #: qota/treasury/doctype/expense_receipt/expense_receipt.json:224
 #: qota/treasury/doctype/income_category/income_category.json:49
 #: qota/treasury/doctype/income_receipt/income_receipt.json:140
-#: qota/treasury/doctype/treasury_account/treasury_account.json:84
+#: qota/treasury/doctype/treasury_account/treasury_account.json:88
 #: qota/treasury/doctype/treasury_account_reconciliation_item/treasury_account_reconciliation_item.json:17
 #: qota/treasury/print_format/expense_receipt/expense_receipt.html:42
 #: qota/treasury/print_format/income_receipt/income_receipt.html:41
@@ -6865,6 +6985,10 @@ msgstr ""
 
 #: qota/treasury/doctype/income_receipt/income_receipt.py:96
 msgid "Direct institutional income must be deposited into a Treasury Account, not a Collection Point."
+msgstr ""
+
+#: qota/public/js/treasury_monitor.js:149
+msgid "Disabled"
 msgstr ""
 
 #. Label of the disabled_at (Datetime) field in DocType 'Treasury Enablement
@@ -7140,7 +7264,7 @@ msgstr ""
 #: qota/collections/doctype/debt_ledger_entry/debt_ledger_entry.json:311
 #: qota/collections/doctype/debt_refinancing/debt_refinancing.js:139
 #: qota/collections/doctype/payment_receipt/payment_receipt.js:798
-#: qota/collections/doctype/payment_receipt_item/payment_receipt_item.json:97
+#: qota/collections/doctype/payment_receipt_item/payment_receipt_item.json:95
 #: qota/collections/doctype/refinancing_settled_debt/refinancing_settled_debt.json:53
 #: qota/collections/print_format/debt_refinancing_agreement/debt_refinancing_agreement.html:100
 #: qota/service_management/doctype/service_status_cycle_obligation/service_status_cycle_obligation.json:56
@@ -7156,7 +7280,7 @@ msgstr ""
 msgid "Due Date for Independent Adjustments"
 msgstr ""
 
-#: qota/treasury/doctype/collection_point/collection_point.py:117
+#: qota/treasury/doctype/collection_point/collection_point.py:120
 #, python-brace-format
 msgid "Duplicate Collection User {0} in Assigned Users."
 msgstr ""
@@ -7198,7 +7322,7 @@ msgstr ""
 msgid "EXPENSE VOUCHER"
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:113
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:147
 msgid "Each Expense Receipt may appear once in the settlement."
 msgstr ""
 
@@ -7611,7 +7735,7 @@ msgid "Enable Payment Verification"
 msgstr ""
 
 #. Label of the enable_treasury (Check) field in DocType 'Treasury Settings'
-#: qota/treasury/doctype/treasury_settings/treasury_settings.json:24
+#: qota/treasury/doctype/treasury_settings/treasury_settings.json:23
 msgid "Enable Treasury"
 msgstr ""
 
@@ -7625,9 +7749,9 @@ msgstr ""
 #. Label of the enabled (Check) field in DocType 'Collection User'
 #. Label of the enabled (Check) field in DocType 'Treasury Account'
 #. Label of the enabled (Check) field in DocType 'Treasury Beneficiary'
-#: qota/treasury/doctype/collection_point/collection_point.json:65
+#: qota/treasury/doctype/collection_point/collection_point.json:69
 #: qota/treasury/doctype/collection_user/collection_user.json:42
-#: qota/treasury/doctype/treasury_account/treasury_account.json:62
+#: qota/treasury/doctype/treasury_account/treasury_account.json:66
 #: qota/treasury/doctype/treasury_beneficiary/treasury_beneficiary.json:61
 msgid "Enabled"
 msgstr ""
@@ -7645,7 +7769,7 @@ msgstr ""
 
 #. Label of the section_audit (Section Break) field in DocType 'Treasury
 #. Settings'
-#: qota/treasury/doctype/treasury_settings/treasury_settings.json:53
+#: qota/treasury/doctype/treasury_settings/treasury_settings.json:52
 msgid "Enablement Audit Note"
 msgstr ""
 
@@ -7766,7 +7890,7 @@ msgstr ""
 msgid "Enter New Cycle Start Day to preview."
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:45
+#: qota/treasury/doctype/fund_advance/fund_advance.py:52
 #, python-brace-format
 msgid "Enter a positive amount in whole units of the currency precision ({0})."
 msgstr ""
@@ -7800,7 +7924,7 @@ msgstr ""
 msgid "Enter each historical Contract Service identifier and its corrected net amount in JSON format."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.js:54
+#: qota/treasury/doctype/fund_settlement/fund_settlement.js:59
 msgid "Enter the amount actually received at the selected destination."
 msgstr ""
 
@@ -8085,11 +8209,6 @@ msgstr ""
 msgid "Executed Service Suspension {0} lacks executed_date."
 msgstr ""
 
-#. Label of a number card in the Service Management Workspace
-#: qota/service_management/workspace/service_management/service_management.json
-msgid "Executed Service Suspensions — This Year"
-msgstr ""
-
 #: qota/service_management/report/service_suspensions/service_suspensions.py:107
 msgid "Executed Suspension"
 msgstr ""
@@ -8249,7 +8368,7 @@ msgstr ""
 #. Expense'
 #. Label of a Sidebar Item
 #: qota/treasury/doctype/expense_receipt/expense_receipt.json:336
-#: qota/treasury/doctype/fund_advance/fund_advance.js:21
+#: qota/treasury/doctype/fund_advance/fund_advance.js:27
 #: qota/treasury/doctype/fund_settlement_expense/fund_settlement_expense.json:15
 #: qota/treasury/sidebar/treasury/treasury.json:98
 msgid "Expense Receipt"
@@ -8260,7 +8379,7 @@ msgid "Expense Receipt amount must be greater than zero."
 msgstr ""
 
 #: qota/treasury/doctype/expense_receipt/expense_receipt.py:331
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:126
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:160
 #, python-brace-format
 msgid "Expense Receipt {0} is not available for this Fund Settlement."
 msgstr ""
@@ -8355,6 +8474,10 @@ msgstr ""
 #: qota/billing/doctype/service_rate/service_rate.py:298
 #, python-brace-format
 msgid "Field {0} cannot be changed on a confirmed Service Rate."
+msgstr ""
+
+#: qota/public/js/module_home.js:156
+msgid "Figures reflect records you can access."
 msgstr ""
 
 #: qota/service_management/doctype/service_status_cycle/service_status_cycle.js:267
@@ -8531,11 +8654,6 @@ msgstr ""
 msgid "Found {0} contracts with issues. Check Execution Issues."
 msgstr ""
 
-#: qota/public/js/custom_block_strings.js:7
-#, python-brace-format
-msgid "Found {0} pending monthly cycles."
-msgstr ""
-
 #. Option for the 'Reason' (Select) field in DocType 'Service Fine'
 #: qota/billing/doctype/service_fine/service_fine.json:105
 msgid "Fraud / Bypass"
@@ -8578,6 +8696,7 @@ msgstr ""
 #: qota/billing/report/billing_regularizations/billing_regularizations.js:16
 #: qota/collections/report/customer_statement/customer_statement.js:36
 #: qota/collections/report/daily_collection/daily_collection.js:8
+#: qota/public/js/billing_home.js:93
 #: qota/treasury/doctype/treasury_period_lock/treasury_period_lock.json:31
 msgid "From Date"
 msgstr ""
@@ -8601,7 +8720,7 @@ msgstr ""
 msgid "From Request Date"
 msgstr ""
 
-#: qota/billing/utils.py:292
+#: qota/billing/utils.py:292 qota/public/js/billing_home.js:118
 msgid "From date must be before To date."
 msgstr ""
 
@@ -8662,22 +8781,29 @@ msgstr ""
 
 #. Label of the fund_advance_settlement_days (Int) field in DocType 'Treasury
 #. Settings'
-#: qota/treasury/doctype/treasury_settings/treasury_settings.json:81
+#: qota/treasury/doctype/treasury_settings/treasury_settings.json:75
 msgid "Fund Advance Settlement Days"
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:61
+#: qota/treasury/doctype/fund_advance/fund_advance.py:68
 msgid "Fund Advance is required."
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:65
+#: qota/treasury/doctype/fund_advance/fund_advance.py:72
 #, python-brace-format
 msgid "Fund Advance {0} does not exist."
 msgstr ""
 
+#. Label of the fund_advance_section (Section Break) field in DocType
+#. 'Collection Point'
+#. Label of the fund_advance_section (Section Break) field in DocType 'Treasury
+#. Account'
 #. Label of the fund_advance_section (Section Break) field in DocType 'Treasury
 #. Settings'
-#: qota/treasury/doctype/treasury_settings/treasury_settings.json:64
+#: qota/public/js/treasury_monitor.js:88
+#: qota/treasury/doctype/collection_point/collection_point.json:103
+#: qota/treasury/doctype/treasury_account/treasury_account.json:93
+#: qota/treasury/doctype/treasury_settings/treasury_settings.json:63
 msgid "Fund Advances"
 msgstr ""
 
@@ -8691,7 +8817,7 @@ msgstr ""
 #. Ledger Entry'
 #. Label of a Sidebar Item
 #: qota/treasury/doctype/expense_receipt/expense_receipt.json:125
-#: qota/treasury/doctype/fund_advance/fund_advance.js:16
+#: qota/treasury/doctype/fund_advance/fund_advance.js:22
 #: qota/treasury/doctype/fund_settlement/fund_settlement.json:3
 #: qota/treasury/doctype/treasury_ledger_entry/treasury_ledger_entry.json:153
 #: qota/treasury/sidebar/treasury/treasury.json:224
@@ -8712,8 +8838,12 @@ msgstr ""
 msgid "Fund Settlement Returns"
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:199
-msgid "Fund advances from Collection Points are disabled."
+#: qota/treasury/fund_advance_policy.py:32
+msgid "Fund advance policies apply only to cash origins."
+msgstr ""
+
+#: qota/treasury/doctype/fund_advance/fund_advance.py:256
+msgid "Fund advances are disabled for this cash origin."
 msgstr ""
 
 #. Label of the funding_source_name (Dynamic Link) field in DocType 'Advance
@@ -8728,6 +8858,10 @@ msgstr ""
 #: qota/collections/doctype/advance_operation/advance_operation.json:197
 #: qota/treasury/doctype/expense_receipt/expense_receipt.json:108
 msgid "Funding Source Type"
+msgstr ""
+
+#: qota/public/js/treasury_monitor.js:42
+msgid "Funds Availability"
 msgstr ""
 
 #. Label of the future_interest_reduced (Currency) field in DocType 'Debt
@@ -8792,7 +8926,11 @@ msgstr ""
 msgid "General Information"
 msgstr ""
 
-#: qota/public/js/custom_block_strings.js:11
+#: qota/public/js/billing_home.js:40
+msgid "General or Unallocated Components"
+msgstr ""
+
+#: qota/public/js/billing_home.js:163
 msgid "Generate All"
 msgstr ""
 
@@ -8800,12 +8938,13 @@ msgstr ""
 msgid "Generate Due Installments"
 msgstr ""
 
-#: qota/public/js/custom_block_strings.js:6
-msgid "Generate Missing Bills"
-msgstr ""
-
 #: qota/billing/doctype/monthly_bill/monthly_bill_list.js:204
 msgid "Generate Selected"
+msgstr ""
+
+#: qota/public/js/billing_home.js:164
+#, python-brace-format
+msgid "Generate {0} missing bills for the selected filters?"
 msgstr ""
 
 #. Label of the generated_ale (Link) field in DocType 'Payment Receipt
@@ -8836,7 +8975,7 @@ msgstr ""
 msgid "Generating bills..."
 msgstr ""
 
-#: qota/public/js/custom_block_strings.js:12
+#: qota/public/js/billing_home.js:167
 #, python-brace-format
 msgid "Generating {0} Bills..."
 msgstr ""
@@ -9090,6 +9229,15 @@ msgstr ""
 msgid "Holidays and extraordinary closures must be Closed."
 msgstr ""
 
+#. Label of a Sidebar Item
+#: qota/billing/sidebar/billing/billing.json:18
+#: qota/collections/sidebar/collection/collection.json:18
+#: qota/public/js/custom_block_strings.js:2
+#: qota/service_management/sidebar/service_management/service_management.json:18
+#: qota/treasury/sidebar/treasury/treasury.json:18
+msgid "Home"
+msgstr ""
+
 #: qota/service_management/doctype/institutional_settings/institutional_settings.js:147
 msgid "Hours"
 msgstr ""
@@ -9260,7 +9408,6 @@ msgstr ""
 msgid "Impaired Reserve After"
 msgstr ""
 
-#: qota/treasury/report/monitor.py:53
 #: qota/treasury/report/treasury_fund_status/treasury_fund_status.py:35
 #: qota/treasury/report/treasury_fund_status/treasury_fund_status.py:49
 msgid "Impaired Reserves"
@@ -9550,6 +9697,10 @@ msgstr ""
 msgid "Institutional Settings"
 msgstr ""
 
+#: qota/public/js/service_management_home.js:59
+msgid "Institutional Summary"
+msgstr ""
+
 #: qota/treasury/print_format/expense_receipt/expense_receipt.html:7
 #: qota/treasury/print_format/income_receipt/income_receipt.html:7
 msgid "Institutional Treasury"
@@ -9629,7 +9780,7 @@ msgstr ""
 msgid "Insufficient available cash in {0} ({1} plus received {2}) to return change ({3})."
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:214
+#: qota/treasury/doctype/fund_advance/fund_advance.py:241
 msgid "Insufficient available funds for this Fund Advance."
 msgstr ""
 
@@ -9658,6 +9809,10 @@ msgstr ""
 #: qota/collections/doctype/payment_receipt/payment_receipt.py:2551
 #, python-brace-format
 msgid "Insufficient physical or custodial balance on {0} {1} to complete refund."
+msgstr ""
+
+#: qota/treasury/report/monitor.py:57
+msgid "Insufficiently Backed Reserves"
 msgstr ""
 
 #. Label of the interest_amount (Currency) field in DocType 'Amortization
@@ -9970,6 +10125,10 @@ msgstr ""
 msgid "Is Transition Cycle"
 msgstr ""
 
+#: qota/public/js/billing_home.js:56
+msgid "Issuance Progress"
+msgstr ""
+
 #. Label of the issue_code (Select) field in DocType 'Billing Cycle Issue'
 #: qota/billing/doctype/billing_cycle_issue/billing_cycle_issue.json:37
 msgid "Issue Code"
@@ -9995,6 +10154,10 @@ msgstr ""
 #. Refinancing'
 #: qota/collections/doctype/debt_refinancing/debt_refinancing.json:459
 msgid "Issued Principal Pending"
+msgstr ""
+
+#: qota/public/js/collections_home.js:40
+msgid "Issued and unissued principal"
 msgstr ""
 
 #. Label of the check_bank (Data) field in DocType 'Payment Receipt'
@@ -10245,8 +10408,8 @@ msgstr ""
 
 #. Label of the ledger_head (Data) field in DocType 'Collection Point'
 #. Label of the ledger_head (Data) field in DocType 'Treasury Account'
-#: qota/treasury/doctype/collection_point/collection_point.json:26
-#: qota/treasury/doctype/treasury_account/treasury_account.json:25
+#: qota/treasury/doctype/collection_point/collection_point.json:30
+#: qota/treasury/doctype/treasury_account/treasury_account.json:29
 msgid "Latest Ledger Entry"
 msgstr ""
 
@@ -10319,6 +10482,10 @@ msgstr ""
 msgid "Lifecycle Audit"
 msgstr ""
 
+#: qota/public/js/treasury_monitor.js:150
+msgid "Limit Exceeded"
+msgstr ""
+
 #. Label of the line_key (Data) field in DocType 'Treasury Ledger Entry'
 #: qota/treasury/doctype/treasury_ledger_entry/treasury_ledger_entry.json:371
 msgid "Line Key"
@@ -10341,10 +10508,13 @@ msgstr ""
 msgid "Loading calendar exceptions…"
 msgstr ""
 
-#: qota/public/js/treasury_monitor.js:11
+#: qota/public/js/module_home.js:95 qota/public/js/module_home.js:181
+#: qota/public/js/treasury_monitor.js:15 qota/public/js/treasury_monitor.js:178
 msgid "Loading..."
 msgstr ""
 
+#. Label of the location (Small Text) field in DocType 'Archived Water Issue
+#. Report'
 #. Label of the location (Data) field in DocType 'Collection Point'
 #: qota/billing/doctype/monthly_bill/monthly_bill_list.js:177
 #: qota/billing/print_format/annual_coupon_book/annual_coupon_book.html:175
@@ -10352,7 +10522,8 @@ msgstr ""
 #: qota/billing/print_format/annual_payment_breakdown/annual_payment_breakdown.html:102
 #: qota/collections/report/aging_report/aging_report.py:36
 #: qota/public/js/utils.js:44
-#: qota/treasury/doctype/collection_point/collection_point.json:71
+#: qota/service_management/doctype/archived_water_issue_report/archived_water_issue_report.json:25
+#: qota/treasury/doctype/collection_point/collection_point.json:75
 msgid "Location"
 msgstr ""
 
@@ -10367,7 +10538,7 @@ msgstr ""
 msgid "Location Approved for Publication"
 msgstr ""
 
-#: qota/treasury/doctype/collection_point/collection_point.py:151
+#: qota/treasury/doctype/collection_point/collection_point.py:154
 msgid "Location cannot be modified after the Collection Point is saved."
 msgstr ""
 
@@ -10403,7 +10574,7 @@ msgid "MISSING_READING"
 msgstr ""
 
 #. Option for the 'Account Type' (Select) field in DocType 'Treasury Account'
-#: qota/treasury/doctype/treasury_account/treasury_account.json:49
+#: qota/treasury/doctype/treasury_account/treasury_account.json:53
 msgid "Main Cash"
 msgstr ""
 
@@ -10508,6 +10679,15 @@ msgstr ""
 #. Service'
 #: qota/service_management/doctype/contract_service/contract_service.json:176
 msgid "Maximum odometer reading before rollover (0 if unknown or not applicable)."
+msgstr ""
+
+#. Description of the 'Outstanding Fund Advance Limit' (Currency) field in
+#. DocType 'Collection Point'
+#. Description of the 'Outstanding Fund Advance Limit' (Currency) field in
+#. DocType 'Treasury Account'
+#: qota/treasury/doctype/collection_point/collection_point.json:125
+#: qota/treasury/doctype/treasury_account/treasury_account.json:117
+msgid "Maximum total outstanding balance for this cash origin."
 msgstr ""
 
 #. Description of the 'Late Payment Max Days' (Int) field in DocType 'Service
@@ -10844,7 +11024,6 @@ msgid "Missing Service Type Policy Revision"
 msgstr ""
 
 #: qota/public/js/custom_block_strings.js:8
-#: qota/public/js/custom_block_strings.js:17
 msgid "Missing debt records for open years."
 msgstr ""
 
@@ -11345,6 +11524,10 @@ msgstr ""
 msgid "New Payment Verification records must start in Pending status."
 msgstr ""
 
+#: qota/public/js/billing_home.js:155
+msgid "Next"
+msgstr ""
+
 #. Option for the 'Requires Cistern (Deprecated)' (Select) field in DocType
 #. 'Discount Rule'
 #: qota/billing/doctype/discount_rule/discount_rule.json:99
@@ -11363,6 +11546,10 @@ msgstr ""
 #: qota/service_management/contract_closure.py:532
 #, python-brace-format
 msgid "No Billing Year configured to verify accrued period {0} {1}."
+msgstr ""
+
+#: qota/public/js/treasury_monitor.js:151
+msgid "No Capacity"
 msgstr ""
 
 #. Label of the no_cash_outflow_acknowledged (Check) field in DocType 'Advance
@@ -11405,12 +11592,20 @@ msgstr ""
 msgid "No Open Cash Session was found for Collection User {0}."
 msgstr ""
 
-#: qota/public/js/treasury_monitor.js:74
+#: qota/public/js/treasury_monitor.js:110
+msgid "No Pending Differences"
+msgstr ""
+
+#: qota/public/js/treasury_monitor.js:123
 msgid "No Treasury data available with your permissions."
 msgstr ""
 
-#: qota/treasury/report/monitor.py:67
+#: qota/treasury/report/monitor.py:73
 msgid "No active Treasury Enablement Cycle."
+msgstr ""
+
+#: qota/public/js/service_management_home.js:22
+msgid "No active services."
 msgstr ""
 
 #: qota/service_management/doctype/service_contract/service_contract.js:458
@@ -11427,6 +11622,14 @@ msgstr ""
 
 #: qota/billing/print_format/annual_payment_breakdown/annual_payment_breakdown.html:139
 msgid "No billable services"
+msgstr ""
+
+#: qota/public/js/billing_home.js:18
+msgid "No billing cycle available."
+msgstr ""
+
+#: qota/public/js/treasury_monitor.js:127
+msgid "No cash origins with configured or outstanding fund advances."
 msgstr ""
 
 #: qota/billing/engine.py:169
@@ -11486,6 +11689,10 @@ msgstr ""
 
 #: qota/service_management/print_format/delinquency_notice/delinquency_notice.html:144
 msgid "No outstanding debts found."
+msgstr ""
+
+#: qota/public/js/billing_home.js:127
+msgid "No pending periods."
 msgstr ""
 
 #: qota/service_management/doctype/service_type/service_type.js:304
@@ -11611,6 +11818,10 @@ msgstr ""
 
 #: qota/service_management/doctype/service_status_cycle/service_status_cycle_list.js:174
 msgid "Not Eligible"
+msgstr ""
+
+#: qota/public/js/collections_home.js:37
+msgid "Not Yet Due"
 msgstr ""
 
 #: qota/billing/doctype/connection_bill/connection_bill.py:206
@@ -11983,7 +12194,7 @@ msgstr ""
 msgid "Only a Suspended service can be reconnected (current: {0})."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:298
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:341
 msgid "Only a draft Fund Settlement requiring a return can receive funds."
 msgstr ""
 
@@ -12017,7 +12228,7 @@ msgstr ""
 msgid "Only an authorized tariff regularization may be retried."
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:235
+#: qota/treasury/doctype/fund_advance/fund_advance.py:302
 msgid "Only an entirely pending advance can be cancelled."
 msgstr ""
 
@@ -12034,7 +12245,7 @@ msgstr ""
 msgid "Only cycles in 'Suspension Scheduled' can be cancelled (current status: {0})."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:271
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:314
 msgid "Only draft Fund Settlements can request a complementary advance."
 msgstr ""
 
@@ -12115,7 +12326,7 @@ msgid "Open"
 msgstr ""
 
 #. Option for the 'Access Mode' (Select) field in DocType 'Collection Point'
-#: qota/treasury/doctype/collection_point/collection_point.json:52
+#: qota/treasury/doctype/collection_point/collection_point.json:56
 msgid "Open Access"
 msgstr ""
 
@@ -12136,10 +12347,6 @@ msgstr ""
 msgid "Open Cash Session records can only be updated through session closure."
 msgstr ""
 
-#: qota/treasury/report/monitor.py:50
-msgid "Open Cash Sessions"
-msgstr ""
-
 #. Label of the open_collection_point (Link) field in DocType 'Collection User'
 #: qota/treasury/doctype/collection_user/collection_user.json:49
 msgid "Open Collection Point"
@@ -12151,6 +12358,10 @@ msgstr ""
 msgid "Open Monthly Bill"
 msgstr ""
 
+#: qota/public/js/service_management_home.js:87
+msgid "Open Service Incidents"
+msgstr ""
+
 #: qota/service_management/contract_closure.py:700
 #, python-brace-format
 msgid "Open Service Status Cycle {0} (status: {1})."
@@ -12158,6 +12369,10 @@ msgstr ""
 
 #: qota/public/js/payment_receipt_cash_session.js:122
 msgid "Open Session"
+msgstr ""
+
+#: qota/treasury/report/monitor.py:54
+msgid "Open Sessions"
 msgstr ""
 
 #. Label of the opened_at (Datetime) field in DocType 'Cash Session'
@@ -12310,8 +12525,13 @@ msgstr ""
 msgid "Opening time must precede closing time. Overnight intervals are not supported."
 msgstr ""
 
+#: qota/public/js/collections_home.js:58
 #: qota/service_management/doctype/service_contract/service_contract_list.js:69
 msgid "Operation"
+msgstr ""
+
+#: qota/public/js/collections_home.js:58
+msgid "Operation Amount"
 msgstr ""
 
 #. Label of the operation_date (Date) field in DocType 'Service Contract Log'
@@ -12406,6 +12626,7 @@ msgstr ""
 msgid "Organization Name"
 msgstr ""
 
+#: qota/public/js/treasury_monitor.js:135
 #: qota/treasury/report/pending_fund_advances/pending_fund_advances.py:35
 #: qota/treasury/report/treasury_transfer_history/treasury_transfer_history.py:31
 msgid "Origin"
@@ -12597,6 +12818,10 @@ msgstr ""
 msgid "Outstanding Amount"
 msgstr ""
 
+#: qota/public/js/treasury_monitor.js:135
+msgid "Outstanding Balance"
+msgstr ""
+
 #. Label of the outstanding_before (Currency) field in DocType 'Advance
 #. Operation Allocation'
 #: qota/collections/doctype/advance_operation_allocation/advance_operation_allocation.json:47
@@ -12605,6 +12830,19 @@ msgstr ""
 
 #: qota/service_management/doctype/service_suspension/service_suspension.py:70
 msgid "Outstanding Debt"
+msgstr ""
+
+#. Label of the fund_advance_limit (Currency) field in DocType 'Collection
+#. Point'
+#. Label of the fund_advance_limit (Currency) field in DocType 'Treasury
+#. Account'
+#: qota/treasury/doctype/collection_point/collection_point.json:121
+#: qota/treasury/doctype/treasury_account/treasury_account.json:113
+msgid "Outstanding Fund Advance Limit"
+msgstr ""
+
+#: qota/public/js/collections_home.js:39
+msgid "Outstanding Refinanced Principal"
 msgstr ""
 
 #: qota/collections/doctype/payment_receipt/payment_receipt.py:1414
@@ -12621,7 +12859,7 @@ msgstr ""
 msgid "Overdue + Active Refinancing"
 msgstr ""
 
-#: qota/treasury/report/monitor.py:55
+#: qota/treasury/report/monitor.py:59
 msgid "Overdue Advances"
 msgstr ""
 
@@ -12630,11 +12868,16 @@ msgid "Overdue Amount"
 msgstr ""
 
 #: qota/collections/report/aging_report/aging_report.py:235
+#: qota/public/js/collections_home.js:38
 msgid "Overdue Debt"
 msgstr ""
 
-#: qota/treasury/report/monitor.py:52
+#: qota/treasury/report/monitor.py:56
 msgid "Overdue Fund Advances"
+msgstr ""
+
+#: qota/public/js/collections_home.js:69
+msgid "Overdue Installments"
 msgstr ""
 
 #: qota/treasury/report/pending_fund_advances/pending_fund_advances.js:32
@@ -13119,6 +13362,10 @@ msgstr ""
 msgid "Payment Verification {0} is already '{1}' and cannot be modified."
 msgstr ""
 
+#: qota/treasury/report/monitor.py:55
+msgid "Payment Verifications"
+msgstr ""
+
 #: qota/collections/doctype/payment_receipt/payment_receipt.py:499
 #, python-brace-format
 msgid "Payment amount ({0}) exceeds outstanding balance ({1}) on {2}."
@@ -13155,6 +13402,7 @@ msgstr ""
 #. Option for the 'Status' (Select) field in DocType 'Contract Service'
 #. Option for the 'Operational Status' (Select) field in DocType 'Contract
 #. Service History'
+#: qota/public/js/service_management_home.js:80
 #: qota/service_management/doctype/contract_service/contract_service.json:119
 #: qota/service_management/doctype/contract_service_history/contract_service_history.json:54
 msgid "Pending Activation"
@@ -13175,14 +13423,6 @@ msgstr ""
 #: qota/billing/report/billing_and_collections/billing_and_collections.py:38
 #: qota/billing/report/billing_and_collections/billing_and_collections.py:171
 msgid "Pending Balance"
-msgstr ""
-
-#: qota/treasury/report/monitor.py:47
-msgid "Pending Cash Shortages"
-msgstr ""
-
-#: qota/treasury/report/monitor.py:48
-msgid "Pending Cash Surpluses"
 msgstr ""
 
 #. Label of the custodial_pending_amount (Currency) field in DocType 'Payment
@@ -13206,6 +13446,7 @@ msgstr ""
 
 #. Name of a report
 #. Label of a Sidebar Item
+#: qota/public/js/treasury_monitor.js:79
 #: qota/treasury/report/pending_fund_advances/pending_fund_advances.json:4
 #: qota/treasury/sidebar/treasury/treasury.json:412
 msgid "Pending Fund Advances"
@@ -13217,14 +13458,28 @@ msgstr ""
 msgid "Pending Generation"
 msgstr ""
 
+#: qota/public/js/billing_home.js:26 qota/public/js/billing_home.js:150
+msgid "Pending Issuance"
+msgstr ""
+
+#: qota/public/js/service_management_home.js:97
+msgid "Pending Meter Readings"
+msgstr ""
+
+#: qota/public/js/collections_home.js:53 qota/public/js/collections_home.js:55
+#: qota/public/js/service_management_home.js:61
+#: qota/public/js/treasury_monitor.js:82
+msgid "Pending Operations"
+msgstr ""
+
 #. Option for the 'Status' (Select) field in DocType 'Amortization Schedule
 #. Item'
 #: qota/collections/doctype/amortization_schedule_item/amortization_schedule_item.json:134
 msgid "Pending Payment"
 msgstr ""
 
-#: qota/treasury/report/monitor.py:51
-msgid "Pending Payment Verifications"
+#: qota/public/js/billing_home.js:76
+msgid "Pending Periods"
 msgstr ""
 
 #. Option for the 'Status' (Select) field in DocType 'Treasury Transfer'
@@ -13236,10 +13491,18 @@ msgstr ""
 msgid "Pending Receipts"
 msgstr ""
 
+#: qota/public/js/treasury_monitor.js:112
+msgid "Pending Reconciliation"
+msgstr ""
+
 #. Option for the 'Status' (Select) field in DocType 'Service Status Cycle'
 #: qota/service_management/doctype/service_status_cycle/service_status_cycle.json:147
 #: qota/service_management/report/service_suspensions/service_suspensions.js:14
 msgid "Pending Reconnection Payment"
+msgstr ""
+
+#: qota/public/js/service_management_home.js:85
+msgid "Pending Reconnections"
 msgstr ""
 
 #: qota/service_management/contract_closure.py:685
@@ -13266,8 +13529,8 @@ msgstr ""
 msgid "Pending Sibling Contract Resolution"
 msgstr ""
 
-#: qota/treasury/report/monitor.py:49
-msgid "Pending Treasury Transfers"
+#: qota/treasury/report/monitor.py:53
+msgid "Pending Transfers"
 msgstr ""
 
 #. Option for the 'Status' (Select) field in DocType 'Payment Receipt'
@@ -13276,8 +13539,12 @@ msgstr ""
 msgid "Pending Verification"
 msgstr ""
 
-#: qota/treasury/report/monitor.py:54
+#: qota/treasury/report/monitor.py:58
 msgid "Pending Verification Amount"
+msgstr ""
+
+#: qota/public/js/service_management_home.js:95
+msgid "Pending readings could not be loaded."
 msgstr ""
 
 #. Option for the 'Regularization Charge Presentation' (Select) field in
@@ -13315,11 +13582,11 @@ msgstr ""
 #: qota/collections/doctype/debt_refinancing/debt_refinancing.js:139
 #: qota/collections/doctype/payment_receipt/payment_receipt.js:750
 #: qota/collections/doctype/payment_receipt_advance_period/payment_receipt_advance_period.json:19
-#: qota/collections/doctype/payment_receipt_item/payment_receipt_item.json:120
+#: qota/collections/doctype/payment_receipt_item/payment_receipt_item.json:118
 #: qota/collections/doctype/refinancing_settled_debt/refinancing_settled_debt.json:47
 #: qota/collections/print_format/payment_receipt/payment_receipt.html:90
 #: qota/collections/report/customer_statement/customer_statement.py:51
-#: qota/public/js/custom_block_strings.js:15
+#: qota/public/js/billing_home.js:132
 #: qota/service_management/print_format/delinquency_notice/delinquency_notice.html:121
 #: qota/treasury/doctype/treasury_ledger_entry/treasury_ledger_entry.json:103
 msgid "Period"
@@ -13344,6 +13611,10 @@ msgstr ""
 msgid "Period Exclusion"
 msgstr ""
 
+#: qota/public/js/billing_home.js:54 qota/public/js/billing_home.js:188
+msgid "Period Indicators"
+msgstr ""
+
 #. Label of the start_date (Date) field in DocType 'Monthly Bill'
 #. Label of the period_start_date (Date) field in DocType 'Amortization
 #. Schedule Item'
@@ -13358,6 +13629,11 @@ msgstr ""
 
 #: qota/collections/doctype/payment_receipt/payment_receipt.js:763
 msgid "Period estimates do not reserve future invoices or rates."
+msgstr ""
+
+#: qota/public/js/billing_home.js:15 qota/public/js/collections_home.js:13
+#, python-brace-format
+msgid "Period {0}"
 msgstr ""
 
 #. Option for the 'Reading Type' (Select) field in DocType 'Meter Reading'
@@ -13456,15 +13732,15 @@ msgid "Please set the Start and End dates for the coverage period."
 msgstr ""
 
 #. Label of the point_name (Data) field in DocType 'Collection Point'
-#: qota/treasury/doctype/collection_point/collection_point.json:40
+#: qota/treasury/doctype/collection_point/collection_point.json:44
 msgid "Point Name"
 msgstr ""
 
-#: qota/treasury/doctype/collection_point/collection_point.py:149
+#: qota/treasury/doctype/collection_point/collection_point.py:152
 msgid "Point Name cannot be modified after the Collection Point is saved."
 msgstr ""
 
-#: qota/treasury/doctype/collection_point/collection_point.py:103
+#: qota/treasury/doctype/collection_point/collection_point.py:104
 msgid "Point Name is required."
 msgstr ""
 
@@ -13569,7 +13845,7 @@ msgstr ""
 #: qota/billing/doctype/billing_cycle/billing_cycle.py:217
 #: qota/billing/doctype/monthly_bill/monthly_bill.py:157
 #: qota/treasury/doctype/expense_receipt/expense_receipt.py:114
-#: qota/treasury/doctype/fund_advance/fund_advance.py:148
+#: qota/treasury/doctype/fund_advance/fund_advance.py:184
 #: qota/treasury/doctype/income_receipt/income_receipt.py:75
 #: qota/treasury/doctype/treasury_account_reconciliation/treasury_account_reconciliation.py:65
 #: qota/treasury/doctype/treasury_reconciliation_operation/treasury_reconciliation_operation.py:89
@@ -13690,6 +13966,10 @@ msgstr ""
 #. Regularization'
 #: qota/billing/doctype/billing_regularization/billing_regularization.json:182
 msgid "Preview Fingerprint"
+msgstr ""
+
+#: qota/public/js/billing_home.js:154
+msgid "Previous"
 msgstr ""
 
 #. Label of the previous_category (Link) field in DocType 'Service Contract
@@ -13958,7 +14238,7 @@ msgstr ""
 msgid "Purpose"
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:151
+#: qota/treasury/doctype/fund_advance/fund_advance.py:187
 msgid "Purpose is required."
 msgstr ""
 
@@ -13986,6 +14266,7 @@ msgid "Qota Treasury"
 msgstr ""
 
 #. Label of the quantity (Int) field in DocType 'Cash Count Denomination'
+#: qota/public/js/collections_home.js:58
 #: qota/treasury/doctype/cash_count_denomination/cash_count_denomination.json:53
 #: qota/treasury/doctype/cash_session/cash_session.js:67
 #: qota/treasury/print_format/cash_session_closing/cash_session_closing.html:152
@@ -14155,6 +14436,7 @@ msgstr ""
 #: qota/collections/doctype/advance_operation/advance_operation.json:316
 #: qota/collections/doctype/debt_refinancing_revision/debt_refinancing_revision.json:92
 #: qota/collections/doctype/payment_receipt_adjustment/payment_receipt_adjustment.json:202
+#: qota/public/js/billing_home.js:132
 #: qota/service_management/doctype/benefit_discount/benefit_discount.js:33
 #: qota/service_management/doctype/service_contract/service_contract.js:215
 #: qota/service_management/doctype/service_contract/service_contract_list.js:80
@@ -14230,6 +14512,7 @@ msgid "Receipt Overpayment Adjustment"
 msgstr ""
 
 #: qota/collections/doctype/payment_receipt/payment_receipt_list.js:204
+#: qota/public/js/collections_home.js:65
 msgid "Receipts Pending Verification"
 msgstr ""
 
@@ -14237,8 +14520,12 @@ msgstr ""
 msgid "Receipts Today"
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.js:46
-#: qota/treasury/doctype/fund_settlement/fund_settlement.js:62
+#: qota/public/js/collections_home.js:35
+msgid "Receivables Portfolio"
+msgstr ""
+
+#: qota/treasury/doctype/fund_settlement/fund_settlement.js:51
+#: qota/treasury/doctype/fund_settlement/fund_settlement.js:67
 msgid "Receive Return and Submit"
 msgstr ""
 
@@ -14282,6 +14569,7 @@ msgstr ""
 #. Option for the 'Movement Category' (Select) field in DocType 'Treasury
 #. Ledger Entry'
 #. Label of a Sidebar Item
+#: qota/public/js/treasury_monitor.js:108
 #: qota/treasury/doctype/cash_count_denomination/cash_count_denomination.json:20
 #: qota/treasury/doctype/treasury_ledger_entry/treasury_ledger_entry.json:153
 #: qota/treasury/sidebar/treasury/treasury.json:239
@@ -14648,7 +14936,7 @@ msgstr ""
 
 #. Description of the 'Status Change Reason' (Small Text) field in DocType
 #. 'Treasury Settings'
-#: qota/treasury/doctype/treasury_settings/treasury_settings.json:56
+#: qota/treasury/doctype/treasury_settings/treasury_settings.json:55
 msgid "Recorded in the Treasury Enablement Cycle when enabling or disabling Treasury."
 msgstr ""
 
@@ -15025,6 +15313,10 @@ msgstr ""
 msgid "Refinancing settlement amount changed. Recalculate the settlement before confirming."
 msgstr ""
 
+#: qota/public/js/module_home.js:95 qota/public/js/module_home.js:96
+msgid "Refresh"
+msgstr ""
+
 #. Option for the 'Movement Type' (Select) field in DocType 'Advance Ledger
 #. Entry'
 #. Option for the 'Operation Type' (Select) field in DocType 'Advance
@@ -15178,6 +15470,10 @@ msgstr ""
 msgid "Regularization fields require a Billing Regularization source."
 msgstr ""
 
+#: qota/public/js/billing_home.js:27
+msgid "Regularizations"
+msgstr ""
+
 #. Option for the 'Operation Type' (Select) field in DocType 'Treasury
 #. Reconciliation Operation'
 #: qota/treasury/doctype/treasury_reconciliation_operation/treasury_reconciliation_operation.json:43
@@ -15299,6 +15595,10 @@ msgstr ""
 msgid "Remaining Available Credit"
 msgstr ""
 
+#: qota/public/js/treasury_monitor.js:135
+msgid "Remaining Capacity"
+msgstr ""
+
 #: qota/collections/print_format/payment_receipt/payment_receipt.html:210
 msgid "Remaining Debt"
 msgstr ""
@@ -15401,6 +15701,12 @@ msgstr ""
 msgid "Reported At"
 msgstr ""
 
+#. Label of the reported_contracts (Small Text) field in DocType 'Archived
+#. Water Issue Report'
+#: qota/service_management/doctype/archived_water_issue_report/archived_water_issue_report.json:38
+msgid "Reported Contracts"
+msgstr ""
+
 #. Label of a Sidebar Item
 #: qota/billing/sidebar/billing/billing.json:81
 #: qota/collections/sidebar/collection/collection.json:143
@@ -15471,6 +15777,7 @@ msgstr ""
 
 #. Option for the 'Status' (Select) field in DocType 'Billing Regularization'
 #: qota/billing/doctype/billing_regularization/billing_regularization.json:49
+#: qota/public/js/billing_home.js:78
 msgid "Requires Review"
 msgstr ""
 
@@ -15554,10 +15861,6 @@ msgstr ""
 msgid "Reserved By Restructuring Proposal"
 msgstr ""
 
-#: qota/treasury/report/monitor.py:46
-msgid "Reserved Cash and Custodial Holds"
-msgstr ""
-
 #: qota/service_management/report/delinquent_subscribers/delinquent_subscribers.py:90
 msgid "Reserved Debt"
 msgstr ""
@@ -15579,7 +15882,7 @@ msgstr ""
 msgid "Reserved Until"
 msgstr ""
 
-#: qota/treasury/report/monitor.py:44
+#: qota/treasury/report/monitor.py:48
 msgid "Reserved for Transfers"
 msgstr ""
 
@@ -15644,7 +15947,7 @@ msgid "Restoring advance debit {0} would exceed source credit {1} amount."
 msgstr ""
 
 #. Option for the 'Access Mode' (Select) field in DocType 'Collection Point'
-#: qota/treasury/doctype/collection_point/collection_point.json:52
+#: qota/treasury/doctype/collection_point/collection_point.json:56
 msgid "Restricted Access"
 msgstr ""
 
@@ -15738,7 +16041,7 @@ msgstr ""
 msgid "Return Destination Type"
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:179
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:222
 msgid "Return Destination and Return Reference are required."
 msgstr ""
 
@@ -15919,10 +16222,6 @@ msgstr ""
 msgid "Review Historical Telephones"
 msgstr ""
 
-#: qota/public/js/custom_block_strings.js:10
-msgid "Review Missing Bills"
-msgstr ""
-
 #. Label of the revision_number (Int) field in DocType 'Service Type Policy
 #. Revision'
 #: qota/service_management/doctype/service_type_policy_revision/service_type_policy_revision.json:82
@@ -16064,11 +16363,11 @@ msgstr ""
 msgid "Save calendar exceptions through Institutional Settings."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.js:48
+#: qota/treasury/doctype/fund_settlement/fund_settlement.js:53
 msgid "Save the Fund Settlement before confirming the return."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.js:34
+#: qota/treasury/doctype/fund_settlement/fund_settlement.js:39
 msgid "Save the Fund Settlement before requesting its complementary advance."
 msgstr ""
 
@@ -16326,12 +16625,13 @@ msgstr ""
 msgid "Select an active category with at least one service."
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:71
-#: qota/treasury/doctype/fund_advance/fund_advance.py:156
+#: qota/treasury/doctype/fund_advance/fund_advance.py:78
+#: qota/treasury/doctype/fund_advance/fund_advance.py:192
 msgid "Select an authorized Treasury Account or Collection Point."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:136
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:85
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:170
 msgid "Select an authorized return destination."
 msgstr ""
 
@@ -16878,8 +17178,16 @@ msgstr ""
 msgid "Service Management"
 msgstr ""
 
-#: qota/public/js/custom_block_strings.js:18
+#: qota/public/js/custom_block_strings.js:6
 msgid "Service Management Dashboard"
+msgstr ""
+
+#: qota/public/js/custom_block_strings.js:4
+msgid "Service Management Home"
+msgstr ""
+
+#: qota/public/js/service_management_home.js:66
+msgid "Service Management data could not be loaded."
 msgstr ""
 
 #. Label of the service_name (Data) field in DocType 'Service Type'
@@ -16950,6 +17258,10 @@ msgstr ""
 msgid "Service Start Date cannot precede the Service Contract start date."
 msgstr ""
 
+#: qota/public/js/service_management_home.js:60
+msgid "Service Status"
+msgstr ""
+
 #. Name of a DocType
 #. Label of a Sidebar Item
 #: qota/service_management/doctype/service_status_cycle/service_status_cycle.json:678
@@ -17010,11 +17322,6 @@ msgstr ""
 msgid "Service Suspensions"
 msgstr ""
 
-#. Label of a number card in the Service Management Workspace
-#: qota/service_management/workspace/service_management/service_management.json
-msgid "Service Suspensions Scheduled — This Year"
-msgstr ""
-
 #. Label of the service_type (Link) field in DocType 'Connection Bill'
 #. Label of the service_type (Link) field in DocType 'Discount Rule'
 #. Label of the service_type (Link) field in DocType 'Meter Reading'
@@ -17039,6 +17346,7 @@ msgstr ""
 #: qota/billing/doctype/service_charge_rate/service_charge_rate.json:75
 #: qota/billing/doctype/service_rate/service_rate.json:66
 #: qota/billing/print_format/connection_bill/connection_bill.html:47
+#: qota/public/js/billing_home.js:33
 #: qota/service_management/doctype/contract_service/contract_service.json:89
 #: qota/service_management/doctype/service_category_member/service_category_member.json:16
 #: qota/service_management/doctype/service_contract/service_contract.js:186
@@ -17050,7 +17358,7 @@ msgstr ""
 #: qota/service_management/print_format/service_contract/service_contract.html:107
 #: qota/service_management/report/service_suspensions/service_suspensions.js:36
 #: qota/service_management/report/service_suspensions/service_suspensions.py:70
-#: qota/service_management/sidebar/service_management/service_management.json:127
+#: qota/service_management/sidebar/service_management/service_management.json:143
 msgid "Service Type"
 msgstr ""
 
@@ -17216,6 +17524,10 @@ msgstr ""
 msgid "Services"
 msgstr ""
 
+#: qota/public/js/service_management_home.js:63
+msgid "Services by Type"
+msgstr ""
+
 #: qota/service_management/doctype/service_contract/service_contract.js:190
 msgid "Services included in the category use its configured billing basis."
 msgstr ""
@@ -17245,6 +17557,10 @@ msgstr ""
 #: qota/billing/doctype/billing_regularization/billing_regularization.py:155
 #: qota/billing/regularization_workflow.py:591
 msgid "Set a due date for independent regularization charges before authorizing."
+msgstr ""
+
+#: qota/treasury/fund_advance_policy.py:39
+msgid "Set a positive outstanding limit to allow fund advances."
 msgstr ""
 
 #. Label of a Sidebar Item
@@ -17307,7 +17623,7 @@ msgstr ""
 msgid "Settlement Balances"
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:71
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:105
 msgid "Settlement Posting Date must be between the Fund Advance date and today."
 msgstr ""
 
@@ -17322,12 +17638,16 @@ msgstr ""
 msgid "Settlement Type"
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:97
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:131
 msgid "Settlement Type must be Total or Partial."
 msgstr ""
 
 #: qota/service_management/contract_closure.py:131
 msgid "Settlement must be verified before a suspended service can be terminated."
+msgstr ""
+
+#: qota/treasury/report/monitor.py:51
+msgid "Shortages"
 msgstr ""
 
 #. Label of the show_debt_details (Check) field in DocType 'Billing Settings'
@@ -17398,6 +17718,12 @@ msgstr ""
 #: qota/billing/doctype/service_charge/service_charge.json:220
 #: qota/collections/doctype/refinancing_projected_surcharge/refinancing_projected_surcharge.json:44
 msgid "Source Monthly Bill"
+msgstr ""
+
+#. Label of the source_references (Long Text) field in DocType 'Archived Water
+#. Issue Report'
+#: qota/service_management/doctype/archived_water_issue_report/archived_water_issue_report.json:64
+msgid "Source References"
 msgstr ""
 
 #. Label of the source_refinancing (Link) field in DocType 'Refinancing Settled
@@ -17531,6 +17857,12 @@ msgstr ""
 msgid "Start reading (Reconnection Order {0})"
 msgstr ""
 
+#. Option for the 'Event Type' (Select) field in DocType 'Contract Service
+#. History'
+#: qota/service_management/doctype/contract_service_history/contract_service_history.json:44
+msgid "State Verification"
+msgstr ""
+
 #. Label of the status (Select) field in DocType 'Billing Cycle'
 #. Label of the status (Select) field in DocType 'Billing Regularization'
 #. Label of the status (Select) field in DocType 'Connection Bill'
@@ -17546,6 +17878,7 @@ msgstr ""
 #. Label of the status (Select) field in DocType 'Payment Receipt'
 #. Label of the status (Select) field in DocType 'Payment Receipt Adjustment'
 #. Label of the status (Select) field in DocType 'Payment Verification'
+#. Label of the status (Data) field in DocType 'Archived Water Issue Report'
 #. Label of the status (Select) field in DocType 'Benefit Discount'
 #. Label of the status (Select) field in DocType 'Contract Service'
 #. Label of the status (Select) field in DocType 'Premises'
@@ -17590,6 +17923,7 @@ msgstr ""
 #: qota/collections/doctype/payment_verification/payment_verification.json:92
 #: qota/collections/print_format/debt_refinancing_agreement/debt_refinancing_agreement.html:28
 #: qota/collections/print_format/payment_receipt/payment_receipt.html:30
+#: qota/service_management/doctype/archived_water_issue_report/archived_water_issue_report.json:11
 #: qota/service_management/doctype/benefit_discount/benefit_discount.json:62
 #: qota/service_management/doctype/contract_service/contract_service.json:118
 #: qota/service_management/doctype/premises/premises.json:30
@@ -17643,7 +17977,7 @@ msgstr ""
 
 #. Label of the status_change_reason (Small Text) field in DocType 'Treasury
 #. Settings'
-#: qota/treasury/doctype/treasury_settings/treasury_settings.json:59
+#: qota/treasury/doctype/treasury_settings/treasury_settings.json:58
 msgid "Status Change Reason"
 msgstr ""
 
@@ -17698,11 +18032,11 @@ msgstr ""
 msgid "Submitted Cash Session records cannot be edited directly."
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:260
+#: qota/treasury/doctype/fund_advance/fund_advance.py:327
 msgid "Submitted Fund Advances are immutable."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:227
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:270
 msgid "Submitted Fund Settlements are immutable."
 msgstr ""
 
@@ -17735,7 +18069,6 @@ msgstr ""
 #. Label of the subscriber (Link) field in DocType 'Service Suspension'
 #. Name of a DocType
 #. Label of a Sidebar Item
-#. Label of a shortcut in the Service Management Workspace
 #: qota/billing/doctype/billing_regularization_item/billing_regularization_item.json:53
 #: qota/billing/doctype/connection_bill/connection_bill.json:54
 #: qota/billing/doctype/meter_reading/meter_reading.json:60
@@ -17759,7 +18092,7 @@ msgstr ""
 #: qota/collections/report/advance_payments/advance_payments.py:33
 #: qota/collections/report/advances_and_surpluses/advances_and_surpluses.py:50
 #: qota/collections/report/daily_collection/daily_collection.py:45
-#: qota/public/js/custom_block_strings.js:14
+#: qota/public/js/billing_home.js:132
 #: qota/service_management/doctype/contract_service/contract_service.json:59
 #: qota/service_management/doctype/service_contract/service_contract.json:47
 #: qota/service_management/doctype/service_reconnection/service_reconnection.json:51
@@ -17770,8 +18103,7 @@ msgstr ""
 #: qota/service_management/print_format/service_contract/service_contract.html:36
 #: qota/service_management/print_format/service_reconnection_order/service_reconnection_order.html:34
 #: qota/service_management/print_format/service_suspension_notice/service_suspension_notice.html:30
-#: qota/service_management/sidebar/service_management/service_management.json:18
-#: qota/service_management/workspace/service_management/service_management.json:58
+#: qota/service_management/sidebar/service_management/service_management.json:34
 msgid "Subscriber"
 msgstr ""
 
@@ -17779,6 +18111,10 @@ msgstr ""
 #. Contract'
 #: qota/service_management/doctype/service_contract/service_contract.json:42
 msgid "Subscriber & Premises"
+msgstr ""
+
+#: qota/public/js/collections_home.js:43
+msgid "Subscriber Advances"
 msgstr ""
 
 #. Label of the authorization_reference (Data) field in DocType 'Advance
@@ -17883,6 +18219,10 @@ msgstr ""
 #: qota/service_management/print_format/delinquency_notice/delinquency_notice.html:159
 #, python-brace-format
 msgid "Subscriber {0}, holder of contract {1}, is hereby notified of an outstanding balance of"
+msgstr ""
+
+#: qota/public/js/service_management_home.js:71
+msgid "Subscribers"
 msgstr ""
 
 #. Label of the subtotal (Currency) field in DocType 'Cash Count Denomination'
@@ -18054,6 +18394,10 @@ msgstr ""
 msgid "Surplus Retained as Advance"
 msgstr ""
 
+#: qota/treasury/report/monitor.py:52
+msgid "Surpluses"
+msgstr ""
+
 #: qota/service_management/doctype/service_type/service_type.py:166
 msgid "Suspendable services must allow at least one suspension reason."
 msgstr ""
@@ -18067,6 +18411,10 @@ msgstr ""
 #: qota/service_management/doctype/service_contract/service_contract.json:79
 #: qota/service_management/report/delinquent_subscribers/delinquent_subscribers.js:13
 msgid "Suspended"
+msgstr ""
+
+#: qota/public/js/service_management_home.js:79
+msgid "Suspended Services"
 msgstr ""
 
 #. Label of the suspended_since (Date) field in DocType 'Service Contract'
@@ -18267,6 +18615,10 @@ msgstr ""
 msgid "Suspension-Eligible Debt"
 msgstr ""
 
+#: qota/public/js/service_management_home.js:83
+msgid "Suspensions Pending Execution"
+msgstr ""
+
 #. Name of a role
 #: qota/billing/doctype/billing_cycle/billing_cycle.json:267
 #: qota/billing/doctype/billing_regularization/billing_regularization.json:231
@@ -18288,6 +18640,7 @@ msgstr ""
 #: qota/collections/doctype/payment_receipt/payment_receipt.json:846
 #: qota/collections/doctype/payment_receipt_adjustment/payment_receipt_adjustment.json:235
 #: qota/collections/doctype/payment_verification/payment_verification.json:274
+#: qota/service_management/doctype/archived_water_issue_report/archived_water_issue_report.json:81
 #: qota/service_management/doctype/benefit_discount/benefit_discount.json:159
 #: qota/service_management/doctype/contract_service/contract_service.json:245
 #: qota/service_management/doctype/institutional_settings/institutional_settings.json:99
@@ -18306,7 +18659,7 @@ msgstr ""
 #: qota/service_management/doctype/weekday/weekday.json:35
 #: qota/treasury/doctype/cash_session/cash_session.json:344
 #: qota/treasury/doctype/cash_session_exceptional_closure/cash_session_exceptional_closure.json:235
-#: qota/treasury/doctype/collection_point/collection_point.json:115
+#: qota/treasury/doctype/collection_point/collection_point.json:146
 #: qota/treasury/doctype/collection_user/collection_user.json:82
 #: qota/treasury/doctype/currency_denomination/currency_denomination.json:89
 #: qota/treasury/doctype/expense_category/expense_category.json:68
@@ -18316,7 +18669,7 @@ msgstr ""
 #: qota/treasury/doctype/fund_settlement/fund_settlement.json:257
 #: qota/treasury/doctype/income_category/income_category.json:70
 #: qota/treasury/doctype/income_receipt/income_receipt.json:216
-#: qota/treasury/doctype/treasury_account/treasury_account.json:105
+#: qota/treasury/doctype/treasury_account/treasury_account.json:138
 #: qota/treasury/doctype/treasury_account_reconciliation/treasury_account_reconciliation.json:254
 #: qota/treasury/doctype/treasury_beneficiary/treasury_beneficiary.json:112
 #: qota/treasury/doctype/treasury_enablement_cycle/treasury_enablement_cycle.json:137
@@ -18325,7 +18678,7 @@ msgstr ""
 #: qota/treasury/doctype/treasury_period_lock/treasury_period_lock.json:94
 #: qota/treasury/doctype/treasury_reconciliation_item/treasury_reconciliation_item.json:275
 #: qota/treasury/doctype/treasury_reconciliation_operation/treasury_reconciliation_operation.json:268
-#: qota/treasury/doctype/treasury_settings/treasury_settings.json:100
+#: qota/treasury/doctype/treasury_settings/treasury_settings.json:94
 #: qota/treasury/doctype/treasury_transfer/treasury_transfer.json:214
 msgid "System Manager"
 msgstr ""
@@ -18520,21 +18873,21 @@ msgstr ""
 msgid "The Expense Receipt requires a disbursed, pending Fund Advance for the same beneficiary and cycle."
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:139
-#: qota/treasury/doctype/fund_advance/fund_advance.py:244
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:64
+#: qota/treasury/doctype/fund_advance/fund_advance.py:175
+#: qota/treasury/doctype/fund_advance/fund_advance.py:311
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:98
 msgid "The Fund Advance belongs to a closed Treasury enablement cycle."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:60
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:94
 msgid "The Fund Advance of a saved settlement is immutable."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:209
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:252
 msgid "The Fund Settlement belongs to a closed Treasury enablement cycle."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:289
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:332
 msgid "The Fund Settlement has changed. Review the return before confirming receipt."
 msgstr ""
 
@@ -18546,12 +18899,12 @@ msgstr ""
 msgid "The Treasury Opening Balance cycle is assigned by the server and cannot be changed."
 msgstr ""
 
-#: qota/treasury/doctype/collection_point/collection_point.py:73
-#: qota/treasury/doctype/treasury_account/treasury_account.py:87
+#: qota/treasury/doctype/collection_point/collection_point.py:74
+#: qota/treasury/doctype/treasury_account/treasury_account.py:90
 msgid "The Treasury ledger head is maintained by Treasury operations."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:206
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:249
 msgid "The advance and return destination of a submitted Fund Settlement are immutable."
 msgstr ""
 
@@ -18566,12 +18919,16 @@ msgstr ""
 msgid "The amount exceeds the balance of reconciliation item {0}."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:177
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:295
+#: qota/treasury/doctype/fund_advance/fund_advance.py:287
+msgid "The amount exceeds the remaining fund advance capacity of this cash origin."
+msgstr ""
+
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:220
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:338
 msgid "The amount received must match the exact return required."
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:127
+#: qota/treasury/doctype/fund_advance/fund_advance.py:163
 msgid "The beneficiary and complementary settlement of an advance are immutable."
 msgstr ""
 
@@ -18579,12 +18936,16 @@ msgstr ""
 msgid "The capital payment must be positive and below the unissued principal."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:160
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:201
 msgid "The complementary Fund Advance must be fully disbursed before submitting the settlement."
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:182
+#: qota/treasury/doctype/fund_advance/fund_advance.py:218
 msgid "The complementary advance must match its draft settlement and the exact difference."
+msgstr ""
+
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:203
+msgid "The complementary disbursement has changed. Reload the Fund Settlement."
 msgstr ""
 
 #: qota/service_management/phone_region_assignment.py:93
@@ -18675,7 +19036,7 @@ msgstr ""
 msgid "The obligation requires a submitted source for the same contract."
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:241
+#: qota/treasury/doctype/fund_advance/fund_advance.py:308
 msgid "The origin of a submitted Fund Advance is immutable."
 msgstr ""
 
@@ -18683,7 +19044,7 @@ msgstr ""
 msgid "The original Billing Cycle and its dates cannot be established."
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:191
+#: qota/treasury/doctype/fund_advance/fund_advance.py:227
 msgid "The original Fund Advance balance has changed. Review the settlement before disbursement."
 msgstr ""
 
@@ -18707,7 +19068,11 @@ msgstr ""
 msgid "The original service segments are missing."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:147
+#: qota/treasury/fund_advance_policy.py:29
+msgid "The outstanding fund advance limit must be zero or greater."
+msgstr ""
+
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:188
 msgid "The pending balance has changed. Review and save the Fund Settlement before submitting."
 msgstr ""
 
@@ -18768,15 +19133,15 @@ msgstr ""
 msgid "The service contract is closed, cancelled, or not submitted."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:106
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:140
 msgid "The settlement must match the amount of its complementary advance."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:182
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:225
 msgid "The settlement posting date must match the date the return is received."
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:287
+#: qota/treasury/doctype/fund_advance/fund_advance.py:354
 msgid "The settlement would exceed the available Fund Advance balance."
 msgstr ""
 
@@ -18831,8 +19196,12 @@ msgstr ""
 msgid "This Treasury Opening Balance belongs to cycle {0}, which is no longer active. Active cycle is {1}."
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:282
+#: qota/treasury/doctype/fund_advance/fund_advance.py:349
 msgid "This advance does not belong to the settlement."
+msgstr ""
+
+#: qota/treasury/doctype/fund_advance/fund_advance.py:273
+msgid "This cash origin already has a pending ordinary fund advance."
 msgstr ""
 
 #: qota/service_management/doctype/service_contract/service_contract.js:121
@@ -18872,11 +19241,11 @@ msgstr ""
 msgid "This regularization mode requires the {0} role."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:190
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:233
 msgid "This return reference is already recorded for the destination."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:274
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:317
 msgid "This settlement does not require a complementary advance."
 msgstr ""
 
@@ -18927,6 +19296,7 @@ msgstr ""
 #: qota/billing/report/billing_regularizations/billing_regularizations.js:17
 #: qota/collections/report/customer_statement/customer_statement.js:41
 #: qota/collections/report/daily_collection/daily_collection.js:14
+#: qota/public/js/billing_home.js:95
 #: qota/treasury/doctype/treasury_period_lock/treasury_period_lock.json:38
 msgid "To Date"
 msgstr ""
@@ -18956,6 +19326,7 @@ msgstr ""
 
 #. Option for the 'Settlement Type' (Select) field in DocType 'Fund Settlement'
 #: qota/billing/print_format/annual_coupon_book/annual_coupon_book.html:200
+#: qota/public/js/billing_home.js:42
 #: qota/treasury/doctype/fund_settlement/fund_settlement.json:77
 msgid "Total"
 msgstr ""
@@ -18980,7 +19351,7 @@ msgstr ""
 #: qota/treasury/doctype/expense_voucher/expense_voucher.json:83
 #: qota/treasury/doctype/treasury_account_reconciliation/treasury_account_reconciliation.json:98
 #: qota/treasury/doctype/treasury_opening_balance/treasury_opening_balance.json:109
-#: qota/treasury/doctype/treasury_settings/treasury_settings.json:47
+#: qota/treasury/doctype/treasury_settings/treasury_settings.json:46
 msgid "Total Amount"
 msgstr ""
 
@@ -18997,11 +19368,16 @@ msgstr ""
 msgid "Total Annual Projection"
 msgstr ""
 
+#: qota/treasury/report/monitor.py:44
+msgid "Total Available"
+msgstr ""
+
 #: qota/collections/report/advance_payments/advance_payments.py:202
 msgid "Total Available Advance Balance"
 msgstr ""
 
 #: qota/billing/report/billing_and_collections/billing_and_collections.py:169
+#: qota/public/js/billing_home.js:23
 msgid "Total Billed"
 msgstr ""
 
@@ -19053,6 +19429,10 @@ msgstr ""
 msgid "Total Payment and Advances"
 msgstr ""
 
+#: qota/public/js/treasury_monitor.js:91
+msgid "Total Pending Settlement"
+msgstr ""
+
 #. Label of the total_principal_paid (Currency) field in DocType 'Debt
 #. Refinancing'
 #: qota/collections/doctype/debt_refinancing/debt_refinancing.json:479
@@ -19063,6 +19443,10 @@ msgstr ""
 #. Verification'
 #: qota/collections/doctype/payment_verification/payment_verification.json:160
 msgid "Total Receipt Amount"
+msgstr ""
+
+#: qota/public/js/collections_home.js:32
+msgid "Total Receivable"
 msgstr ""
 
 #. Label of the total_scheduled_interest (Currency) field in DocType 'Debt
@@ -19097,10 +19481,6 @@ msgstr ""
 #: qota/service_management/doctype/service_suspension/service_suspension.py:212
 #, python-brace-format
 msgid "Total expired debt ({0}) is below the minimum threshold ({1})."
-msgstr ""
-
-#: qota/public/js/custom_block_strings.js:16
-msgid "Total items:"
 msgstr ""
 
 #. Description of the 'Flat Rate Price' (Currency) field in DocType 'Service
@@ -19278,7 +19658,7 @@ msgstr ""
 #: qota/treasury/doctype/expense_receipt/expense_receipt.json:109
 #: qota/treasury/doctype/fund_advance/fund_advance.json:54
 #: qota/treasury/doctype/fund_settlement/fund_settlement.json:126
-#: qota/treasury/doctype/treasury_account/treasury_account.json:93
+#: qota/treasury/doctype/treasury_account/treasury_account.json:126
 #: qota/treasury/doctype/treasury_account_reconciliation/treasury_account_reconciliation.json:41
 #: qota/treasury/doctype/treasury_account_reconciliation/treasury_account_reconciliation.json:230
 #: qota/treasury/doctype/treasury_ledger_entry/treasury_ledger_entry.json:116
@@ -19320,22 +19700,22 @@ msgstr ""
 msgid "Treasury Account Statement"
 msgstr ""
 
-#: qota/treasury/doctype/treasury_account/treasury_account.py:184
+#: qota/treasury/doctype/treasury_account/treasury_account.py:187
 msgid "Treasury Account is required."
 msgstr ""
 
-#: qota/treasury/doctype/treasury_account/treasury_account.py:201
+#: qota/treasury/doctype/treasury_account/treasury_account.py:204
 #, python-brace-format
 msgid "Treasury Account {0} ({1}) is not allowed for this operation."
 msgstr ""
 
-#: qota/treasury/doctype/treasury_account/treasury_account.py:102
-#: qota/treasury/doctype/treasury_account/treasury_account.py:195
+#: qota/treasury/doctype/treasury_account/treasury_account.py:105
+#: qota/treasury/doctype/treasury_account/treasury_account.py:198
 #, python-brace-format
 msgid "Treasury Account {0} does not exist."
 msgstr ""
 
-#: qota/treasury/doctype/treasury_account/treasury_account.py:198
+#: qota/treasury/doctype/treasury_account/treasury_account.py:201
 #, python-brace-format
 msgid "Treasury Account {0} is disabled."
 msgstr ""
@@ -19363,33 +19743,45 @@ msgstr ""
 msgid "Treasury Beneficiary"
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:50
+#: qota/treasury/doctype/fund_advance/fund_advance.py:57
 msgid "Treasury Beneficiary is required."
 msgstr ""
 
-#: qota/treasury/doctype/fund_advance/fund_advance.py:210
+#: qota/treasury/doctype/fund_advance/fund_advance.py:283
 #, python-brace-format
 msgid "Treasury Beneficiary {0} already has a pending Fund Advance."
 msgstr ""
 
 #: qota/treasury/doctype/expense_receipt/expense_receipt.py:128
-#: qota/treasury/doctype/fund_advance/fund_advance.py:55
+#: qota/treasury/doctype/fund_advance/fund_advance.py:62
 #: qota/treasury/doctype/income_receipt/income_receipt.py:88
 #, python-brace-format
 msgid "Treasury Beneficiary {0} does not exist."
 msgstr ""
 
 #: qota/treasury/doctype/expense_receipt/expense_receipt.py:130
-#: qota/treasury/doctype/fund_advance/fund_advance.py:136
+#: qota/treasury/doctype/fund_advance/fund_advance.py:172
 #: qota/treasury/doctype/income_receipt/income_receipt.py:90
 #, python-brace-format
 msgid "Treasury Beneficiary {0} is disabled."
 msgstr ""
 
+#: qota/treasury/report/monitor.py:46
+msgid "Treasury Cash Offices"
+msgstr ""
+
 #. Label of the section_enablement (Section Break) field in DocType 'Treasury
 #. Settings'
-#: qota/treasury/doctype/treasury_settings/treasury_settings.json:29
+#: qota/treasury/doctype/treasury_settings/treasury_settings.json:28
 msgid "Treasury Configuration"
+msgstr ""
+
+#: qota/public/js/treasury_monitor.js:19
+msgid "Treasury Disabled"
+msgstr ""
+
+#: qota/public/js/treasury_monitor.js:19
+msgid "Treasury Enabled"
 msgstr ""
 
 #. Name of a DocType
@@ -19509,7 +19901,7 @@ msgstr ""
 #: qota/service_management/doctype/benefit_discount/benefit_discount.json:228
 #: qota/treasury/doctype/cash_session/cash_session.json:356
 #: qota/treasury/doctype/cash_session_exceptional_closure/cash_session_exceptional_closure.json:249
-#: qota/treasury/doctype/collection_point/collection_point.json:128
+#: qota/treasury/doctype/collection_point/collection_point.json:159
 #: qota/treasury/doctype/collection_user/collection_user.json:94
 #: qota/treasury/doctype/currency_denomination/currency_denomination.json:101
 #: qota/treasury/doctype/expense_category/expense_category.json:81
@@ -19519,7 +19911,7 @@ msgstr ""
 #: qota/treasury/doctype/fund_settlement/fund_settlement.json:270
 #: qota/treasury/doctype/income_category/income_category.json:83
 #: qota/treasury/doctype/income_receipt/income_receipt.json:230
-#: qota/treasury/doctype/treasury_account/treasury_account.json:118
+#: qota/treasury/doctype/treasury_account/treasury_account.json:151
 #: qota/treasury/doctype/treasury_account_reconciliation/treasury_account_reconciliation.json:267
 #: qota/treasury/doctype/treasury_beneficiary/treasury_beneficiary.json:125
 #: qota/treasury/doctype/treasury_enablement_cycle/treasury_enablement_cycle.json:144
@@ -19528,15 +19920,12 @@ msgstr ""
 #: qota/treasury/doctype/treasury_period_lock/treasury_period_lock.json:107
 #: qota/treasury/doctype/treasury_reconciliation_item/treasury_reconciliation_item.json:282
 #: qota/treasury/doctype/treasury_reconciliation_operation/treasury_reconciliation_operation.json:281
-#: qota/treasury/doctype/treasury_settings/treasury_settings.json:108
+#: qota/treasury/doctype/treasury_settings/treasury_settings.json:102
 #: qota/treasury/doctype/treasury_transfer/treasury_transfer.json:227
 msgid "Treasury Manager"
 msgstr ""
 
-#. Label of a Sidebar Item
-#: qota/public/js/treasury_monitor.js:12 qota/treasury/report/monitor.py:66
-#: qota/treasury/report/monitor.py:141
-#: qota/treasury/sidebar/treasury/treasury.json:18
+#: qota/treasury/report/monitor.py:72 qota/treasury/report/monitor.py:165
 msgid "Treasury Monitor"
 msgstr ""
 
@@ -19652,7 +20041,7 @@ msgstr ""
 
 #. Name of a DocType
 #. Label of a Sidebar Item
-#: qota/treasury/doctype/treasury_settings/treasury_settings.json:93
+#: qota/treasury/doctype/treasury_settings/treasury_settings.json:87
 #: qota/treasury/sidebar/treasury/treasury.json:554
 msgid "Treasury Settings"
 msgstr ""
@@ -19699,7 +20088,7 @@ msgstr ""
 #: qota/service_management/doctype/benefit_discount/benefit_discount.json:236
 #: qota/treasury/doctype/cash_session/cash_session.json:388
 #: qota/treasury/doctype/cash_session_exceptional_closure/cash_session_exceptional_closure.json:268
-#: qota/treasury/doctype/collection_point/collection_point.json:146
+#: qota/treasury/doctype/collection_point/collection_point.json:177
 #: qota/treasury/doctype/collection_user/collection_user.json:115
 #: qota/treasury/doctype/currency_denomination/currency_denomination.json:110
 #: qota/treasury/doctype/expense_category/expense_category.json:91
@@ -19709,7 +20098,7 @@ msgstr ""
 #: qota/treasury/doctype/fund_settlement/fund_settlement.json:283
 #: qota/treasury/doctype/income_category/income_category.json:93
 #: qota/treasury/doctype/income_receipt/income_receipt.json:241
-#: qota/treasury/doctype/treasury_account/treasury_account.json:128
+#: qota/treasury/doctype/treasury_account/treasury_account.json:161
 #: qota/treasury/doctype/treasury_account_reconciliation/treasury_account_reconciliation.json:280
 #: qota/treasury/doctype/treasury_beneficiary/treasury_beneficiary.json:136
 #: qota/treasury/doctype/treasury_enablement_cycle/treasury_enablement_cycle.json:151
@@ -19718,7 +20107,7 @@ msgstr ""
 #: qota/treasury/doctype/treasury_period_lock/treasury_period_lock.json:120
 #: qota/treasury/doctype/treasury_reconciliation_item/treasury_reconciliation_item.json:289
 #: qota/treasury/doctype/treasury_reconciliation_operation/treasury_reconciliation_operation.json:294
-#: qota/treasury/doctype/treasury_settings/treasury_settings.json:114
+#: qota/treasury/doctype/treasury_settings/treasury_settings.json:108
 #: qota/treasury/doctype/treasury_transfer/treasury_transfer.json:240
 msgid "Treasury User"
 msgstr ""
@@ -19739,7 +20128,7 @@ msgstr ""
 msgid "Treasury container {0} requires an opening balance."
 msgstr ""
 
-#: qota/public/js/treasury_monitor.js:82
+#: qota/public/js/treasury_monitor.js:189
 msgid "Treasury data could not be loaded."
 msgstr ""
 
@@ -19865,6 +20254,12 @@ msgstr ""
 msgid "Unaccredited Service Interval"
 msgstr ""
 
+#: qota/public/js/billing_home.js:52 qota/public/js/collections_home.js:89
+#: qota/public/js/collections_home.js:92 qota/public/js/module_home.js:142
+#: qota/public/js/service_management_home.js:22
+msgid "Unavailable"
+msgstr ""
+
 #: qota/service_management/contract_closure.py:801
 msgid "Unclassified"
 msgstr ""
@@ -19971,7 +20366,7 @@ msgstr ""
 msgid "Use End Rate Agreement to set or modify Effective To on a submitted Service Rate."
 msgstr ""
 
-#: qota/treasury/doctype/fund_settlement/fund_settlement.py:172
+#: qota/treasury/doctype/fund_settlement/fund_settlement.py:215
 msgid "Use Receive Return and Submit to confirm the funds were received."
 msgstr ""
 
@@ -20033,6 +20428,11 @@ msgstr ""
 #: qota/treasury/doctype/cash_session/cash_session.py:1455
 #, python-brace-format
 msgid "User {0} is not enrolled as an enabled Collection User."
+msgstr ""
+
+#: qota/public/js/treasury_monitor.js:135
+#: qota/public/js/treasury_monitor.js:166
+msgid "Utilization"
 msgstr ""
 
 #: qota/billing/doctype/service_charge_rate/service_charge_rate.py:310
@@ -20104,6 +20504,10 @@ msgstr ""
 msgid "View"
 msgstr ""
 
+#: qota/public/js/treasury_monitor.js:88
+msgid "View Fund Advances"
+msgstr ""
+
 #: qota/billing/doctype/billing_cycle/billing_cycle.js:74
 msgid "View Generated Bills"
 msgstr ""
@@ -20112,8 +20516,16 @@ msgstr ""
 msgid "View History Log"
 msgstr ""
 
-#: qota/treasury/report/monitor.py:145
+#: qota/public/js/treasury_monitor.js:42
+msgid "View Movements"
+msgstr ""
+
+#: qota/treasury/report/monitor.py:169
 msgid "View Open Cash Sessions"
+msgstr ""
+
+#: qota/public/js/treasury_monitor.js:107
+msgid "View Reconciliations"
 msgstr ""
 
 #: qota/billing/print_format/connection_bill/connection_bill.html:4
@@ -20462,6 +20874,11 @@ msgstr ""
 msgid "{0} on {1}"
 msgstr ""
 
+#: qota/public/js/treasury_monitor.js:94
+#, python-brace-format
+msgid "{0} overdue fund advances"
+msgstr ""
+
 #: qota/collections/doctype/payment_receipt/payment_receipt_list.js:188
 #, python-brace-format
 msgid "{0} receipt"
@@ -20508,31 +20925,33 @@ msgstr ""
 msgid "{0}: {1}"
 msgstr ""
 
+#: qota/public/js/billing_home.js:160
+#, python-brace-format
+msgid "{0}–{1} of {2}"
+msgstr ""
+
+#. Header text in the Service Management Workspace
+#: qota/service_management/workspace/service_management/service_management.json
+msgid "<span class=\"h4\">Service Management Dashboard</span>"
+msgstr ""
+
+#. Header text in the Service Management Workspace
+#: qota/service_management/workspace/service_management/service_management.json
+msgid "<span class=\"h4\">Shortcut</span>"
+msgstr ""
+
+#. Label of a number card in the Service Management Workspace
+#: qota/service_management/workspace/service_management/service_management.json
+msgid "Executed Service Suspensions — This Year"
+msgstr ""
+
+#. Label of a number card in the Service Management Workspace
+#: qota/service_management/workspace/service_management/service_management.json
+msgid "Service Suspensions Scheduled — This Year"
+msgstr ""
+
 #. Count format of shortcut in the Service Management Workspace
 #: qota/service_management/workspace/service_management/service_management.json:39
 #, python-brace-format
 msgid "{} Actives"
-msgstr ""
-
-#. Name of a DocType
-#: qota/service_management/doctype/archived_water_issue_report/archived_water_issue_report.json:3
-msgid "Archived Water Issue Report"
-msgstr ""
-
-#. Label of the reported_contracts (Small Text) field in DocType 'Archived
-#. Water Issue Report'
-#: qota/service_management/doctype/archived_water_issue_report/archived_water_issue_report.json:38
-msgid "Reported Contracts"
-msgstr ""
-
-#. Label of the source_references (Long Text) field in DocType 'Archived Water
-#. Issue Report'
-#: qota/service_management/doctype/archived_water_issue_report/archived_water_issue_report.json:64
-msgid "Source References"
-msgstr ""
-
-#. Option for the 'Event Type' (Select) field in DocType 'Contract Service
-#. History'
-#: qota/service_management/doctype/contract_service_history/contract_service_history.json:44
-msgid "State Verification"
 msgstr ""

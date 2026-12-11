@@ -16,6 +16,7 @@ from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle i
 	lock_active_enablement_cycle,
 )
 from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import get_container_balances
+from qota.treasury.fund_advance_policy import validate_fund_advance_policy
 
 ALLOWED_ACCOUNT_TYPES: tuple[str, ...] = ("Main Cash", "Bank")
 
@@ -68,6 +69,8 @@ class TreasuryAccount(Document):
 			frappe.throw(_("Account Name is required."))
 		if self.account_type not in ALLOWED_ACCOUNT_TYPES:
 			frappe.throw(_("Account Type must be Main Cash or Bank."))
+
+		validate_fund_advance_policy(self)
 
 		self.bank_name = (self.bank_name or "").strip()
 		self.account_reference = (self.account_reference or "").strip()

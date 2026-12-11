@@ -12,7 +12,12 @@ from qota.common.dates import local_now, local_today
 from qota.common.files import validate_private_supporting_attachment
 from qota.common.money import get_settings_value_current, to_decimal
 from qota.treasury.doctype.cash_session.cash_session import get_and_lock_active_cash_session
-from qota.treasury.doctype.treasury_account.treasury_account import get_authorized_treasury_account
+from qota.treasury.doctype.collection_point.collection_point import lock_collection_points
+from qota.treasury.doctype.collection_user.collection_user import lock_collection_users
+from qota.treasury.doctype.treasury_account.treasury_account import (
+	get_authorized_treasury_account,
+	lock_treasury_accounts,
+)
 from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import lock_enablement_transition
 from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import (
 	ALLOWED_CONTAINER_TYPES,
@@ -22,11 +27,13 @@ from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import (
 )
 from qota.treasury.doctype.treasury_period_lock.treasury_period_lock import assert_period_open
 from qota.treasury.doctype.treasury_settings.treasury_settings import assert_treasury_enabled
+from qota.treasury.fund_advance_policy import calculate_fund_advance_capacity
 from qota.treasury.naming import next_treasury_document_name
 
 _ADVANCE_FIELDS = [
 	"name", "docstatus", "status", "treasury_beneficiary", "complement_for", "enablement_cycle",
 	"currency", "currency_precision", "amount", "pending_amount", "posting_date", "treasury_ledger_entry",
+	"origin_type", "origin_name",
 ]
 _COMPLEMENT_CREATION = object()
 
@@ -66,13 +73,26 @@ def get_fund_advance(name, *, for_update=False):
 	return row
 
 
-def lock_fund_container(kind, name):
+def lock_fund_container(kind, name, *, cash_only=False):
 	if kind not in ALLOWED_CONTAINER_TYPES or not name:
 		frappe.throw(_("Select an authorized Treasury Account or Collection Point."))
 	if kind == "Collection Point":
 		return get_and_lock_active_cash_session(name, current=True)
-	get_authorized_treasury_account(name, for_update=True)
+	get_authorized_treasury_account(
+		name, for_update=True, expected_account_types=("Main Cash",) if cash_only else None,
+	)
 	return None
+
+
+def lock_fund_origin_headers(origins, *, lock_operator=False):
+	points = {name for kind, name in origins if kind == "Collection Point" and name}
+	accounts = {name for kind, name in origins if kind == "Treasury Account" and name}
+	if points and lock_operator:
+		operator = frappe.db.get_value("Collection User", {"user": frappe.session.user}, "name")
+		if operator:
+			lock_collection_users([operator])
+	lock_collection_points(points)
+	lock_treasury_accounts(accounts)
 
 
 def get_complementary_advance_name(settlement_name):
@@ -100,6 +120,9 @@ def create_complementary_advance(settlement):
 
 
 class FundAdvance(Document):
+	def before_insert(self):
+		self._lock_draft_scope()
+
 	def autoname(self):
 		self.name = next_treasury_document_name(self)
 
@@ -109,13 +132,26 @@ class FundAdvance(Document):
 		if cint(self.docstatus) in (1, 2):
 			self._lock_operation()
 		else:
-			lock_enablement_transition(shared=True)
-			lock_fund_beneficiary(self.treasury_beneficiary)
+			self._lock_draft_scope()
 		return super().check_if_latest()
+
+	def _lock_draft_scope(self):
+		lock_enablement_transition(shared=True)
+		origins = {(self.origin_type, self.origin_name)}
+		if not self.is_new():
+			previous = frappe.db.get_value(self.doctype, self.name, ["origin_type", "origin_name"])
+			if previous:
+				origins.add(previous)
+		# Keep the lock order when callers insert or save and then submit in
+		# one transaction. A draft needs no operating session.
+		lock_fund_origin_headers(origins, lock_operator=True)
+		lock_fund_beneficiary(self.treasury_beneficiary)
 
 	def _lock_operation(self):
 		lock_enablement_transition(shared=True)
-		self.flags.operating_session = lock_fund_container(self.origin_type, self.origin_name)
+		self.flags.operating_session = lock_fund_container(
+			self.origin_type, self.origin_name, cash_only=cint(self.docstatus) == 1,
+		)
 		lock_fund_beneficiary(self.treasury_beneficiary)
 		self.flags.operational_locks = True
 
@@ -155,7 +191,7 @@ class FundAdvance(Document):
 			if self.origin_type not in ALLOWED_CONTAINER_TYPES or not self.origin_name:
 				frappe.throw(_("Select an authorized Treasury Account or Collection Point."))
 			if self.origin_type == "Treasury Account":
-				get_authorized_treasury_account(self.origin_name)
+				get_authorized_treasury_account(self.origin_name, expected_account_types=("Main Cash",))
 			else:
 				frappe.has_permission("Collection Point", "read", doc=self.origin_name, throw=True)
 
@@ -195,20 +231,11 @@ class FundAdvance(Document):
 		assert_period_open(self.posting_date)
 		session = self.flags.operating_session
 		if self.origin_type == "Collection Point":
-			if not cint(_setting("allow_fund_advances")):
-				frappe.throw(_("Fund advances from Collection Points are disabled."))
 			if getdate(self.posting_date) != getdate(local_today()):
 				frappe.throw(_("A Collection Point disbursement must be posted on the current institutional date."))
 			self.origin_session = session.name
-		if not self.complement_for and not cint(_setting("allow_multiple_fund_advances")):
-			pending = frappe.db.get_value(
-				self.doctype,
-				{"treasury_beneficiary": self.treasury_beneficiary, "docstatus": 1, "pending_amount": (">", 0)},
-				"name", for_update=True,
-			)
-			if pending:
-				frappe.throw(_("Treasury Beneficiary {0} already has a pending Fund Advance.").format(self.treasury_beneficiary))
 
+		self._validate_disbursement_policy()
 		balances = get_container_balances(self.origin_type, self.origin_name, self.enablement_cycle, for_update=True)
 		if balances["available_balance"] < self.amount:
 			frappe.throw(_("Insufficient available funds for this Fund Advance."))
@@ -218,6 +245,46 @@ class FundAdvance(Document):
 		self.emitted_at = local_now()
 		self.pending_amount = self.amount
 		self.status = "Pending Settlement"
+
+	def _validate_disbursement_policy(self):
+		policy = frappe.db.get_value(
+			self.origin_type, self.origin_name,
+			["allow_fund_advances", "allow_multiple_pending_fund_advances", "fund_advance_limit"],
+			as_dict=True, for_update=True,
+		)
+		if not cint(policy.allow_fund_advances):
+			frappe.throw(_("Fund advances are disabled for this cash origin."))
+
+		# The locked origin serializes disbursements and policy changes. A
+		# locking read observes current balances even after a transaction waited.
+		outstanding, ordinary = frappe.db.sql(
+			"""
+			SELECT COALESCE(SUM(pending_amount), 0),
+				COUNT(CASE WHEN COALESCE(complement_for, '') = '' THEN 1 END)
+			FROM `tabFund Advance` FORCE INDEX (origin_name)
+			WHERE origin_name = %s AND origin_type = %s
+				AND docstatus = 1 AND pending_amount > 0
+			LOCK IN SHARE MODE
+			""",
+			(self.origin_name, self.origin_type),
+		)[0]
+		if not self.complement_for:
+			if ordinary and not cint(policy.allow_multiple_pending_fund_advances):
+				frappe.throw(_("This cash origin already has a pending ordinary fund advance."))
+			if not cint(_setting("allow_multiple_fund_advances")) and frappe.db.sql(
+				"""
+				SELECT name FROM `tabFund Advance` FORCE INDEX (treasury_beneficiary)
+				WHERE treasury_beneficiary = %s AND docstatus = 1 AND pending_amount > 0
+					AND COALESCE(complement_for, '') = ''
+				LIMIT 1 LOCK IN SHARE MODE
+				""",
+				(self.treasury_beneficiary,),
+			):
+				frappe.throw(_("Treasury Beneficiary {0} already has a pending Fund Advance.").format(self.treasury_beneficiary))
+
+		quantum = Decimal(1).scaleb(-self.currency_precision)
+		if self.amount > calculate_fund_advance_capacity(policy.fund_advance_limit, outstanding, quantum).remaining:
+			frappe.throw(_("The amount exceeds the remaining fund advance capacity of this cash origin."))
 
 	def on_submit(self):
 		entry = self._record_movement()

@@ -4,7 +4,13 @@
 frappe.ui.form.on("Fund Advance", {
 	setup(frm) {
 		frm.set_query("treasury_beneficiary", () => ({ filters: { enabled: 1 } }));
-		frm.set_query("origin_name", () => ({ filters: { enabled: 1 } }));
+		frm.set_query("origin_name", () => ({
+			filters: {
+				enabled: 1,
+				allow_fund_advances: 1,
+				...(frm.doc.origin_type === "Treasury Account" ? { account_type: "Main Cash" } : {}),
+			},
+		}));
 	},
 	origin_type(frm) {
 		frm.set_value("origin_name", null);

@@ -16,7 +16,12 @@ frappe.ui.form.on("Fund Settlement", {
 				["fund_settlement", "is", "not set"],
 			],
 		}));
-		frm.set_query("return_destination_name", () => ({ filters: { enabled: 1 } }));
+		frm.set_query("return_destination_name", () => ({
+			filters: {
+				enabled: 1,
+				...(frm.doc.return_destination_type === "Treasury Account" ? { account_type: "Main Cash" } : {}),
+			},
+		}));
 	},
 	settlement_type(frm) {
 		frm.set_df_property("settlement_amount", "read_only", frm.doc.settlement_type !== "Partial");
