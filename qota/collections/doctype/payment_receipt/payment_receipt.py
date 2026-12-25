@@ -748,6 +748,12 @@ class PaymentReceipt(DocumentWithProtectedChildren):
 	def _validate_historical_markers(self) -> None:
 		if getattr(frappe.flags, "in_patch", False):
 			return
+		# Release evidence belongs exclusively to historical submitted receipts.
+		previous = self.get_doc_before_save()
+		if self.is_new() or not previous or not cint(previous.docstatus):
+			for item in self.get("payment_items") or []:
+				if item.get("legacy_advance_release_from") or flt(item.get("legacy_advance_released_amount")):
+					frappe.throw(_("Historical migration fields are immutable."))
 		historical_fields = (
 			"is_historical_migrated",
 			"legacy_mode_of_payment",

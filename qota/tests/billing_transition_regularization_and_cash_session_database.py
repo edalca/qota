@@ -218,13 +218,22 @@ class BillingTransitionRegularizationAndCashSessionDatabaseTests(unittest.TestCa
 		self.assertEqual(_qround(Decimal(str(res_40["service_discounts_total"]))), exp_disc)
 		self.assertEqual(_qround(Decimal(str(res_40["grand_total"]))), exp_flat + exp_aux - exp_disc)
 
-	def test_controlled_regularization_technical_error_and_idempotent_retry(self):
-		from qota.billing.utils import generate_bills_for_periods, get_missing_periods_for_contract
+	def _billed_contract(self):
+		from qota.tests.payments_advances_refinancing_database import PaymentsAdvancesRefinancingDatabaseTests
 
-		_sub, contract = self._make_subscriber_and_contract("QA Cat Individual", "2026-10-01")
+		fixture = PaymentsAdvancesRefinancingDatabaseTests()
+		self.addCleanup(fixture.doCleanups)
+		fixture.setUp()
+		service = fixture._make_service_type("Transition")
+		category = fixture._make_category("Transition", service.name)
+		fixture._make_recurring_rate(service.name, category.name, 100)
+		contract = fixture._make_contract(category.name, start_date="2026-10-01")
+		bill, debt = fixture._make_bill(contract.name, 2026, "October", "2026-10-01", "2026-10-31")
+		return contract, service.name, bill.name, frappe.get_doc("Debt Ledger Entry", debt)
+
+	def test_controlled_regularization_technical_error_and_idempotent_retry(self):
+		contract, service_type, _, _ = self._billed_contract()
 		cs_name = frappe.db.get_value("Contract Service", {"service_contract": contract.name}, "name")
-		missing = get_missing_periods_for_contract(contract.name, "2026-10-01", "2026-10-31")
-		generate_bills_for_periods(contract.name, missing)
 
 		rate = frappe.get_doc(
 			{
@@ -233,7 +242,7 @@ class BillingTransitionRegularizationAndCashSessionDatabaseTests(unittest.TestCa
 				"rate_scope": "Individual",
 				"service_contract": contract.name,
 				"contract_service": cs_name,
-				"service_type": "ST-0004",
+				"service_type": service_type,
 				"billing_basis": "Flat Rate",
 				"effective_from": "2026-10-01",
 				"effective_to": "2026-10-31",
@@ -304,7 +313,7 @@ class BillingTransitionRegularizationAndCashSessionDatabaseTests(unittest.TestCa
 		)
 
 	def test_payment_receipt_session_opening_second_precision(self):
-		from qota.billing.utils import generate_bills_for_periods, get_missing_periods_for_contract
+		from qota.tests.treasury_collections_integration_database import TreasuryCollectionsIntegrationDatabaseTests
 
 		meta = frappe.get_meta("Payment Receipt")
 		self.assertEqual(cint(meta.get_field("edit_posting_date").hidden), 1)
@@ -313,28 +322,25 @@ class BillingTransitionRegularizationAndCashSessionDatabaseTests(unittest.TestCa
 			"eval:!doc.edit_posting_date",
 		)
 
-		_sub, contract = self._make_subscriber_and_contract("QA Cat Individual", "2026-10-01")
-		missing = get_missing_periods_for_contract(contract.name, "2026-10-01", "2026-10-31")
-		generate_bills_for_periods(contract.name, missing)
-		mb_name = frappe.db.get_value(
-			"Monthly Bill",
-			{"service_contract": contract.name, "docstatus": 1},
-			"name",
-		)
-		dle_row = frappe.db.get_value(
-			"Debt Ledger Entry",
-			{"service_contract": contract.name, "outstanding_amount": [">", 0]},
-			["name", "outstanding_amount"],
-			as_dict=True,
-		)
+		fixture = TreasuryCollectionsIntegrationDatabaseTests()
+		self.addCleanup(fixture.doCleanups)
+		fixture.setUp()
+		contract, _, mb_name, dle_row = self._billed_contract()
 		amt_str = f"{Decimal(str(dle_row.outstanding_amount)):.2f}"
 		amt_flt = float(amt_str)
-
-		frappe.set_user("qa.colluser@qota.test")
-		sess_info = open_cash_session("CPNT-0001", counted_opening_cash=0.0, opening_denominations=[])
+		cashier = fixture._create_user("session", ["Collections User"])
+		frappe.get_doc(dict(doctype="Collection User", user=cashier, enabled=1)).insert()
+		point = frappe.get_doc(
+			dict(doctype="Collection Point", point_name=self.tag, enabled=1, access_mode="Open Access")
+		).insert()
+		fixture._enable_treasury()
+		fixture._open_balance("Collection Point", point.name, 0)
+		frappe.set_user(cashier)
+		sess_info = open_cash_session(point.name, counted_opening_cash=0.0, opening_denominations=[])
+		# Use a whole second strictly after the newly confirmed opening balance.
 		opened_dt = get_datetime(
 			frappe.db.get_value("Cash Session", sess_info["name"], "opened_at")
-		).replace(microsecond=0)
+		).replace(microsecond=0) + timedelta(seconds=1)
 		frappe.db.set_value("Cash Session", sess_info["name"], "opened_at", opened_dt, update_modified=False)
 
 		tle_before = frappe.db.count("Treasury Ledger Entry")

@@ -269,7 +269,20 @@ Published schema/data migrations are registered in `qota/patches.txt` and protec
 - **`[pre_model_sync]`:** `v16_10_0_collapse_suspension_reason`.
 - **`[post_model_sync]`:** `v16_7_0_fix_monthly_bill_status_from_debt_ledger`, `v16_9_0_backfill_reconnection_service_contract`, `v16_9_0_backfill_connection_bill_status`, `v16_9_0_backfill_service_reconnection_status`, `v16_10_0_release_monthly_advances_applied_to_other_charges`, `v16_10_0_record_refinanced_debts`.
 
-Each of these seven patches first checks its original unversioned identity through `qota.migration_identity.historical_completion`: a single clean historical completion in `Patch Log` skips re-execution without mutating `Patch Log`, whereas an unresolved skipped failure, inconsistent traceback, or duplicate completion aborts migration with `PatchError`. Distributed patches are strictly generic, deductive, idempotent, and free of institution-specific identifiers, tariffs, fiscal cutoffs, or fixed population totals.
+Each of these seven previously registered patches first checks its original unversioned identity through `qota.migration_identity.historical_completion`: a single clean historical completion in `Patch Log` skips re-execution without mutating `Patch Log`, whereas an unresolved skipped failure, inconsistent traceback, or duplicate completion aborts migration with `PatchError`. Distributed patches are strictly generic, deductive, idempotent, and free of institution-specific identifiers, tariffs, fiscal cutoffs, or fixed population totals.
+
+The 16.11.0 upgrade adds nine ordered patches. The capture follows the existing pre-sync normalization. The eight post-sync operations follow all six earlier post-sync patches, in the following order.
+
+1. Convert contracts to dated contracted services and categories.
+2. Preserve rates, cistern components and discount rules.
+3. Reconcile receipts, debt settlements, advances and refinancing schedules.
+4. Convert non-recurring charges and service orders.
+5. Link historical billing periods, readings and identifiable bill items.
+6. Reapply released monthly advances against eligible debt in the original period.
+7. Import Expense Vouchers and attachments without posting Treasury movements.
+8. Verify references, amounts and continuity, preserve incident reports and clear transient migration state.
+
+The two versioned helpers for historical context and advance release do not register independent patches. Payment Receipt Item keeps the original obligation and released amount as hidden read-only evidence. New receipts cannot supply this evidence. All sixteen patch names are protected against skipping. Migration preserves the observed payment cutoff separately from evidence of bank clearance. Administrators follow [the upgrade guide](docs/upgrading.md).
 
 ### Docker Deployment Architecture
 

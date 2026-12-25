@@ -696,6 +696,7 @@ msgstr ""
 msgid "Add to Receipt"
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:604
 msgid "Additional"
 msgstr ""
 
@@ -5397,6 +5398,7 @@ msgstr ""
 msgid "Closed by Termination"
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:332
 #, python-brace-format
 msgid "Closed contract {0} is missing a valid End Date >= {1}."
 msgstr ""
@@ -6570,6 +6572,7 @@ msgstr ""
 msgid "Contract status cannot be modified directly. Use authorized lifecycle operations."
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:298
 msgid "Contract status is Suspended without a matching open Executed Service Suspension."
 msgstr ""
 
@@ -6662,10 +6665,12 @@ msgstr ""
 msgid "Contracts with Rate Adjustments"
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:174
 #, python-brace-format
 msgid "Contradictory documentary sequence between Service Suspension {0} and Service Reconnection {1}."
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:181
 #, python-brace-format
 msgid "Contradictory documentary sequence between same-day Service Suspension {0} and Service Reconnection {1}."
 msgstr ""
@@ -9481,10 +9486,12 @@ msgstr ""
 msgid "Executed Reconnection Date cannot precede Executed Suspension Date."
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:198
 #, python-brace-format
 msgid "Executed Service Reconnection {0} lacks execution_date."
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:189
 #, python-brace-format
 msgid "Executed Service Suspension {0} lacks executed_date."
 msgstr ""
@@ -10770,14 +10777,17 @@ msgstr ""
 msgid "Historical pricing evidence does not reconcile to the original Monthly Bill."
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_collections_payments_advances_and_refinancings.py:315
 #, python-brace-format
 msgid "Historical receipt item {0} has an advance that requires individual reconciliation."
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_collections_payments_advances_and_refinancings.py:546
 #, python-brace-format
 msgid "Historical refinancing installment {0} links to an invalid issued obligation."
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_collections_payments_advances_and_refinancings.py:512
 #, python-brace-format
 msgid "Historical refinancing installment {0} matches more than one issued obligation."
 msgstr ""
@@ -11210,6 +11220,7 @@ msgstr ""
 msgid "Informational estimated future periods (MM-YYYY). Never freezes tariffs or reserves invoices."
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:62
 msgid "Infraction"
 msgstr ""
 
@@ -11259,6 +11270,7 @@ msgstr ""
 msgid "Initial service type policy"
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:497
 msgid "Initial service type policy established during contract service migration."
 msgstr ""
 
@@ -12127,6 +12139,7 @@ msgstr ""
 msgid "Legacy Accreditation Verified"
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:292
 msgid "Legacy Billing Basis Change log exists; verify historical modality transition effective date."
 msgstr ""
 
@@ -12134,6 +12147,7 @@ msgstr ""
 msgid "Legacy Category"
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:287
 msgid "Legacy Cistern Update log exists; verify historical category transition effective date."
 msgstr ""
 
@@ -12149,6 +12163,7 @@ msgstr ""
 msgid "Legacy Service Attributes (Deprecated)"
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:313
 msgid "Legacy Suspended status lacks executed suspension evidence."
 msgstr ""
 
@@ -12550,12 +12565,15 @@ msgstr ""
 msgid "Metered Only"
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:362
 msgid "Migrated contract termination / cancellation."
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:279
 msgid "Migrated executed reconnection."
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:254
 #, python-brace-format
 msgid "Migrated executed suspension ({0})."
 msgstr ""
@@ -12566,9 +12584,11 @@ msgstr ""
 msgid "Migrated from Historical Voucher"
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:216
 msgid "Migrated initial service activation."
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:510
 msgid "Migrated service category."
 msgstr ""
 
@@ -12736,6 +12756,7 @@ msgstr ""
 msgid "Missing monthly bill"
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:344
 msgid "Missing or invalid historical termination date."
 msgstr ""
 
@@ -16727,6 +16748,7 @@ msgstr ""
 msgid "Reconnection start reading for {0}."
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:262
 #, python-brace-format
 msgid "Reconnection {0} occurred without an open executed suspension."
 msgstr ""
@@ -20480,6 +20502,7 @@ msgstr ""
 
 #. Option for the 'Suspension Reason' (Select) field in DocType 'Service
 #. Suspension'
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:61
 #: qota/service_management/doctype/service_suspension/service_suspension.json:65
 msgid "Subscriber Request"
 msgstr ""
@@ -20949,6 +20972,7 @@ msgstr ""
 msgid "Suspension for outstanding debt requires expired monthly fees as of the Effective Date."
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:235
 #, python-brace-format
 msgid "Suspension {0} occurred while service was already {1}."
 msgstr ""
@@ -23212,6 +23236,8 @@ msgstr ""
 msgid "When submitting a cash receipt, prompts for the amount tendered and automatically calculates the change to return."
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:52
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:701
 msgid "With Cistern"
 msgstr ""
 
@@ -23616,6 +23642,7 @@ msgstr ""
 msgid "{0} {1}"
 msgstr ""
 
+#: qota/patches/v16_11_0_migrate_contracts_to_contract_services.py:226
 #, python-brace-format
 msgid "{0} {1} date ({2}) precedes previous interval start ({3})."
 msgstr ""
@@ -23648,4 +23675,12 @@ msgstr ""
 #: qota/public/js/billing_home.js:160
 #, python-brace-format
 msgid "{0}–{1} of {2}"
+msgstr ""
+
+#: qota/collections/doctype/payment_receipt_item/payment_receipt_item.json:189
+msgid "Original Misapplied Advance Obligation"
+msgstr ""
+
+#: qota/collections/doctype/payment_receipt_item/payment_receipt_item.json:198
+msgid "Released Historical Advance Amount"
 msgstr ""

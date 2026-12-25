@@ -447,4 +447,21 @@ fixtures = [
 # ignore_translatable_strings_from = []
 
 # Financial ambiguity must stop migration even with --skip-failing.
-never_skip_patches = ['qota.patches.v16_10_0_collapse_suspension_reason', 'qota.patches.v16_7_0_fix_monthly_bill_status_from_debt_ledger', 'qota.patches.v16_9_0_backfill_reconnection_service_contract', 'qota.patches.v16_9_0_backfill_connection_bill_status', 'qota.patches.v16_9_0_backfill_service_reconnection_status', 'qota.patches.v16_10_0_release_monthly_advances_applied_to_other_charges', 'qota.patches.v16_10_0_record_refinanced_debts']
+never_skip_patches = [
+	"qota.patches.v16_10_0_collapse_suspension_reason",
+	"qota.patches.v16_11_0_capture_legacy_history",
+	"qota.patches.v16_7_0_fix_monthly_bill_status_from_debt_ledger",
+	"qota.patches.v16_9_0_backfill_reconnection_service_contract",
+	"qota.patches.v16_9_0_backfill_connection_bill_status",
+	"qota.patches.v16_9_0_backfill_service_reconnection_status",
+	"qota.patches.v16_10_0_release_monthly_advances_applied_to_other_charges",
+	"qota.patches.v16_10_0_record_refinanced_debts",
+	"qota.patches.v16_11_0_migrate_contracts_to_contract_services",
+	"qota.patches.v16_11_0_migrate_rates_cisterns_and_discounts",
+	"qota.patches.v16_11_0_migrate_collections_payments_advances_and_refinancings",
+	"qota.patches.v16_11_0_migrate_non_recurring_charges_and_service_orders",
+	"qota.patches.v16_11_0_migrate_historical_billing",
+	"qota.patches.v16_11_0_reapply_released_monthly_advances",
+	"qota.patches.v16_11_0_migrate_expense_vouchers",
+	"qota.patches.v16_11_0_verify_historical_migration",
+]

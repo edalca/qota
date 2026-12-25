@@ -10,7 +10,7 @@ from qota.billing.utils import close_billing_year, review_billing_year
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import get_receivable_totals
 from qota.collections.doctype.debt_refinancing.debt_refinancing import generate_due_installments
 from qota.collections.doctype.payment_receipt.payment_receipt import cancel_payment_receipt_with_reason
-from qota.common.dates import local_today
+from qota.common.dates import local_now, local_today
 from qota.tests import payments_advances_refinancing_database as fixtures
 
 
@@ -919,7 +919,7 @@ class HistoricalCollectionTests(unittest.TestCase):
 			dict(
 				doctype="Payment Receipt",
 				service_contract=contract,
-				payment_date=local_today(),
+				payment_date=local_now(),
 				mode_of_payment="Cash",
 				payment_items=[dict(debt_ledger_entry=debt.name, amount=1000)],
 			)
