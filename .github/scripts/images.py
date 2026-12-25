@@ -10,6 +10,9 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from candidate import git, sha
+
+FRAPPE = "https://github.com/frappe/frappe"
 IMAGE = "edalca/qota"
 ALIASES = ("16", "latest")
 ACCEPT = ", ".join(
@@ -68,7 +71,7 @@ class Registry:
 		self.documents[oid] = json.loads(data)
 		return self.documents[oid]
 
-	def verify(self, oid, version, commit):
+	def verify(self, oid, version, commit, expected_frappe=""):
 		manifest = self.document("manifests", oid)
 		if "manifests" in manifest:
 			images = [
@@ -87,21 +90,40 @@ class Registry:
 			or labels.get("org.opencontainers.image.source") != "https://github.com/edalca/qota"
 			or labels.get("org.opencontainers.image.version") != version
 			or labels.get("org.opencontainers.image.revision") != commit
+			or labels.get("com.edalca.frappe.path") != FRAPPE
+			or labels.get("com.edalca.frappe.ref") != "version-16"
+			or labels.get("com.edalca.frappe.ref-kind") != "branch"
 		):
 			raise ValueError(f"Incompatible image {oid}. Check OCI labels for {version} at {commit}.")
 
+		revision = labels.get("com.edalca.frappe.revision")
+		if revision:
+			sha(revision)
+			if expected_frappe and revision != expected_frappe:
+				raise ValueError("Frappe revision differs from the build input.")
+		elif expected_frappe or git("ls-tree", commit, "--", ".github/workflows/image.yml"):
+			raise ValueError("Missing Frappe revision on a pinned build.")
+		else:
+			# Historical Buildx jobs passed only a branch. Confirm that contract in Git.
+			workflow = git("show", f"{commit}:.github/workflows/release.yml")
+			if "docker/build-push-action@" not in workflow or "FRAPPE_REVISION=" in workflow:
+				raise ValueError("Cannot confirm the historical Frappe build arguments.")
+		print(f"Verified {version} at {commit}, Frappe {revision or 'version-16 (historical branch build)'}")
+
 	def inspect(self, c, released=False):
+		previous = self.lookup(c.previous)
+		if not previous:
+			raise ValueError(f"Missing predecessor image {c.previous}.")
+		self.verify(previous, c.previous, c.base)
 		current = self.lookup(c.version)
 		if current:
 			self.verify(current, c.version, c.commit)
 		moving = {tag: self.lookup(tag) for tag in ALIASES}
 		if released and (not current or any(oid != current for oid in moving.values())):
-			raise ValueError("Published Release has missing or divergent Docker tags. Investigate manually.")
+			raise ValueError("Release requires matching version, 16 and latest Docker tags. Check Image.")
 		for tag, oid in moving.items():
-			if oid and oid != current:
-				if oid != self.lookup(c.previous):
-					raise ValueError(f"Unexpected Docker tag {tag}. Check for a newer or conflicting image.")
-				self.verify(oid, c.previous, c.base)
+			if oid and oid not in (current, previous):
+				raise ValueError(f"Unexpected Docker tag {tag}. Check for a newer or conflicting image.")
 		return current, moving
 
 
@@ -109,7 +131,7 @@ def docker_environment():
 	return {k: v for k, v in os.environ.items() if k != "GH_TOKEN"}
 
 
-def build(c):
+def build(c, frappe):
 	with tempfile.TemporaryDirectory() as directory:
 		context = Path(directory) / "candidate"
 		metadata = Path(directory) / "metadata.json"
@@ -131,7 +153,9 @@ def build(c):
 					"--platform",
 					"linux/amd64",
 					"--build-arg",
-					"FRAPPE_PATH=https://github.com/frappe/frappe",
+					f"FRAPPE_PATH={FRAPPE}",
+					"--build-arg",
+					f"FRAPPE_REVISION={sha(frappe)}",
 					"--build-arg",
 					"FRAPPE_REF=version-16",
 					"--build-arg",
@@ -172,27 +196,34 @@ def promote(tag, oid):
 	)
 
 
-def publish(c, guard):
+def publish(c, guard, expected):
 	registry = Registry()
-	current, moving = registry.inspect(c, guard())
-	oid = current or build(c)
+	if guard():
+		raise ValueError("Release already published. Revalidate before continuing.")
+	current, moving = registry.inspect(c)
+	if (current, moving) != expected:
+		raise ValueError("Registry state changed after validation.")
+	oid = current
+	if not current:
+		frappe = sha(git("ls-remote", "--exit-code", FRAPPE, "refs/heads/version-16").split()[0])
+		oid = build(c, frappe)
 	print(f"Build target {IMAGE}@{oid} for {c.commit}")
 	if not current:
 		registry = Registry()  # A build can outlive the registry pull token.
-		registry.verify(oid, c.version, c.commit)
-	for tag, previous in {c.version: current, **moving}.items():
+		registry.verify(oid, c.version, c.commit, frappe)
+	state = {c.version: current, **moving}
+	for tag, previous in state.items():
 		if previous == oid:
 			continue
 		if guard():
 			raise ValueError("A Release appeared during Docker publication. Revalidate.")
-		if (
-			registry.lookup(c.version) != (current if tag == c.version else oid)
-			or registry.lookup(tag) != previous
-		):
+		if any(registry.lookup(key) != value for key, value in state.items()):
 			raise ValueError(f"Docker tags changed before promotion of {tag}. Retry validation.")
 		promote(tag, oid)
-		if registry.lookup(tag) != oid:
+		state[tag] = oid
+		if any(registry.lookup(key) != value for key, value in state.items()):
 			raise ValueError(f"Digest mismatch after publishing {tag}.")
+		print(f"Promoted {IMAGE}:{tag} to {oid}.")
 	if registry.inspect(c, released=True)[0] != oid:
 		raise ValueError("Version digest changed after promotion.")
 	return oid

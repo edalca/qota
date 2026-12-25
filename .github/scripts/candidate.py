@@ -1,7 +1,6 @@
 """Find a stable QOTA version in Git without importing the application."""
 
 import ast
-import os
 import re
 import subprocess
 import tomllib
@@ -108,7 +107,7 @@ def changes(base, head):
 
 def notes_for(version, text):
 	header, _, body = text.partition("\n")
-	if header.strip() != f"## What's new in QOTA {version}":
+	if "\x00" in text or header.strip() != f"## What's new in QOTA {version}":
 		raise ValueError(f"Expected the release notes heading for QOTA {version}.")
 	body = re.sub(r"<!--.*?-->", "", body, flags=re.S)
 	if len(re.findall(r"[A-Za-z]{2,}", body)) < 5 or re.search(
@@ -157,7 +156,17 @@ def candidate(head, version, expected=""):
 	if project["name"] != "qota" or "version" not in project["dynamic"] or "version" in project:
 		raise ValueError("Package must use the dynamic QOTA version.")
 	dockerfile = git("show", f"{commit}:Dockerfile")
-	if not all(f"ARG {key}=" in dockerfile for key in ("QOTA_VERSION", "QOTA_REVISION", "FRAPPE_REF")):
+	if not all(
+		f"ARG {key}=" in dockerfile
+		for key in (
+			"QOTA_VERSION",
+			"QOTA_REVISION",
+			"FRAPPE_REF",
+			"FRAPPE_REF_KIND",
+			"FRAPPE_PATH",
+			"FRAPPE_REVISION",
+		)
+	):
 		raise ValueError("Dockerfile lacks required release arguments.")
 	entry = git("ls-tree", commit, "--", path)
 	if entry:
@@ -190,9 +199,7 @@ def detect(event, ref, head, payload):
 			print("No __version__ change in this push.")
 			return None
 		return candidate(head, version_at(head), updates[0])
-	if ref.startswith("refs/tags/v") and payload.get("created") and os.environ["GITHUB_ACTOR"] == "edalca":
-		return candidate(head, ref.removeprefix("refs/tags/v"), sha(os.environ["GITHUB_SHA"]))
-	raise ValueError("Expected version-16 or a new owner-pushed stable tag.")
+	raise ValueError("Expected version-16.")
 
 
 def check_annotation(tag, oid, commit):

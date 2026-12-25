@@ -1,9 +1,15 @@
 # Publishing QOTA
 
-The [Release workflow](../.github/workflows/release.yml) publishes stable
-versions from `edalca/qota` on `version-16`. The commit that introduces the
-version determines the product, Dockerfile and release text. A later revision
-can run the workflow without becoming the product revision.
+Three independent GitHub Actions workflows publish stable QOTA versions from
+`edalca/qota`. They run the automation checked out at the event SHA on
+`version-16`. The commit that first introduced the version supplies the
+product, Dockerfile and release text, even during a later recovery.
+
+| Workflow | Trigger | Writes | Next run |
+| --- | --- | --- | --- |
+| [Tag](../.github/workflows/tag.yml) | Push to `version-16` or manual dispatch | An annotated Git tag | Image |
+| [Image](../.github/workflows/image.yml) | Dispatch from Tag or manual dispatch | Docker Hub image and tags | Release |
+| [Release](../.github/workflows/release.yml) | Dispatch from Image or manual dispatch | A stable GitHub Release | None |
 
 ## Prepare and publish a version
 
@@ -38,80 +44,110 @@ can run the workflow without becoming the product revision.
    git push origin version-16
    ```
 
-5. Watch **Actions → Release** and verify the summary. An ordinary push without
-   a version change ends after detection. A multi-commit push may contain one
-   version transition. Later changes in the same push are excluded from the
-   image and notes. A forced push, ambiguous merge, missing base or multiple
-   changes stops publication. Resolve the history question before recovery.
+5. Follow **Actions → Tag**, then **Image** and **Release**. Each dispatch
+   links to a separate run. Check its outcome before assuming completion.
+   A push that keeps the version unchanged ends after detection. A multi-commit
+   push may contain one transition. Later changes in that push are excluded
+   from the product. Forced pushes, ambiguous history and multiple transitions
+   block publication.
 
-## Publisher configuration and safeguards
+## Chaining and access
 
-Keep QOTA, the upstream Frappe repository and the Docker Hub image publicly
-readable. The runner checks public registry manifests, config digests and OCI
-labels. Docker Hub publishing uses `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`
-with the existing `DOCKER_USERNAME` and `DOCKER_PASSWORD` fallbacks. The
-account must have push access to `edalca/qota`. Keep these secrets in Actions.
+Keep all three workflows on the default branch `version-16`. Tag and Image
+[dispatch the next workflow](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)
+on that branch with `GITHUB_TOKEN`. GitHub
+[allows this event](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)
+even when an automated tag push would produce no run. None of the three
+workflows subscribes to tag pushes. Pushing a historical tag manually can
+still execute the workflow stored in that historical commit.
 
-The workflow uses the repository's `GITHUB_TOKEN`. Detection and Docker have
-read access to contents. Only tagging and Release creation request write
-access. Repository rules must allow these operations. Keep the workflow on
-the default branch for manual dispatch. Protect the official branch and
-release tags, restrict Docker writers and reserve the moving tags for this
-workflow. External writers cannot participate in the Actions concurrency lock.
+Each dispatch supplies the version, introduction SHA and annotated tag
+object. The version determines the single allowed tag name. Image also
+passes the verified Docker digest to Release. Each recipient resolves
+the identities again and checks them against the supplied values.
 
-All stages share one [concurrency group](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
-Runs wait without interrupting an active publication. Queue order can differ
-from push order. If a later run starts first, finish its predecessor before
-retrying. Each run rechecks remote state at sensitive steps.
+- All checks use `contents: read`. Only Tag and Release publication jobs
+  request `contents: write`. Only dispatch jobs add `actions: write` to
+  read access. No personal GitHub credentials are required.
+- Image uses public reads and `contents: read`. Only its pending publication
+  job sets up Buildx and signs in with `DOCKERHUB_USERNAME` and
+  `DOCKERHUB_TOKEN` (fallbacks `DOCKER_USERNAME` and `DOCKER_PASSWORD`).
+  Keep QOTA, Frappe and the Docker repository publicly readable.
+- All runs share the [same concurrency group](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
+  Up to 100 runs can wait without replacing a pending run. Each sender
+  returns after dispatch so its successor can start. Queue order can differ
+  from push order. Complete earlier versions first. Check Actions before
+  repeating a dispatch if the response was lost. The sender checks for an
+  active bot run with the same version and tag object.
+- Protect the official branch and release tags against changes and deletion.
+  Restrict external Docker writers. GitHub provides no atomic requirement
+  that a tag still exist when creating a Release. An external deletion in
+  that interval could cause implicit tag creation. Docker promotions also
+  span separate reads and writes. External writers are outside the queue.
 
-- **Git.** Detection reads the assignment statically, follows parents with
-  the same value and checks the predecessor against the highest other stable
-  tag and Release. The bot creates an annotated `v16.Y.Z` and checks the
-  remote tag object and peeled commit. An identical target with a valid
-  annotation can be reused. Never move, replace or delete a published tag.
-  The remaining jobs run directly because [token-created pushes normally do
-  not trigger another workflow](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
-- **Docker.** Buildx uses a separate detached worktree at the verified SHA,
-  Frappe `version-16`, `QOTA_VERSION` and `QOTA_REVISION`. The Dockerfile
-  clones the public tag and checks the checkout and installed package.
-  Buildx pushes by digest, then assigns `edalca/qota:<version>`, `:16` and
-  `:latest` to that digest in order. A verified version image is reused.
-  Existing moving tags must match the candidate or its verified predecessor.
-- **GitHub.** After all three Docker tags agree, the workflow publishes
-  **QOTA <version>** as a stable Release and reads back its tag, target,
-  title, status and body. The final check compares the Docker digest again.
-  No build archive or credentials are uploaded as workflow artifacts.
+## What gets verified
+
+**Tag** reads the literal assignment statically, follows all parents with
+the same version and checks the introduction against official history.
+The predecessor must be the highest other stable tag and Release, with a
+verified version image. The bot creates an annotated tag without force and
+checks both the remote object and its peeled commit. A reusable tag must
+name the correct tag and point directly to the introduction commit.
+
+**Image** builds `linux/amd64` in a detached worktree at that commit. The
+Dockerfile verifies the QOTA tag, `QOTA_VERSION`, `QOTA_REVISION` and the
+Frappe `version-16` branch against its resolved `FRAPPE_REVISION`. Buildx
+pushes by digest first. Public registry reads check the index, manifest and
+configuration hashes, platform, OCI source, version, revision and Frappe
+metadata. Older branch-only builds can lack a Frappe SHA when the tagged
+workflow confirms that build method.
+
+An existing version image is reused. Missing promotions assign
+`edalca/qota:<version>`, `:16` and `:latest` in order. Moving tags must be
+absent or match the candidate or verified predecessor. The publisher checks
+all three references before and after each change. A conflicting digest or
+a newer stable publication stops the run.
+
+**Release** requires the original annotated tag and all three verified
+Docker digests to agree. It checks for conflicting Releases and posts
+**QOTA <version>** with the full notes, draft and prerelease disabled.
+It verifies the Git tag immediately before and after the request and
+checks the returned publication through a fresh read of its tag name,
+title, status and body. It verifies Docker again without logging in.
+
+GitHub's [Create a release](https://docs.github.com/en/rest/releases/releases#create-a-release)
+can require workflow write access when the requested target changes
+workflow files relative to the default branch. The built-in token cannot
+obtain that permission. For a pre-existing tag the publisher omits
+`target_commitish`. The response may name the default branch. The Git tag
+object and peeled SHA establish product identity.
 
 ## Validate or recover
 
-Open **Actions → Release → Run workflow**, select **version-16**, enter
-`version` without the `v` prefix and preferably supply `sha` as the full
-40-character lowercase introduction commit. Leave **Validate only, without
-publishing** selected for the first run. Review the commit, notes source,
-predecessor, tag and image state. This mode performs read-only checks.
-It cannot prove write permissions, credentials or build success.
+Open **Actions → the required workflow → Run workflow**. Select
+**version-16**, enter the version without `v` and keep **Validate only**
+checked. The expected lowercase 40-character commit SHA is optional.
+Image and Release also accept the annotated tag object SHA, and Release
+accepts a Docker digest. Leave these optional checks blank to resolve
+them automatically. Validation cannot prove write access or build success.
 
-To publish, repeat the same inputs with validation-only unchecked. Use a
-fresh dispatch after a partial failure so detection reads the current state.
-A missing tag is created on the original commit even if later commits have
-kept the version unchanged. Do not bump the version to retry.
+Review the summary. Repeat with **Validate only** unchecked to execute
+the pending operation. Manual runs stop at their own stage by default.
+Select **Continue with Image** to run Image and then Release, or
+**Continue with Release** to finish after Image. Each run checks remote
+state again. A completed publication needs no further dispatch.
 
 | Observation | Response |
 | --- | --- |
-| Version unchanged | No publication is due from that push. Use dispatch for an outstanding version. |
-| Missing predecessor or multiple transitions | Check the first-parent log and remote versions. Recover pending versions in ascending order. |
-| Tag push denied | Inspect tag rules and Actions permissions. GitHub can restrict historical targets with different workflow files. Stop and have the owner review the exact target. Never retarget to the branch tip. |
-| Tag exists, build or login failed | Check Docker credentials, network access and build logs. Retry with the same SHA. Unnamed uploads can be rebuilt. |
-| Version image exists, moving tag pending | Retry to reuse its verified digest and complete the missing promotion. |
-| Docker complete, Release missing | Retry to verify all three digests and publish the original text without rebuilding. |
-| Release already complete | Validation confirms the published state. Repeated publication skips completed writes. |
-| Unexpected tag object, digest, label, newer version or conflicting Release | Stop. Compare remote evidence with the run summary. Never force a tag or overwrite an uncertain image or Release. |
-| Registry lookup failed | Check public pull access, rate limits and availability. Failed requests do not authorize a replacement. |
-
-The owner can also push a new annotated stable tag for an introduction
-commit containing this workflow. The tag event must pass the same checks
-and use the official branch's orchestration code. Prefer dispatch for recovery.
-A manual tag push to historical code can execute that revision's older workflow.
+| No version change | Use manual dispatch for outstanding work. |
+| Missing or conflicting predecessor | Check first-parent history, Git tags, Docker images and Releases. Finish the predecessor first. |
+| Missing tag | Run Tag. If GitHub rejects a historical target, review repository rules and the workflow diff with the owner. An authorized maintainer may need to create the annotation at the exact commit. Never retarget to the branch tip. |
+| Tag exists, build or login failed | Check Docker credentials and logs. Run Image. An unnamed upload may require another build. |
+| Version image exists, promotion pending | Run Image to resume from the verified digest. |
+| Docker complete, Release pending | Run Release alone. For HTTP 403 or 404 check repository access, contents permissions and tag rules. Verify the existing tag before any owner-assisted publication. |
+| Existing correct Release | Validation succeeds. Execution skips completed writes. |
+| Unexpected tag object, image, moving tag or Release | Stop and inspect remote history. Never force, replace or delete a conflicting artifact. |
+| Registry lookup failed | Check availability, public read access and pull limits. A failed request cannot authorize replacement. |
 
 ## Verify a completed publication
 

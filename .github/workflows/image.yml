@@ -1,0 +1,102 @@
+name: Image
+run-name: Image ${{ inputs.version }} ${{ inputs.tag_object }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable version without v
+        required: true
+        type: string
+      sha:
+        description: Expected commit SHA (optional)
+        type: string
+      dry_run:
+        description: Validate only
+        type: boolean
+        required: true
+        default: true
+      continue_release:
+        description: Continue with Release
+        type: boolean
+        default: false
+      tag_object:
+        description: Expected annotated tag object SHA (optional)
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: qota-stable-release
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'edalca/qota' && github.ref == 'refs/heads/version-16' && !github.event.deleted
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      state: ${{ steps.check.outputs.state }}
+      write: ${{ steps.check.outputs.write }}
+      chain: ${{ steps.check.outputs.chain }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify history, notes, GitHub and Docker Hub
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/publishing.py image check
+
+  publish:
+    needs: check
+    if: needs.check.outputs.write == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      state: ${{ steps.publish.outputs.state }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME || secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN || secrets.DOCKER_PASSWORD }}
+      - name: Build or resume verified Docker promotions
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ needs.check.outputs.state }}
+        run: python3 .github/scripts/publishing.py image publish
+
+  dispatch:
+    needs: [check, publish]
+    if: >-
+      !cancelled() && needs.check.outputs.chain == 'true' &&
+      (needs.publish.result == 'success' ||
+      (needs.publish.result == 'skipped' && needs.check.outputs.write == 'false'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Dispatch Release on version-16
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ needs.publish.outputs.state || needs.check.outputs.state }}
+        run: python3 .github/scripts/publishing.py image dispatch
