@@ -286,7 +286,7 @@ The two versioned helpers for historical context and advance release do not regi
 
 ### Docker Deployment Architecture
 
-The root multistage `Dockerfile` builds Frappe v16 and Qota without `VOLUME` declarations, placing precompiled assets and manifests under `/home/frappe/frappe-bench/assets` inside the image while operators mount persistent volumes on `sites` and `logs` in Docker Compose (see `README.md`):
+The root multistage `Dockerfile` builds Frappe v16 and Qota without `VOLUME` declarations, placing precompiled assets and manifests under `/home/frappe/frappe-bench/assets` inside the image while operators mount persistent volumes on `sites` and `logs` in Docker Compose (see [Docker deployments](docs/docker.md)):
 
 - `/usr/local/bin/main-entrypoint.sh` validates `sites/assets` at container startup (aborting non-destructively if a separate mountpoint or unrecognized files exist, replacing legacy asset-only directories safely) and links `sites/assets -> /home/frappe/frappe-bench/assets`, which Nginx serves directly via `alias`.
 - `/usr/local/bin/configure.sh` writes shared Bench configuration, validates the `sites/assets` symlink and every file referenced by `assets.json` / `assets-rtl.json`, and invalidates Redis `assets_json`.

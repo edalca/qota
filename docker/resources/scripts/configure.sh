@@ -39,7 +39,7 @@ write_file() {
   local path="$1" mode="$2"
   temporary="$(mktemp "${path%/*}/.${path##*/}.XXXXXX")"
   cat > "$temporary"
-  if [[ ! -L "$path" ]] && cmp -s -- "$temporary" "$path"; then
+  if [[ ! -L "$path" ]] && cmp -s -- "$temporary" "$path" && [[ "$(stat -c %a -- "$path")" == "$mode" ]]; then
     rm -- "$temporary"
   else
     chmod "$mode" "$temporary"
@@ -55,7 +55,7 @@ validate_asset_manifest() {
     | all(.[]; type == "string" and startswith("/assets/")
       and (startswith("/assets//") | not)
       and (split("/") | index("..") | not)
-      and (test("[\\r\\n]") | not))
+      and (explode | all(. >= 32 and . != 127)))
   ' "$1" >/dev/null
 }
 
@@ -127,11 +127,7 @@ validate_baked_assets() {
         return 1
       fi
       resolve_asset_file "$baked_root" "$relative_path"
-    done < <(
-      jq -r '.[] | if (explode | any(. < 32 or . == 127))
-        then error("Control character in asset path") else . end' \
-        "$manifest"
-    )
+    done < <(jq -r '.[]' "$manifest")
   done
 }
 
@@ -141,21 +137,98 @@ redis_cache="$(redis_url REDIS_CACHE "$REDIS_CACHE")"
 redis_queue="$(redis_url REDIS_QUEUE "$REDIS_QUEUE")"
 redis_socketio="$(redis_url REDIS_SOCKETIO "${REDIS_SOCKETIO:-$REDIS_QUEUE}")"
 
+if [[ -n "${REDIS_PASSWORD_FILE:-}" ]]; then
+  if [[ ! -f "$REDIS_PASSWORD_FILE" || ! -r "$REDIS_PASSWORD_FILE" || ! -s "$REDIS_PASSWORD_FILE" ]]; then
+    echo "REDIS_PASSWORD_FILE must name a readable, non-empty secret file." >&2
+    exit 1
+  fi
+fi
+
+webserver_port=""
+if [[ -n "${WEBSERVER_PORT:-}" ]]; then
+  webserver_port="$(port WEBSERVER_PORT "$WEBSERVER_PORT")"
+fi
+case "${PAUSE_SCHEDULER:-}" in
+  "" | 0 | 1) ;;
+  *) echo "PAUSE_SCHEDULER must be 0 or 1." >&2; exit 1 ;;
+esac
+if [[ "$DB_HOST" =~ [[:space:][:cntrl:]/] || "${WEBSERVER_HOST:-}" =~ [[:space:][:cntrl:]] ]]; then
+  echo "DB_HOST and WEBSERVER_HOST must contain valid host addresses." >&2
+  exit 1
+fi
+
 exec 9>sites/.qota-configure.lock
 flock 9
 
 config_path=sites/common_site_config.json
-config='{}'
-if [[ -e "$config_path" ]]; then
-  config="$(< "$config_path")"
+if [[ -L "$config_path" || ( -e "$config_path" && ! -f "$config_path" ) ]]; then
+  echo "common_site_config.json must be a regular file." >&2
+  exit 1
 fi
-config="$(jq -esS \
-  --arg db_host "$DB_HOST" --argjson db_port "$db_port" \
-  --arg redis_cache "$redis_cache" --arg redis_queue "$redis_queue" \
-  --arg redis_socketio "$redis_socketio" --argjson socketio_port "$socketio_port" \
-  'select(length == 1) | .[] | objects + {
-    $db_host, $db_port, $redis_cache, $redis_queue, $redis_socketio, $socketio_port
-  }' <<< "$config")"
+
+# Build common_site_config.json in-process so Redis credentials never enter process arguments.
+config="$(
+  CONFIG_REDIS_CACHE="$redis_cache" \
+  CONFIG_REDIS_QUEUE="$redis_queue" \
+  CONFIG_REDIS_SOCKETIO="$redis_socketio" \
+  CONFIG_REDIS_PASSWORD_FILE="${REDIS_PASSWORD_FILE:-}" \
+  CONFIG_DB_HOST="$DB_HOST" \
+  CONFIG_DB_PORT="$db_port" \
+  CONFIG_SOCKETIO_PORT="$socketio_port" \
+  CONFIG_WEBSERVER_HOST="${WEBSERVER_HOST:-}" \
+  CONFIG_WEBSERVER_PORT="$webserver_port" \
+  CONFIG_PAUSE_SCHEDULER="${PAUSE_SCHEDULER:-}" \
+  env/bin/python - "$config_path" <<'PYTHON'
+import json
+import os
+import sys
+from pathlib import Path
+from urllib.parse import quote, urlsplit, urlunsplit
+
+cfg_file = Path(sys.argv[1])
+raw = json.loads(cfg_file.read_text(encoding="utf-8")) if cfg_file.is_file() else {}
+if not isinstance(raw, dict):
+    sys.exit("common_site_config.json must contain a JSON object.")
+
+password = None
+if pw_file := os.environ.get("CONFIG_REDIS_PASSWORD_FILE"):
+    password = Path(pw_file).read_text(encoding="utf-8").rstrip("\r\n")
+    if not password:
+        sys.exit("REDIS_PASSWORD_FILE is empty.")
+
+
+def with_password(url: str) -> str:
+    if not password:
+        return url
+    parts = urlsplit(url)
+    if parts.password is not None or parts.username is not None:
+        return url
+    host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f":{quote(password, safe='')}@{host}"
+    if parts.port:
+        netloc = f"{netloc}:{parts.port}"
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+
+
+raw["db_host"] = os.environ["CONFIG_DB_HOST"]
+raw["db_port"] = int(os.environ["CONFIG_DB_PORT"])
+raw["socketio_port"] = int(os.environ["CONFIG_SOCKETIO_PORT"])
+raw["redis_cache"] = with_password(os.environ["CONFIG_REDIS_CACHE"])
+raw["redis_queue"] = with_password(os.environ["CONFIG_REDIS_QUEUE"])
+raw["redis_socketio"] = with_password(os.environ["CONFIG_REDIS_SOCKETIO"])
+
+if ws_host := os.environ.get("CONFIG_WEBSERVER_HOST"):
+    raw["webserver_host"] = ws_host
+if ws_port := os.environ.get("CONFIG_WEBSERVER_PORT"):
+    raw["webserver_port"] = int(ws_port)
+if (pause := os.environ.get("CONFIG_PAUSE_SCHEDULER")) != "":
+    raw["pause_scheduler"] = int(pause)
+
+print(json.dumps(raw, indent=1, sort_keys=True))
+PYTHON
+)"
 
 if [[ ! -d apps/frappe/frappe || ! -d apps/qota/qota ]]; then
   echo "Frappe and Qota must be present in the image." >&2
@@ -175,16 +248,24 @@ validate_baked_assets /home/frappe/frappe-bench/assets "${manifests[@]}"
 write_file sites/apps.txt 644 <<< "$(printf '%s\n' "${apps[@]}")"
 write_file "$config_path" 600 <<< "$config"
 
-# Use explicit CLI options for IPv6 and database numbers supplied in the URI query.
-cache_url="${redis_cache%%\?*}"
-cache_args=()
-if [[ "$cache_url" =~ ^(rediss?://([^/]*@)?)\[([^]]+)\](.*)$ ]]; then
-  cache_args+=(-h "${BASH_REMATCH[3]}")
-  cache_url="${BASH_REMATCH[1]}localhost${BASH_REMATCH[4]}"
+# Invalidate Redis asset cache using the configured URL without exposing credentials in argv.
+if ! timeout 5 env/bin/python - "$config_path" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+
+from redis import Redis
+
+cfg = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+try:
+    with Redis.from_url(cfg["redis_cache"]) as cache:
+        cache.delete("assets_json")
+except Exception:
+    sys.exit(1)
+PYTHON
+then
+  echo "Could not invalidate the asset cache in Redis." >&2
+  exit 1
 fi
-if [[ "$redis_cache" = *\?* && "${redis_cache#*\?}" =~ (^|\&)db=([0-9]+)(\&|$) ]]; then
-  cache_args+=(-n "${BASH_REMATCH[2]}")
-fi
-timeout 5 redis-cli -e --no-auth-warning -u "$cache_url" "${cache_args[@]}" DEL assets_json >/dev/null
 
 echo "Bench configuration and image asset manifests are ready."

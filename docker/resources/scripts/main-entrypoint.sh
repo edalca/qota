@@ -59,7 +59,7 @@ is_recognized_legacy_assets_dir() {
         fi
         has_marker=1
         ;;
-      qota|messaging|qota_preset)
+      qota)
         if [[ ! -d "$entry" && ! -L "$entry" ]]; then
           return 1
         fi
