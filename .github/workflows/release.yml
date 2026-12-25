@@ -2,126 +2,132 @@ name: Release
 
 on:
   push:
-    tags:
-      - "v*"
+    branches: [version-16]
+    tags: ['v16.*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Expected stable version without v
+        required: true
+        type: string
+      sha:
+        description: Expected full introduction commit SHA (optional)
+        required: false
+        type: string
+      dry_run:
+        description: Validate only, without publishing
+        required: true
+        type: boolean
+        default: true
+
+permissions: {}
+
+# All versions share Docker Hub's 16 and latest tags.
+concurrency:
+  group: qota-stable-release
+  queue: max
+  cancel-in-progress: false
 
 jobs:
-  release:
+  detect:
+    if: >-
+      github.repository == 'edalca/qota' && !github.event.deleted &&
+      (github.ref == 'refs/heads/version-16' ||
+      (github.event_name == 'push' && github.actor == 'edalca' && startsWith(github.ref, 'refs/tags/v16.')))
     runs-on: ubuntu-latest
-    concurrency:
-      group: release-${{ github.ref }}
-      cancel-in-progress: false
     permissions:
-      contents: write
-    defaults:
-      run:
-        shell: bash
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      commit: ${{ steps.check.outputs.commit }}
+      head: ${{ steps.check.outputs.head }}
+      previous: ${{ steps.check.outputs.previous }}
+      tag: ${{ steps.check.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ github.ref_type == 'tag' && 'version-16' || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
-
-      - name: Validate tag and prepare metadata
-        id: metadata
-        run: |
-          set -euo pipefail
-          if [[ ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            printf 'Expected a stable vX.Y.Z tag, got %s\n' "$GITHUB_REF_NAME" >&2
-            exit 1
-          fi
-          version=$(python3 -c 'from qota import __version__; print(__version__)')
-          if [[ "v${version}" != "$GITHUB_REF_NAME" ]]; then
-            printf 'Tag %s does not match source version %s\n' "$GITHUB_REF_NAME" "$version" >&2
-            exit 1
-          fi
-          major="${version%%.*}"
-          commit=$(git rev-parse HEAD)
-          printf 'version=%s\nmajor=%s\ncommit=%s\n' "$version" "$major" "$commit" >> "$GITHUB_OUTPUT"
-
-      - name: Check tag and existing GitHub Release
-        id: release
+      - name: Validate history, package, notes and remote state
+        id: check
         env:
           GH_TOKEN: ${{ github.token }}
-          COMMIT: ${{ steps.metadata.outputs.commit }}
-        run: |
-          set -euo pipefail
-          tag_ref="refs/tags/$GITHUB_REF_NAME"
-          remote_commit=$(git ls-remote --exit-code origin "$tag_ref" "$tag_ref^{}" |
-            awk -v tag="$tag_ref" '$2 == tag { object = $1 } $2 == tag "^{}" { peeled = $1 }
-              END { print (peeled == "" ? object : peeled) }')
-          if [[ "$remote_commit" != "$COMMIT" ]]; then
-            printf 'Remote tag %s does not point to %s\n' "$GITHUB_REF_NAME" "$COMMIT" >&2
-            exit 1
-          fi
+        run: python3 .github/scripts/release.py detect
 
-          response=$(mktemp)
-          status=$(curl --silent --show-error --output "$response" --write-out '%{http_code}' \
-            --header "Authorization: Bearer $GH_TOKEN" \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME")
-          case "$status" in
-            200)
-              if ! jq -e --arg tag "$GITHUB_REF_NAME" \
-                '.tag_name == $tag and .draft == false and .prerelease == false' "$response" > /dev/null; then
-                printf 'Existing Release %s does not match the stable tag\n' "$GITHUB_REF_NAME" >&2
-                exit 1
-              fi
-              printf 'Release %s already exists for commit %s\n' "$GITHUB_REF_NAME" "$COMMIT"
-              printf 'exists=true\n' >> "$GITHUB_OUTPUT"
-              ;;
-            404)
-              printf 'exists=false\n' >> "$GITHUB_OUTPUT"
-              ;;
-            *)
-              printf 'GitHub Release lookup failed with HTTP %s\n' "$status" >&2
-              exit 1
-              ;;
-          esac
+  tag:
+    needs: detect
+    if: >-
+      needs.detect.outputs.commit != '' &&
+      (github.event_name == 'push' || inputs.dry_run == false)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.publish.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.detect.outputs.head }}
+          fetch-depth: 0
+      - name: Create or verify the annotated tag
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORCHESTRATOR: ${{ needs.detect.outputs.head }}
+          VERSION: ${{ needs.detect.outputs.version }}
+          COMMIT: ${{ needs.detect.outputs.commit }}
+          PREVIOUS_OBJECT: ${{ needs.detect.outputs.previous }}
+          TAG_OBJECT: ${{ needs.detect.outputs.tag }}
+        run: python3 .github/scripts/release.py tag
 
-      - name: Set up Docker Buildx
-        if: steps.release.outputs.exists == 'false'
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to Docker Hub
-        if: steps.release.outputs.exists == 'false'
-        uses: docker/login-action@v3
+  docker:
+    needs: [detect, tag]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.detect.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME || secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN || secrets.DOCKER_PASSWORD }}
-
-      - name: Build and push Docker image
-        if: steps.release.outputs.exists == 'false'
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile
-          push: true
-          build-args: |
-            FRAPPE_PATH=https://github.com/frappe/frappe
-            FRAPPE_REF=version-16
-            FRAPPE_REF_KIND=branch
-            QOTA_VERSION=${{ steps.metadata.outputs.version }}
-            QOTA_REVISION=${{ steps.metadata.outputs.commit }}
-          tags: |
-            edalca/qota:${{ steps.metadata.outputs.version }}
-            edalca/qota:${{ steps.metadata.outputs.major }}
-            edalca/qota:latest
-
-      - name: Publish GitHub Release
-        if: steps.release.outputs.exists == 'false'
+      - name: Build by digest or resume verified Docker tags
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.metadata.outputs.version }}
-          COMMIT: ${{ steps.metadata.outputs.commit }}
-        run: |
-          set -euo pipefail
-          notes_file=".github/release-notes/$VERSION.md"
-          notes=(--generate-notes)
-          if [[ -f "$notes_file" ]]; then
-            notes=(--notes-file "$notes_file")
-          fi
-          gh release create "$GITHUB_REF_NAME" \
-            --repo "$GITHUB_REPOSITORY" \
-            --verify-tag \
-            --target "$COMMIT" \
-            --title "QOTA $VERSION" \
-            "${notes[@]}"
+          ORCHESTRATOR: ${{ needs.detect.outputs.head }}
+          VERSION: ${{ needs.detect.outputs.version }}
+          COMMIT: ${{ needs.detect.outputs.commit }}
+          PREVIOUS_OBJECT: ${{ needs.detect.outputs.previous }}
+          TAG_OBJECT: ${{ needs.tag.outputs.tag }}
+        run: python3 .github/scripts/release.py docker
+
+  release:
+    needs: [detect, tag, docker]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.detect.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Publish official notes and verify all artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORCHESTRATOR: ${{ needs.detect.outputs.head }}
+          VERSION: ${{ needs.detect.outputs.version }}
+          COMMIT: ${{ needs.detect.outputs.commit }}
+          PREVIOUS_OBJECT: ${{ needs.detect.outputs.previous }}
+          TAG_OBJECT: ${{ needs.tag.outputs.tag }}
+          DIGEST: ${{ needs.docker.outputs.digest }}
+        run: python3 .github/scripts/release.py release
