@@ -16,7 +16,7 @@ frappe.ui.form.on("Billing Cycle", {
 
 		if (frm.is_new() && !frm.doc.is_transition_cycle && !frm.doc.start_date) {
 			frappe.call({
-				method: "qota.billing.utils.get_next_cycle_defaults",
+				method: "qota.billing.doctype.billing_cycle.billing_cycle.get_next_cycle_defaults",
 				callback: function (r) {
 					if (r.message) {
 						frm.set_value("start_date", r.message.suggested_start_date);
@@ -36,11 +36,7 @@ frappe.ui.form.on("Billing Cycle", {
 		}
 		if (frm.doc.status === "Pending" && frm.doc.docstatus === 1) {
 			frm.set_intro(__("This cycle has pending contracts. Resolve issues and click Process Pending Bills."), "blue");
-			if (
-				frappe.user_roles.includes("System Manager") ||
-				frappe.user_roles.includes("Billing Manager") ||
-				frappe.user_roles.includes("Billing User")
-			) {
+			if (frm.doc.__onload && frm.doc.__onload.can_process_pending) {
 				frm.add_custom_button(
 					__("Process Pending Bills"),
 					() => {
@@ -59,7 +55,7 @@ frappe.ui.form.on("Billing Cycle", {
 			}
 		}
 
-		if (frm.doc.docstatus === 0) {
+		if (!frm.is_new() && frm.doc.docstatus < 2) {
 			frm.add_custom_button(
 				__("Get Diagnostics"),
 				function () {
@@ -107,7 +103,7 @@ frappe.ui.form.on("Billing Cycle", {
 			freeze: true,
 			freeze_message: __("Identifying billing gaps..."),
 			callback: function () {
-				frm.reload_doc();
+				frm.refresh_field("issues");
 				if (frm.doc.issues && frm.doc.issues.length > 0) {
 					frappe.msgprint({
 						title: __("Diagnostics Finished"),
@@ -127,31 +123,15 @@ frappe.ui.form.on("Billing Cycle", {
 	},
 });
 
-function calculate_cycle_dates(frm) {
-	frappe.call({
-		method: "qota.billing.utils.get_next_cycle_defaults",
-		callback: function (r) {
-			if (r.message && r.message.has_existing_cycles) {
-				frm.set_value("start_date", r.message.suggested_start_date);
-				frm.set_value("end_date", r.message.suggested_end_date);
-				return;
-			}
-			if (!frm.doc.fiscal_month || !frm.doc.fiscal_year) return;
-			const start_day = (r.message && r.message.cycle_start_day) || 1;
-			frappe.db.get_value("Billing Year", frm.doc.fiscal_year, "year_name").then((yr) => {
-				if (!yr || !yr.message || !yr.message.year_name) return;
-				const year = parseInt(yr.message.year_name, 10);
-				const month_map = {
-					January: 0, February: 1, March: 2, April: 3, May: 4, June: 5,
-					July: 6, August: 7, September: 8, October: 9, November: 10, December: 11,
-				};
-				const m_idx = month_map[frm.doc.fiscal_month];
-				if (m_idx === undefined) return;
-				const s_dt = new Date(year, m_idx, start_day);
-				const e_dt = new Date(year, m_idx + 1, start_day - 1);
-				frm.set_value("start_date", frappe.datetime.obj_to_str(s_dt));
-				frm.set_value("end_date", frappe.datetime.obj_to_str(e_dt));
-			});
-		},
+async function calculate_cycle_dates(frm) {
+	const { fiscal_year, fiscal_month } = frm.doc;
+	if (!fiscal_year || !fiscal_month) return;
+	const { message } = await frappe.call({
+		method: "qota.billing.doctype.billing_cycle.billing_cycle.get_period_defaults",
+		args: { fiscal_year, fiscal_month, use_cycle_continuity: 1 },
+		type: "GET",
 	});
+	if (message && frm.doc.fiscal_year === fiscal_year && frm.doc.fiscal_month === fiscal_month) {
+		await frm.set_value({ start_date: message.start_date, end_date: message.end_date });
+	}
 }

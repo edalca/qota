@@ -9,7 +9,6 @@ from decimal import Decimal, InvalidOperation
 
 import frappe
 from frappe import _
-from frappe.model.document import Document
 from frappe.utils import cint
 
 from qota.treasury.doctype.cash_count_denomination.cash_count_denomination import (
@@ -18,11 +17,12 @@ from qota.treasury.doctype.cash_count_denomination.cash_count_denomination impor
 from qota.treasury.doctype.cash_session.cash_session import (
 	EXCEPTIONAL_CLOSURE_EXEC_AUTH,
 	assert_no_pending_session_transfers,
+	bind_exceptional_closure_document,
 	execute_authorized_session_closure,
 	lock_cash_sessions,
 )
-from qota.treasury.doctype.collection_point.collection_point import lock_collection_points
-from qota.treasury.doctype.collection_user.collection_user import lock_collection_users
+from qota.collections.doctype.collection_point.collection_point import lock_collection_points
+from qota.collections.doctype.collection_user.collection_user import lock_collection_users
 from qota.treasury.doctype.currency_denomination.currency_denomination import (
 	lock_cash_count_denominations,
 	validate_and_compute_denomination_rows,
@@ -32,7 +32,8 @@ from qota.treasury.doctype.treasury_settings.treasury_settings import (
 	assert_treasury_enabled,
 	get_cash_count_mode,
 )
-from qota.treasury.naming import next_treasury_document_name
+from qota.common.naming import next_document_name
+from qota.common.transactions import DocumentWithProtectedChildren, block_document_rename, block_finalized_document_trash, validate_child_row_provenance
 
 
 def _parse_nonnegative_decimal(value, quantum: Decimal, field_label: str) -> Decimal:
@@ -55,11 +56,14 @@ def _parse_nonnegative_decimal(value, quantum: Decimal, field_label: str) -> Dec
 	return raw.quantize(quantum)
 
 
-class CashSessionExceptionalClosure(Document):
+class CashSessionExceptionalClosure(DocumentWithProtectedChildren):
 	def autoname(self) -> None:
-		self.name = next_treasury_document_name(self)
+		self.name = next_document_name(self)
 
 	def check_if_latest(self):
+		preclosed = self.flags.get("_preclosed_session")
+		if isinstance(preclosed, tuple) and len(preclosed) == 2 and preclosed[0] is EXCEPTIONAL_CLOSURE_EXEC_AUTH:
+			return super().check_if_latest()
 		submitting = cint(self.docstatus) == 1
 		if submitting or (
 			not self.is_new() and cint(frappe.db.get_value(self.doctype, self.name, "docstatus")) == 0
@@ -70,6 +74,7 @@ class CashSessionExceptionalClosure(Document):
 				["collection_point", "collection_user"],
 				as_dict=True,
 			)
+			assert_treasury_enabled(lock_mode="SHARE")
 			if session_meta:
 				lock_collection_users([session_meta["collection_user"]])
 				lock_collection_points([session_meta["collection_point"]])
@@ -82,6 +87,7 @@ class CashSessionExceptionalClosure(Document):
 		return super().check_if_latest()
 
 	def validate(self) -> None:
+		validate_child_row_provenance(self, 'closing_denominations', 'Cash Count Denomination', frozen=self.docstatus in (1, 2))
 		if self.amended_from:
 			frappe.throw(_("Cash Session Exceptional Closure records cannot be amended."))
 
@@ -100,6 +106,40 @@ class CashSessionExceptionalClosure(Document):
 		self.reason = (self.reason or "").strip()
 		if len(self.reason) < 5:
 			frappe.throw(_("Exceptional Closure Reason of at least 5 characters is required."))
+
+		preclosed = self.flags.get("_preclosed_session")
+		if (
+			isinstance(preclosed, tuple)
+			and len(preclosed) == 2
+			and preclosed[0] is EXCEPTIONAL_CLOSURE_EXEC_AUTH
+		):
+			res = preclosed[1]
+			self.enablement_cycle = res["enablement_cycle"]
+			self.collection_point = res["collection_point"]
+			self.original_collection_user = res["collection_user"]
+			self.custodian_user = res["custodian_user"]
+			self.closed_by_user = res["closed_by_user"]
+			self.effective_at = res["closed_at"]
+			self.currency = res["currency"]
+			self.currency_precision = cint(res["currency_precision"])
+			self.closing_count_mode = res["closing_count_mode"]
+			self.expected_closing_cash = res["expected_closing_cash"]
+			self.counted_closing_cash = res["counted_closing_cash"]
+			self.closing_difference = res["closing_difference"]
+			self.closing_ledger_entry = res["closing_ledger_entry"]
+			self.closing_reconciliation_item = res["closing_reconciliation_item"]
+			quantum = Decimal(1).scaleb(-self.currency_precision)
+			if self.closing_denominations:
+				validate_and_compute_denomination_rows(
+					self.closing_denominations,
+					currency=self.currency,
+					count_stage="Closing",
+					quantum=quantum,
+					allow_empty_zero=True,
+				)
+			for row in self.closing_denominations or []:
+				row.flags.cash_count_write_auth = CASH_COUNT_WRITE_AUTH
+			return
 
 		session = frappe.db.get_value(
 			"Cash Session",
@@ -200,9 +240,9 @@ class CashSessionExceptionalClosure(Document):
 				)
 			)
 
-		self.expected_closing_cash = float(expected_dec)
-		self.counted_closing_cash = float(counted_dec)
-		self.closing_difference = float(diff_dec)
+		self.expected_closing_cash = expected_dec
+		self.counted_closing_cash = counted_dec
+		self.closing_difference = diff_dec
 		self.closing_difference_reason = diff_reason or None
 		if cint(self.docstatus) == 1:
 			for row in self.closing_denominations or []:
@@ -210,21 +250,34 @@ class CashSessionExceptionalClosure(Document):
 
 	def on_submit(self) -> None:
 		frappe.has_permission("Cash Session Exceptional Closure", "submit", doc=self, throw=True)
-		denom_payload = [
-			{"denomination": row.denomination, "quantity": cint(row.quantity)}
-			for row in (self.closing_denominations or [])
-		]
-		res = execute_authorized_session_closure(
-			session_name=self.cash_session,
-			counted_closing_cash=None if self.closing_count_mode == "By Denomination" else self.counted_closing_cash,
-			closing_denominations=denom_payload if self.closing_count_mode == "By Denomination" else None,
-			closing_difference_reason=self.closing_difference_reason,
-			notes=self.notes,
-			is_exceptional=True,
-			exceptional_closure_reason=self.reason,
-			exceptional_closure_doc=self.name,
-			exceptional_auth_token=EXCEPTIONAL_CLOSURE_EXEC_AUTH,
-		)
+		preclosed = self.flags.get("_preclosed_session")
+		if (
+			isinstance(preclosed, tuple)
+			and len(preclosed) == 2
+			and preclosed[0] is EXCEPTIONAL_CLOSURE_EXEC_AUTH
+		):
+			res = preclosed[1]
+			bind_exceptional_closure_document(
+				self.cash_session,
+				self.name,
+				auth_token=EXCEPTIONAL_CLOSURE_EXEC_AUTH,
+			)
+		else:
+			denom_payload = [
+				{"denomination": row.denomination, "quantity": cint(row.quantity)}
+				for row in (self.closing_denominations or [])
+			]
+			res = execute_authorized_session_closure(
+				session_name=self.cash_session,
+				counted_closing_cash=None if self.closing_count_mode == "By Denomination" else self.counted_closing_cash,
+				closing_denominations=denom_payload if self.closing_count_mode == "By Denomination" else None,
+				closing_difference_reason=self.closing_difference_reason,
+				notes=self.notes,
+				is_exceptional=True,
+				exceptional_closure_reason=self.reason,
+				exceptional_closure_doc=self.name,
+				exceptional_auth_token=EXCEPTIONAL_CLOSURE_EXEC_AUTH,
+			)
 		fields = {
 			"closed_by_user": res["closed_by_user"],
 			"effective_at": res["closed_at"],
@@ -264,9 +317,138 @@ class CashSessionExceptionalClosure(Document):
 		)
 
 	def on_trash(self) -> None:
-		prev = frappe.db.get_value(self.doctype, self.name, "docstatus")
-		if cint(prev) == 1:
-			frappe.throw(
-				_("Submitted Cash Session Exceptional Closure records cannot be deleted."),
-				frappe.PermissionError,
+		block_finalized_document_trash(self)
+
+	def before_rename(self, old=None, new=None, merge=False):
+		block_document_rename(self, old, new, merge=merge)
+
+	def before_update_after_submit(self):
+		validate_child_row_provenance(self, 'closing_denominations', 'Cash Count Denomination', frozen=self.docstatus in (1, 2))
+
+
+@frappe.whitelist(methods=["POST"])
+def close_session_exceptionally(
+	session_name: str,
+	exceptional_closure_reason: str,
+	counted_closing_cash=None,
+	closing_denominations=None,
+	closing_difference_reason: str | None = None,
+	notes: str | None = None,
+) -> dict:
+	"""Native owner entrypoint executing an exceptional Cash Session closure via Cash Session Exceptional Closure."""
+	actor = (getattr(frappe.session, "user", None) or "").strip()
+	if not actor or actor == "Guest":
+		frappe.throw(_("Authentication required."), frappe.PermissionError)
+
+	clean_session = (session_name or "").strip()
+	if not clean_session:
+		frappe.throw(_("Cash Session is required."))
+	clean_reason = (exceptional_closure_reason or "").strip()
+	if len(clean_reason) < 5:
+		frappe.throw(_("Exceptional Closure Reason of at least 5 characters is required."))
+
+	frappe.has_permission("Cash Session Exceptional Closure", "create", throw=True)
+	session_meta = frappe.db.get_value(
+		"Cash Session",
+		clean_session,
+		["collection_point", "collection_user"],
+		as_dict=True,
+	)
+	if not session_meta:
+		frappe.throw(_("Cash Session {0} does not exist.").format(clean_session))
+
+	probe = frappe.new_doc("Cash Session Exceptional Closure")
+	probe.owner = actor
+	probe.collection_point = session_meta["collection_point"]
+	frappe.has_permission("Cash Session Exceptional Closure", "submit", doc=probe, throw=True)
+
+	assert_treasury_enabled(lock_mode="SHARE")
+	# Acquire canonical locks L8 -> L9 -> L10 -> denominations BEFORE touching any tabSeries row.
+	lock_collection_users([session_meta["collection_user"]])
+	lock_collection_points([session_meta["collection_point"]])
+	lock_cash_sessions([clean_session])
+	assert_no_pending_session_transfers(clean_session)
+
+	parsed_denoms = closing_denominations
+	if isinstance(parsed_denoms, str):
+		parsed_denoms = frappe.parse_json(parsed_denoms) if parsed_denoms.strip() else []
+	denom_rows = []
+	for row in parsed_denoms or []:
+		if isinstance(row, dict):
+			denom_rows.append(
+				{
+					"count_stage": "Closing",
+					"denomination": row.get("denomination"),
+					"quantity": cint(row.get("quantity")),
+				}
 			)
+	if denom_rows:
+		assert_treasury_enabled(lock_mode="SHARE")
+		lock_cash_count_denominations(denom_rows)
+
+	# Execute session closure first so TLE/TRI series precede CSEC series without serializing
+	# independent sessions before closing-count validation.
+	res = execute_authorized_session_closure(
+		session_name=clean_session,
+		counted_closing_cash=counted_closing_cash,
+		closing_denominations=closing_denominations,
+		closing_difference_reason=closing_difference_reason,
+		notes=notes,
+		is_exceptional=True,
+		exceptional_closure_reason=clean_reason,
+		exceptional_closure_doc=None,
+		exceptional_auth_token=EXCEPTIONAL_CLOSURE_EXEC_AUTH,
+	)
+
+	csec = frappe.get_doc(
+		{
+			"doctype": "Cash Session Exceptional Closure",
+			"cash_session": clean_session,
+			"reason": clean_reason,
+			"counted_closing_cash": res["counted_closing_cash"],
+			"closing_denominations": denom_rows,
+			"closing_difference_reason": (closing_difference_reason or "").strip() or None,
+			"notes": (notes or "").strip() or None,
+		}
+	)
+	csec.flags._preclosed_session = (EXCEPTIONAL_CLOSURE_EXEC_AUTH, res)
+	try:
+		csec.insert()
+		csec.submit()
+	finally:
+		csec.flags.pop("_preclosed_session", None)
+
+	return {
+		"name": csec.cash_session,
+		"exceptional_closure": csec.name,
+		"status": "Closed",
+		"closed_at": str(csec.effective_at),
+		"closed_by_user": csec.closed_by_user,
+		"collection_user": csec.original_collection_user,
+		"is_exceptional_closure": 1,
+		"closing_count_mode": csec.closing_count_mode,
+		"expected_closing_cash": float(res["expected_closing_cash"]),
+		"counted_closing_cash": float(res["counted_closing_cash"]),
+		"closing_difference": float(res["closing_difference"]),
+		"closing_ledger_entry": csec.closing_ledger_entry,
+		"closing_reconciliation_item": csec.closing_reconciliation_item,
+	}
+
+
+def on_collection_point_trash(doc, method=None) -> None:
+	"""Veto deleting a Collection Point referenced by any Cash Session Exceptional Closure."""
+	rows = frappe.db.sql(
+		"""
+		SELECT name
+		FROM `tabCash Session Exceptional Closure`
+		WHERE collection_point = %s
+		LIMIT 1 LOCK IN SHARE MODE
+		""",
+		(doc.name,),
+	)
+	if rows:
+		frappe.throw(
+			_("Cannot delete Collection Point {0} because it is referenced by Cash Session Exceptional Closure {1}.").format(
+				doc.name, rows[0][0]
+			)
+		)

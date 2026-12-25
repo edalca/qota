@@ -1,0 +1,51 @@
+{
+ "name": "Historical Debt Balance Item",
+ "doctype": "DocType",
+ "module": "Billing",
+ "engine": "InnoDB",
+ "creation": "2026-12-21 00:14:02.669720",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "allow_rename": 0,
+ "fields": [
+  {
+   "fieldname": "concept",
+   "fieldtype": "Data",
+   "label": "Concept",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 7
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "label": "Amount",
+   "options": "currency",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 3
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "options": "Currency",
+   "hidden": 1,
+   "read_only": 1
+  }
+ ],
+ "field_order": [
+  "concept",
+  "amount",
+  "currency"
+ ],
+ "links": [],
+ "permissions": [],
+ "actions": [],
+ "states": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "istable": 1,
+ "editable_grid": 1,
+ "modified": "2026-12-21 00:14:02.669720"
+}

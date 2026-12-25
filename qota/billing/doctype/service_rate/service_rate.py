@@ -1,14 +1,412 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
+from datetime import date, timedelta
+from decimal import Decimal, ROUND_HALF_UP
+
 import frappe
 from frappe import _
-from frappe.model.document import Document
 from frappe.utils import add_days, cint, flt, formatdate, getdate, now_datetime
 
-from qota.billing.historical_pricing import calculate_retroactive_bill as calculate_retroactive_bill
-from qota.billing.historical_pricing import get_historical_discount_rules as get_historical_discount_rules
+from qota.billing.doctype.billing_settings.billing_settings import build_ordinary_reference_slices
+from qota.common.money import reconcile_additive_largest_remainder
+from qota.common.transactions import DocumentWithProtectedChildren, block_document_rename, validate_child_row_provenance
 from qota.service_management.doctype.service_category.service_category import require_category_member
+from qota.service_management.doctype.service_type.service_type import (
+	MissingPolicyRevision,
+	get_effective_policy_revision,
+)
+from qota.common.transactions import block_finalized_document_trash
+
+
+class ServiceRateResolutionError(Exception):
+	"""Raised by Service Rate when a rate is missing or ambiguous for a target date."""
+
+	def __init__(self, code: str, reason: str, details: str = "", contract_service: str | None = None):
+		self.code = code
+		self.reason = reason
+		self.details = details
+		self.contract_service = contract_service
+		super().__init__(f"{code}: {reason} ({details})")
+
+
+def _dec(val) -> Decimal:
+	return Decimal(str(val if val is not None else 0))
+
+
+def resolve_rate_for_day(
+	*,
+	service_type: str,
+	service_category: str,
+	contract_service: str | None,
+	billing_basis: str,
+	target_date: date,
+	service_contract: str | None = None,
+	requires_individual_rate: bool = False,
+) -> dict:
+	"""Resolve the effective confirmed Service Rate for a single day.
+
+	Priority: Individual (contract_service / service_contract) > Standard (service_category).
+	Ignores current Service Rate.status and checks docstatus = 1 historical bounds.
+	"""
+	t_str = str(target_date)
+	indiv_rows = frappe.db.sql(
+		"""
+		SELECT name, rate_name, rate_scope, service_type, service_category, contract_service,
+		       retroactive_confirmed, billing_basis, effective_from, effective_to, flat_rate_price, fixed_charge,
+		       min_consumption, metered_calculation_method
+		FROM `tabService Rate`
+		WHERE docstatus = 1
+		  AND rate_scope = 'Individual'
+		  AND (contract_service = %s OR
+		       (COALESCE(contract_service, '') = '' AND service_contract = %s))
+		  AND service_type = %s
+		  AND billing_basis = %s
+		  AND effective_from <= %s
+		  AND (effective_to IS NULL OR effective_to >= %s)
+		ORDER BY effective_from DESC, creation DESC
+		""",
+		(contract_service, service_contract, service_type, billing_basis, t_str, t_str),
+		as_dict=True,
+	)
+	if len(indiv_rows) > 1 and (
+		indiv_rows[0].effective_from == indiv_rows[1].effective_from
+		or not cint(indiv_rows[0].get("retroactive_confirmed"))
+	):
+		raise ServiceRateResolutionError(
+			"RATE_AMBIGUOUS",
+			_("Ambiguous Individual Service Rates"),
+			_("Multiple Individual rates match {0} on {1}: {2}").format(
+				contract_service, formatdate(target_date), ", ".join(r.name for r in indiv_rows)
+			),
+			contract_service=contract_service,
+		)
+	if indiv_rows:
+		return indiv_rows[0]
+	if requires_individual_rate:
+		raise ServiceRateResolutionError(
+			"RATE_MISSING",
+			_("Missing Service Rate"),
+			_("Service {0} requires a confirmed individual rate on {1}.").format(
+				service_type, formatdate(target_date)
+			),
+			contract_service=contract_service,
+		)
+
+	std_rows = frappe.db.sql(
+		"""
+		SELECT name, rate_name, rate_scope, service_type, service_category, contract_service,
+		       billing_basis, effective_from, effective_to, flat_rate_price, fixed_charge,
+		       min_consumption, metered_calculation_method
+		FROM `tabService Rate`
+		WHERE docstatus = 1
+		  AND rate_scope = 'Standard'
+		  AND service_category = %s
+		  AND service_type = %s
+		  AND billing_basis = %s
+		  AND effective_from <= %s
+		  AND (effective_to IS NULL OR effective_to >= %s)
+		ORDER BY effective_from DESC, creation DESC
+		""",
+		(service_category, service_type, billing_basis, t_str, t_str),
+		as_dict=True,
+	)
+	if not std_rows:
+		raise ServiceRateResolutionError(
+			"RATE_MISSING",
+			_("Missing Service Rate"),
+			_("No confirmed {0} rate found for service {1} in category {2} on {3}.").format(
+				_(billing_basis), service_type, service_category, formatdate(target_date)
+			),
+			contract_service=contract_service,
+		)
+
+	latest_eff = std_rows[0].effective_from
+	same_start = [r for r in std_rows if r.effective_from == latest_eff]
+	if len(same_start) > 1:
+		raise ServiceRateResolutionError(
+			"RATE_AMBIGUOUS",
+			_("Ambiguous Standard Service Rates"),
+			_("Multiple Standard rates share effective date {0} for {1}: {2}").format(
+				formatdate(latest_eff), service_category, ", ".join(r.name for r in same_start)
+			),
+			contract_service=contract_service,
+		)
+	return std_rows[0]
+
+
+def price_metered_consumption(total_m3: Decimal, rate: dict) -> Decimal:
+	"""Price `total_m3` against a Metered Service Rate using Progressive Tiered or Block Reached."""
+	min_m3 = _dec(rate.get("min_consumption") or 0)
+	excess_m3 = total_m3 - min_m3
+	if excess_m3 <= Decimal("0"):
+		return Decimal("0")
+
+	ranges = frappe.get_all(
+		"Service Rate Consumption Range",
+		filters={"parent": rate["name"], "parenttype": "Service Rate"},
+		fields=["from_unit", "to_unit", "price_per_unit"],
+		order_by="idx asc",
+	)
+	if not ranges:
+		return Decimal("0")
+
+	method = rate.get("metered_calculation_method") or "Progressive Tiered"
+	if method == "Block Reached":
+		chosen_price = Decimal("0")
+		for r in ranges:
+			f_unit = _dec(r.from_unit)
+			t_unit = _dec(r.to_unit) if _dec(r.to_unit) > Decimal("0") else None
+			if total_m3 >= f_unit and (t_unit is None or total_m3 <= t_unit):
+				chosen_price = _dec(r.price_per_unit)
+				break
+			if t_unit is not None and total_m3 > t_unit:
+				chosen_price = _dec(r.price_per_unit)
+		return excess_m3 * chosen_price
+
+	# Progressive Tiered
+	remaining = excess_m3
+	prev_limit = min_m3
+	total_cost = Decimal("0")
+	for r in ranges:
+		if remaining <= Decimal("0"):
+			break
+		f_unit = _dec(r.from_unit)
+		t_unit = _dec(r.to_unit) if _dec(r.to_unit) > Decimal("0") else None
+		tier_floor = prev_limit if (f_unit - prev_limit) <= Decimal("1") else max(f_unit, min_m3)
+		if tier_floor > prev_limit and total_m3 <= tier_floor:
+			break
+		if t_unit is None:
+			tier_m3 = remaining
+		else:
+			span = max(Decimal("0"), t_unit - tier_floor)
+			tier_m3 = min(remaining, span)
+		total_cost += tier_m3 * _dec(r.price_per_unit)
+		remaining -= tier_m3
+		if t_unit is not None:
+			prev_limit = t_unit
+	return total_cost
+
+
+def _iter_dates_local(start: date, end: date):
+	cursor = start
+	while cursor <= end:
+		yield cursor
+		cursor += timedelta(days=1)
+
+
+def price_service_subsegments(
+	*,
+	cs_doc,
+	active_days: list[dict],
+	cycle_start: date,
+	cycle_end: date,
+	is_transition_cycle: bool,
+	previous_cycle_start_day: int | None,
+	quantum: Decimal,
+	total_m3: Decimal,
+	reading_names: list[str],
+	historical_pricing: dict | None = None,
+	rate_resolver=None,
+	policy_resolver=None,
+) -> list[dict]:
+	"""Price contiguous service subsegments using Service Rate and Service Type Policy Revision."""
+	if not active_days:
+		return []
+
+	total_cycle_days = (cycle_end - cycle_start).days + 1
+	d_total = len(active_days)
+	is_incomplete_service = d_total < total_cycle_days
+
+	ref_slices: list[dict] = []
+	day_to_slice: dict[date, dict] = {}
+	if is_transition_cycle:
+		ref_start_day = cint(previous_cycle_start_day or 1)
+		ref_slices = build_ordinary_reference_slices(cycle_start, cycle_end, ref_start_day)
+		for sl in ref_slices:
+			for d in _iter_dates_local(sl["slice_start"], sl["slice_end"]):
+				day_to_slice[d] = sl
+
+	metered_day_count = sum(1 for d in active_days if d["billing_basis"] == "Metered")
+	resolve_rate_fn = rate_resolver or resolve_rate_for_day
+	resolve_policy_fn = policy_resolver or get_effective_policy_revision
+
+	annotated: list[dict] = []
+	policy_cache: dict[tuple[str, date], dict] = {}
+	rate_cache: dict[tuple[str, str, str, date], dict] = {}
+	for d_info in active_days:
+		day = d_info["date"]
+		if historical_pricing is not None:
+			annotated.append({**d_info, **historical_pricing[day]})
+			continue
+		p_key = (cs_doc.service_type, day)
+		if p_key not in policy_cache:
+			try:
+				policy_cache[p_key] = resolve_policy_fn(cs_doc.service_type, day)
+			except MissingPolicyRevision as exc:
+				raise ServiceRateResolutionError(
+					"POLICY_MISSING",
+					_("Missing Service Type Policy Revision"),
+					str(exc),
+					contract_service=cs_doc.name,
+				) from exc
+		policy = policy_cache[p_key]
+
+		r_key = (cs_doc.service_type, d_info["service_category"], d_info["billing_basis"], day)
+		if r_key not in rate_cache:
+			rate_cache[r_key] = resolve_rate_fn(
+				service_type=cs_doc.service_type,
+				service_category=d_info["service_category"],
+				contract_service=cs_doc.name,
+				service_contract=cs_doc.service_contract,
+				requires_individual_rate=bool(d_info.get("requires_individual_rate")),
+				billing_basis=d_info["billing_basis"],
+				target_date=day,
+			)
+		rate = rate_cache[r_key]
+		annotated.append({**d_info, "policy": policy, "rate": rate})
+
+	subsegments: list[dict] = []
+	for item in annotated:
+		key = (
+			item["policy"]["name"],
+			item["rate"]["name"],
+			item["billing_basis"],
+			item["service_category"],
+		)
+		if (
+			not subsegments
+			or subsegments[-1]["key"] != key
+			or item["date"] != subsegments[-1]["days"][-1] + timedelta(days=1)
+		):
+			subsegments.append(
+				{
+					"key": key,
+					"policy": item["policy"],
+					"rate": item["rate"],
+					"billing_basis": item["billing_basis"],
+					"service_category": item["service_category"],
+					"days": [item["date"]],
+				}
+			)
+		else:
+			subsegments[-1]["days"].append(item["date"])
+
+	raw_amounts: list[Decimal] = []
+	segment_meta: list[dict] = []
+
+	for seg in subsegments:
+		policy = seg["policy"]
+		rate = seg["rate"]
+		seg_days: list[date] = seg["days"]
+		d_s = len(seg_days)
+		basis = seg["billing_basis"]
+
+		base_monthly = _dec(rate["flat_rate_price"]) if basis == "Flat Rate" else _dec(rate["fixed_charge"])
+		if is_transition_cycle:
+			full_cycle_equiv = sum(
+				(base_monthly * _dec(sl["overlap_days"]) / _dec(sl["ordinary_days"]) for sl in ref_slices),
+				Decimal("0"),
+			)
+			ref_days_display = sum(sl["ordinary_days"] for sl in ref_slices)
+		else:
+			full_cycle_equiv = base_monthly
+			ref_days_display = total_cycle_days
+
+		if not is_incomplete_service:
+			if is_transition_cycle:
+				fixed_raw = sum(
+					(base_monthly / _dec(day_to_slice[d]["ordinary_days"]) for d in seg_days),
+					Decimal("0"),
+				)
+				charge_mode = "Transition"
+			else:
+				fixed_raw = full_cycle_equiv * _dec(d_s) / _dec(d_total)
+				charge_mode = "Full Charge" if basis == "Flat Rate" else "Metered"
+		else:
+			inc_policy = policy.get("incomplete_period_policy") or "Full Charge"
+			if inc_policy == "Full Charge":
+				fixed_raw = full_cycle_equiv * _dec(d_s) / _dec(d_total)
+				charge_mode = "Transition" if is_transition_cycle else "Full Charge"
+			elif inc_policy == "Minimum Days Threshold":
+				threshold = cint(policy.get("incomplete_period_threshold_days") or 0)
+				if d_total >= threshold:
+					fixed_raw = full_cycle_equiv * _dec(d_s) / _dec(d_total)
+					charge_mode = "Minimum Days Threshold"
+				else:
+					fixed_raw = Decimal("0")
+					charge_mode = "Below Threshold"
+			elif inc_policy == "Proportional With Full Threshold":
+				threshold = cint(policy.get("incomplete_period_threshold_days") or 0)
+				if d_total >= threshold:
+					fixed_raw = full_cycle_equiv * _dec(d_s) / _dec(d_total)
+					charge_mode = "Full Charge"
+				else:
+					if is_transition_cycle:
+						fixed_raw = sum(
+							(base_monthly / _dec(day_to_slice[d]["ordinary_days"]) for d in seg_days),
+							Decimal("0"),
+						)
+					else:
+						fixed_raw = base_monthly * _dec(d_s) / _dec(total_cycle_days)
+					charge_mode = "Prorate"
+			else:
+				if is_transition_cycle:
+					fixed_raw = sum(
+						(base_monthly / _dec(day_to_slice[d]["ordinary_days"]) for d in seg_days),
+						Decimal("0"),
+					)
+				else:
+					fixed_raw = base_monthly * _dec(d_s) / _dec(total_cycle_days)
+				charge_mode = "Prorate"
+
+		var_raw = Decimal("0")
+		seg_consumption = 0.0
+		if basis == "Metered" and metered_day_count > 0:
+			var_total = price_metered_consumption(total_m3, rate)
+			var_raw = var_total * _dec(d_s) / _dec(metered_day_count)
+			seg_consumption = float(total_m3)
+			if charge_mode in ("Full Charge", "Transition") and basis == "Metered":
+				charge_mode = "Metered"
+
+		raw_total = fixed_raw + var_raw
+		raw_amounts.append(raw_total)
+
+		st_label = frappe.db.get_value("Service Type", cs_doc.service_type, "service_name") or cs_doc.service_type
+		desc = f"{st_label} - {seg['service_category']} ({rate['rate_name']})"
+		if basis == "Metered":
+			desc = f"{desc} [{float(total_m3):g} m³]"
+		if d_s < total_cycle_days or is_transition_cycle:
+			desc = f"{desc} ({d_s}/{total_cycle_days}d)"
+
+		segment_meta.append(
+			{
+				"description": desc,
+				"contract_service": cs_doc.name,
+				"service_type": cs_doc.service_type,
+				"service_category": seg["service_category"],
+				"billing_basis": basis,
+				"service_rate": rate["name"],
+				"rate_scope": rate["rate_scope"],
+				"policy_revision": policy["name"],
+				"segment_start": str(seg_days[0]),
+				"segment_end": str(seg_days[-1]),
+				"active_days": d_s,
+				"reference_days": ref_days_display,
+				"consumption_m3": seg_consumption,
+				"meter_reading": reading_names[-1] if basis == "Metered" and reading_names else None,
+				"meter_readings": reading_names if basis == "Metered" else [],
+				"allow_discounts": cint(policy.get("allow_discounts")),
+				"charge_mode": charge_mode,
+			}
+		)
+
+	target_service_total = sum(raw_amounts, Decimal("0")).quantize(quantum, rounding=ROUND_HALF_UP)
+	reconciled = reconcile_additive_largest_remainder(raw_amounts, target_service_total, quantum)
+	for meta, amt in zip(segment_meta, reconciled):
+		meta["gross_amount"] = amt
+
+	return segment_meta
 
 
 def get_affected_monthly_bills(service_rate) -> list[dict]:
@@ -194,7 +592,7 @@ def end_individual_rate(rate_name: str, effective_to: str, reason: str) -> dict:
 	}
 
 
-class ServiceRate(Document):
+class ServiceRate(DocumentWithProtectedChildren):
 	# begin: auto-generated types
 	# This code is auto-generated. Do not modify anything in this block.
 
@@ -232,6 +630,9 @@ class ServiceRate(Document):
 	# end: auto-generated types
 
 	def validate(self):
+		frozen_children = cint(self.docstatus) != 0
+		validate_child_row_provenance(self, "ranges", "Service Rate Consumption Range", frozen=frozen_children)
+		validate_child_row_provenance(self, "additional_fees", "Service Rate Additional Fee", frozen=frozen_children)
 		if self.docstatus == 0:
 			self.rate_scope = self.rate_scope or "Standard"
 			self.resolve_scope_and_service_type()
@@ -288,6 +689,8 @@ class ServiceRate(Document):
 			frappe.flags.allow_controlled_rate_end = False
 
 	def before_update_after_submit(self):
+		validate_child_row_provenance(self, "ranges", "Service Rate Consumption Range", frozen=True)
+		validate_child_row_provenance(self, "additional_fees", "Service Rate Additional Fee", frozen=True)
 		previous = self.get_doc_before_save()
 		for field in (
 			"rate_scope", "service_type", "service_category", "service_contract", "contract_service",
@@ -300,6 +703,9 @@ class ServiceRate(Document):
 			for field in ("effective_to", "ended_by", "ended_at", "end_reason"):
 				if str(previous.get(field) or "") != str(self.get(field) or ""):
 					frappe.throw(_("Use End Rate Agreement to set or modify Effective To on a submitted Service Rate."))
+
+	def before_rename(self, old, new, merge=False):
+		block_document_rename(self, old, new, merge=merge)
 
 	def before_cancel(self):
 		if frappe.db.exists("DocType", "Billing Regularization") and frappe.db.exists(
@@ -434,3 +840,101 @@ class ServiceRate(Document):
 				_("Service Rate validity overlaps with confirmed rate {0} ({1} to {2}).")
 				.format(row.name, formatdate(row_start), formatdate(row_end) if row_end else _("Open"))
 			)
+
+	def on_trash(self):
+		block_finalized_document_trash(self)
+
+
+def is_historical_rate_applicable(rate, item, day, service_contract) -> bool:
+	if rate.service_type != item.service_type or rate.billing_basis != item.billing_basis:
+		return False
+	if day < getdate(rate.effective_from) or (rate.effective_to and day > getdate(rate.effective_to)):
+		return False
+	if rate.rate_scope == "Individual":
+		return (rate.contract_service == item.contract_service if rate.contract_service
+			else rate.service_contract == service_contract)
+	return rate.service_category == item.service_category and item.rate_scope != "Individual"
+
+
+def get_verified_segment_rate(
+	rate_name: str,
+	*,
+	service_type: str,
+	billing_basis: str,
+	service_category: str,
+	contract_service: str,
+	service_contract: str | None,
+	segment_start,
+):
+	"""Owner verification that a stored Service Rate matches its billed service segment."""
+	stored_rate = frappe.get_doc("Service Rate", rate_name)
+	seg_start = getdate(segment_start)
+	if (
+		cint(stored_rate.docstatus) != 1
+		or stored_rate.service_type != service_type
+		or stored_rate.billing_basis != billing_basis
+		or (stored_rate.rate_scope == "Standard" and stored_rate.service_category != service_category)
+		or (
+			stored_rate.rate_scope == "Individual"
+			and (
+				stored_rate.contract_service != contract_service
+				if stored_rate.contract_service
+				else stored_rate.service_contract != service_contract
+			)
+		)
+		or getdate(stored_rate.effective_from) > seg_start
+	):
+		return None
+	return stored_rate
+
+
+def select_retroactive_day_rate(
+	approved_rates,
+	source_rate,
+	*,
+	item,
+	contract_service: str,
+	service_contract: str | None,
+	target_date,
+	rate_resolver=None,
+) -> dict | None:
+	"""Owner precedence and posting-eligibility resolution for retroactive daily repricing."""
+	candidates = [
+		candidate
+		for candidate in approved_rates
+		if is_historical_rate_applicable(candidate, item, target_date, service_contract)
+	]
+	if not candidates:
+		return None
+	candidate = max(
+		candidates,
+		key=lambda proposed: (
+			proposed.rate_scope == "Individual",
+			getdate(proposed.effective_from),
+			proposed.name,
+		),
+	)
+	resolver = rate_resolver or resolve_rate_for_day
+	effective_rate = resolver(
+		service_type=item.service_type,
+		service_category=item.service_category,
+		contract_service=contract_service,
+		service_contract=service_contract,
+		billing_basis=item.billing_basis,
+		target_date=target_date,
+	)
+	if effective_rate["name"] == candidate.name:
+		return effective_rate
+	if effective_rate["name"] not in {approved.name for approved in approved_rates}:
+		prior = [approved for approved in candidates if approved.name != source_rate.name]
+		if prior and candidate in prior:
+			return candidate.as_dict()
+	return None
+
+
+def get_confirmed_retroactive_rate(name, *, lock=False):
+	rate = frappe.get_doc("Service Rate", name, for_update=lock)
+	rate.check_permission("read")
+	if rate.docstatus != 1 or not rate.retroactive_confirmed:
+		frappe.throw(_("A tariff regularization requires a submitted rate with confirmed retroactivity."))
+	return rate

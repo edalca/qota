@@ -1,30 +1,135 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
-"""Service Contract controller governing subscriber-premises exclusivity and closure."""
+"""Service Contract controller governing subscriber-premises exclusivity, lifecycle predicates,
+and fail-closed six-gate contractual closure.
+
+Service Contract resides at Level 2 in the domain DAG and must never import
+Contract Service, Debt Ledger Entry, or Service Status Cycle.
+"""
+
+from __future__ import annotations
 
 import json
+from datetime import date
 
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import cint, flt, getdate, today
+from frappe.utils import cint, getdate, today
 
-from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
-	assert_no_pending_contract_payment_verification,
+from qota.billing.doctype.billing_settings.billing_settings import get_currency_quantum
+from qota.billing.doctype.billing_year.billing_year import lock_calendar, validate_open_service_interval
+from qota.common.transactions import (
+	ExecutionSeal,
+	LockSpec,
+	acquire_canonical_locks,
+	block_document_rename,
+	verify_mandatory_participants,
 )
-from qota.service_management.contract_closure import evaluate_contract_closure, validate_service_termination
-from qota.service_management.doctype.contract_service.contract_service import (
-	complete_service_termination,
-	prepare_service_termination,
-	register_contract_service,
-	set_contract_category,
-	validate_service_rate,
-)
-from qota.service_management.doctype.service_status_cycle.service_status_cycle import close_cycles_by_termination
-
 
 _CLOSURE_ROLES = ("System Manager", "Governance Manager")
+
+REQUIRED_CLOSURE_PARTICIPANTS: tuple[str, ...] = (
+	"services",
+	"obligations",
+	"accrued_periods",
+	"refinancings",
+	"operational_orders",
+	"advances",
+)
+REQUIRED_CLOSURE_SEAL_PARTICIPANTS: tuple[str, ...] = (
+	*REQUIRED_CLOSURE_PARTICIPANTS,
+	"receipt_advances",
+)
+
+
+def lock_service_contracts(contract_names: list[str] | tuple[str, ...] | set[str]) -> None:
+	"""Acquire Service Contract row locks in canonical ascending name order."""
+	ordered = sorted({c for c in contract_names if c})
+	for contract_name in ordered:
+		row = frappe.db.sql(
+			"SELECT name FROM `tabService Contract` WHERE name = %s FOR UPDATE",
+			(contract_name,),
+		)
+		if not row:
+			frappe.throw(_("Service Contract {0} does not exist.").format(contract_name))
+
+
+def category_members_for_assignment(category_name: str):
+	"""Validate and return active Service Category members for contract/service assignment."""
+	if not category_name:
+		frappe.throw(_("Service Category is required."))
+	category = frappe.get_doc("Service Category", category_name, for_update=True)
+	category.check_permission("read")
+	if not cint(category.is_active) or not category.members:
+		frappe.throw(_("Select an active category with at least one service."))
+	return category.members
+
+
+def assert_can_collect(service_contract: str, *, for_update: bool = False):
+	"""Verify that a Service Contract is formalized and open for collection operations."""
+	contract = frappe.get_doc("Service Contract", service_contract, for_update=for_update)
+	if cint(contract.docstatus) != 1 or contract.status in ("Closed", "Cancelled"):
+		frappe.throw(
+			_("Service Contract {0} must be submitted and open for collections (current: {1}).").format(
+				contract.name, _(contract.status or "Draft")
+			)
+		)
+	return contract
+
+
+def assert_can_refinance(service_contract: str, *, for_update: bool = False):
+	"""Verify that a Service Contract is submitted and Active for refinancing/installments."""
+	contract = frappe.get_doc("Service Contract", service_contract, for_update=for_update)
+	if cint(contract.docstatus) != 1 or contract.status != "Active":
+		frappe.throw(
+			_("Service Contract {0} must be submitted and Active for refinancing (current: {1}).").format(
+				contract.name, _(contract.status or "Draft")
+			)
+		)
+	return contract
+
+
+def assert_can_close(service_contract: str, *, for_update: bool = False):
+	"""Verify that a Service Contract is eligible to enter contractual closure."""
+	contract = frappe.get_doc("Service Contract", service_contract, for_update=for_update)
+	if cint(contract.docstatus) != 1 or contract.status in ("Closed", "Cancelled"):
+		frappe.throw(_("Only a submitted Active Service Contract can be closed."))
+	return contract
+
+
+def assert_can_cancel(service_contract: str):
+	"""Verify that a Service Contract is not Closed before cancellation."""
+	contract = frappe.get_doc("Service Contract", service_contract)
+	if contract.status == "Closed":
+		frappe.throw(_("A closed Service Contract cannot be cancelled."))
+	return contract
+
+
+def assert_can_modify_services(service_contract: str, effective_date: str):
+	"""Lock Service Contract (L2), check permissions, and validate effective_date bounds."""
+	contract = frappe.get_doc("Service Contract", service_contract, for_update=True)
+	contract.check_permission("write")
+	if cint(contract.docstatus) != 1 or contract.status != "Active":
+		frappe.throw(_("A submitted Active Service Contract is required to change its services."))
+	if not effective_date:
+		frappe.throw(_("Effective Date is required."))
+	effective = getdate(effective_date)
+	if not getdate(contract.start_date) <= effective <= getdate(today()):
+		frappe.throw(_("Effective Date must be between contract start and today."))
+	if frappe.db.get_value(
+		"Service Contract Log",
+		{
+			"service_contract": service_contract,
+			"change_type": "Category Change",
+			"operation_date": [">", effective],
+		},
+		"name",
+		for_update=True,
+	):
+		frappe.throw(_("Effective Date cannot precede a recorded category change."))
+	return contract, effective
 
 
 class ServiceContract(Document):
@@ -62,19 +167,29 @@ class ServiceContract(Document):
 		elif self.docstatus == 1:
 			self.guard_submitted_mutations()
 
+	def before_rename(self, old, new, merge=False):
+		block_document_rename(self, old, new, merge=merge)
+
+	def on_trash(self):
+		if cint(self.docstatus) != 0 or self.status != "Draft":
+			frappe.throw(_("Only Draft Service Contracts can be deleted."), frappe.PermissionError)
+
 	def before_update_after_submit(self):
 		self.guard_submitted_mutations()
 
+	def check_if_latest(self):
+		lock_calendar()
+		return super().check_if_latest()
+
 	def before_submit(self):
+		validate_open_service_interval(self.start_date)
 		self.validate_parties()
 		self.check_premises_exclusivity(lock=True)
-		self.flags.category_members = _category_members(self.service_category)
+		self.flags.category_members = category_members_for_assignment(self.service_category)
 		frappe.has_permission("Contract Service", "create", throw=True)
 
 	def on_submit(self):
 		self.db_set("status", "Active")
-		for member in self.flags.category_members:
-			register_contract_service(self, member.service_type, member.billing_basis, self.start_date)
 		self.add_log_entry(
 			change_type="Contract Activation",
 			field="status",
@@ -87,33 +202,6 @@ class ServiceContract(Document):
 	def before_cancel(self):
 		if self.status == "Closed":
 			frappe.throw(_("A closed Service Contract cannot be cancelled."))
-
-		active_services = frappe.get_all(
-			"Contract Service",
-			filters={
-				"service_contract": self.name,
-				"status": ["!=", "Pending Activation"],
-			},
-			pluck="name",
-		)
-		if active_services:
-			frappe.throw(
-				_(
-					"Cannot cancel Service Contract {0} because it has services beyond Pending Activation: {1}."
-				).format(self.name, ", ".join(active_services[:5]))
-			)
-
-		pending_services = frappe.get_all(
-			"Contract Service",
-			filters={"service_contract": self.name},
-			pluck="name",
-		)
-		if pending_services:
-			frappe.throw(
-				_(
-					"Delete or terminate pending Contract Service records ({0}) before cancelling this contract."
-				).format(", ".join(pending_services[:5]))
-			)
 
 		for doctype in ("Debt Ledger Entry", "Monthly Bill", "Connection Bill", "Payment Receipt", "Debt Refinancing"):
 			if frappe.db.exists(doctype, {"service_contract": self.name, "docstatus": ["<", 2]}):
@@ -131,6 +219,26 @@ class ServiceContract(Document):
 			description=_("Service Contract cancelled."),
 			reference_doctype=self.doctype,
 			reference_name=self.name,
+		)
+
+	def apply_category_change(self, new_category: str, effective_date: date, reason: str):
+		"""Authorized owner mutation to transition Service Contract's category and write its log."""
+		previous = self.service_category
+		self.service_category = new_category
+		self.flags._authorized_contract_mutation = True
+		try:
+			self.save()
+		finally:
+			self.flags._authorized_contract_mutation = False
+		return self.add_log_entry(
+			"Category Change",
+			"service_category",
+			reason,
+			op_date=effective_date,
+			reference_doctype=self.doctype,
+			reference_name=self.name,
+			previous_category=previous,
+			new_category=new_category,
 		)
 
 	def validate_parties(self):
@@ -226,248 +334,189 @@ class ServiceContract(Document):
 		return log
 
 
-def _category_members(category_name):
-	if not category_name:
-		frappe.throw(_("Service Category is required."))
-	category = frappe.get_doc("Service Category", category_name, for_update=True)
-	category.check_permission("read")
-	if not cint(category.is_active) or not category.members:
-		frappe.throw(_("Select an active category with at least one service."))
-	return category.members
+# ---------------------------------------------------------------------------
+# Fail-Closed Six-Gate Contractual Closure
+# ---------------------------------------------------------------------------
 
 
-def _editable_contract(name, effective_date):
-	contract = frappe.get_doc("Service Contract", name, for_update=True)
-	contract.check_permission("write")
-	if contract.docstatus != 1 or contract.status != "Active":
-		frappe.throw(_("A submitted Active Service Contract is required to change its services."))
-	if not effective_date:
-		frappe.throw(_("Effective Date is required."))
-	effective = getdate(effective_date)
-	if not getdate(contract.start_date) <= effective <= getdate(today()):
-		frappe.throw(_("Effective Date must be between contract start and today."))
-	if frappe.db.get_value("Service Contract Log", {
-		"service_contract": name, "change_type": "Category Change", "operation_date": [">", effective],
-	}, "name", for_update=True):
-		frappe.throw(_("Effective Date cannot precede a recorded category change."))
-	assert_no_pending_contract_payment_verification(name, for_update=True)
-	if frappe.db.get_value("Monthly Bill", {
-		"service_contract": name, "docstatus": 1, "end_date": [">=", effective],
-	}, "name", for_update=True):
-		frappe.throw(_("Effective Date intersects a confirmed Monthly Bill for contract {0}.").format(name))
-	return contract, effective
+def _lock_contract_for_closure(service_contract: str, closing_dt: date) -> tuple[Document, dict]:
+	"""Acquire canonical prefix locks L0 (SHARE) -> L1a (BC SHARE) -> L1b (Premises) -> L2 (SC)."""
+	premises = frappe.db.get_value("Service Contract", service_contract, "premises")
+	if not premises:
+		if not frappe.db.exists("Service Contract", service_contract):
+			frappe.throw(_("Service Contract {0} does not exist.").format(service_contract))
 
-
-def _locked_services(contract, service_type=None):
-	filters = {"service_contract": contract.name}
-	if service_type:
-		filters["service_type"] = service_type
-	return frappe.db.get_values(
-		"Contract Service", filters,
-		["name", "service_type", "status", "end_date", "requires_individual_rate"],
-		as_dict=True, order_by="name asc", for_update=True,
+	year_names = frappe.get_all(
+		"Billing Year",
+		order_by="name asc",
+		pluck="name",
+	)
+	cycle_names = frappe.get_all(
+		"Billing Cycle",
+		filters={"docstatus": ["!=", 2], "start_date": ["<=", str(closing_dt)]},
+		order_by="name asc",
+		pluck="name",
 	)
 
-
-def _register_assignment(contract, service_type, billing_basis, effective, *, additional, rows):
-	if any(row.status != "Terminated" for row in rows):
-		frappe.throw(_("Service Type {0} already has a current service on contract {1}.").format(service_type, contract.name))
-	if any(row.end_date and getdate(row.end_date) > effective for row in rows):
-		frappe.throw(_("Effective Date cannot precede a previous termination."))
-	service = register_contract_service(
-		contract, service_type, billing_basis, effective, additional=additional, require_rate=True,
+	specs: list[LockSpec] = []
+	if frappe.db.table_exists("Treasury Enablement Cycle"):
+		specs.append(LockSpec("L0", "DocType", "Treasury Enablement Cycle", "SHARE"))
+	specs.append(LockSpec("L1a", "DocType", "Billing Year", "SHARE", subrank=0))
+	for yname in year_names:
+		specs.append(LockSpec("L1a", "Billing Year", yname, "SHARE", subrank=0))
+	for cname in cycle_names:
+		specs.append(LockSpec("L1a", "Billing Cycle", cname, "SHARE", subrank=1))
+	if premises:
+		specs.append(LockSpec("L1b", "Premises", premises, "UPDATE"))
+	specs.append(LockSpec("L2", "Service Contract", service_contract, "UPDATE"))
+	calendar = [spec for spec in specs if spec.level in ("L0", "L1a")]
+	acquire_canonical_locks(calendar)
+	current_years = frappe.db.sql("SELECT name FROM `tabBilling Year` ORDER BY name LOCK IN SHARE MODE", pluck=True)
+	current_cycles = frappe.db.sql(
+		"""SELECT name FROM `tabBilling Cycle` WHERE docstatus != 2 AND start_date <= %s
+		   ORDER BY name LOCK IN SHARE MODE""", (closing_dt,), pluck=True,
 	)
-	contract.add_log_entry(
-		"Service Added", "service_type", _("Contract service assigned."), op_date=effective,
-		reference_doctype="Contract Service", reference_name=service.name,
+	if list(current_years) != list(year_names) or list(current_cycles) != list(cycle_names):
+		frappe.throw(_("Execution capability source state has changed."))
+	acquire_canonical_locks(specs[len(calendar):])
+
+	rows = frappe.db.sql(
+		"""
+		SELECT
+			name, docstatus, status, subscriber, premises, start_date, end_date,
+			service_category, reactivation_date, suspended_since, modified
+		FROM `tabService Contract`
+		WHERE name = %s
+		FOR UPDATE
+		""",
+		(service_contract,),
+		as_dict=True,
 	)
-	return {"name": service.name, "status": service.status}
+	if not rows:
+		frappe.throw(_("Service Contract {0} does not exist.").format(service_contract))
+	doc = frappe.get_doc("Service Contract", service_contract)
+	return doc, rows[0]
 
 
-@frappe.whitelist(methods=["POST"])
-def add_contract_service(service_contract: str, service_type: str, effective_date: str, billing_basis: str | None = None):
-	contract, effective = _editable_contract(service_contract, effective_date)
-	category = frappe.get_doc("Service Category", contract.service_category, for_update=True)
-	category.check_permission("read")
-	member = next((row for row in category.members if row.service_type == service_type), None)
-	basis = member.billing_basis if member else billing_basis
-	if not basis:
-		frappe.throw(_("Billing Basis is required."))
-	return _register_assignment(
-		contract, service_type, basis, effective, additional=not member,
-		rows=_locked_services(contract, service_type),
-	)
-
-
-@frappe.whitelist(methods=["POST"])
-def change_contract_category(service_contract: str, new_category: str, effective_date: str, reason: str, decisions=None):
-	contract, effective = _editable_contract(service_contract, effective_date)
-	previous = contract.service_category
-	if previous == new_category:
-		frappe.throw(_("Select a different category."))
-	reason = (reason or "").strip()
-	if not reason:
-		frappe.throw(_("A reason is required."))
-	members = {row.service_type: row for row in _category_members(new_category)}
-	decisions = frappe.parse_json(decisions) or {}
-	if not isinstance(decisions, dict) or any(not isinstance(decision, dict) for decision in decisions.values()):
-		frappe.throw(_("Invalid service decisions."))
-	services = _locked_services(contract)
-	current = set()
-	remaining = []
-	for row in services:
-		if row.status == "Terminated":
-			continue
-		current.add(row.service_type)
-		additional = row.service_type not in members
-		if additional and not cint(row.requires_individual_rate):
-			decision = decisions.get(row.name) or {}
-			if decision.get("action") == "Terminate":
-				terminate_service(
-					row.name, str(effective), reason, decision.get("final_reading"), contract.name,
-				)
-				continue
-			if decision.get("action") != "Keep":
-				frappe.throw(_("Choose whether to keep or terminate service {0}.").format(row.name))
-		service = frappe.get_doc("Contract Service", row.name, for_update=True)
-		service.check_permission("write")
-		validate_service_rate(service, effective, category=new_category, requires_individual_rate=additional)
-		remaining.append((service, additional))
-
-	contract.service_category = new_category
-	contract.flags._authorized_contract_mutation = True
-	contract.save()
-	log = contract.add_log_entry(
-		"Category Change", "service_category", reason, op_date=effective,
-		reference_doctype=contract.doctype, reference_name=contract.name,
-		previous_category=previous, new_category=new_category,
-	)
-	for service, additional in remaining:
-		set_contract_category(service, new_category, effective, additional=additional, log_name=log.name)
-	for service_type in sorted(members.keys() - current):
-		member = members[service_type]
-		_register_assignment(
-			contract, service_type, member.billing_basis, effective, additional=False,
-			rows=[row for row in services if row.service_type == service_type],
-		)
-	return {"service_category": new_category, "log": log.name}
-
-
-@frappe.whitelist(methods=["POST"])
-def bulk_category_service(
-	service_category: str, service_type: str, operation: str, effective_date: str,
-	service_contracts=None, all_matching=False, preview=True, reason=None, final_readings=None,
-):
-	"""Preview or apply the normal service operations to an explicit selection."""
-	if operation not in ("Add", "Terminate"):
-		frappe.throw(_("Invalid service operation."))
-	category = frappe.get_doc("Service Category", service_category)
-	category.check_permission("read")
-	preview = cint(preview)
-	names = frappe.parse_json(service_contracts)
-	if cint(all_matching):
-		if not preview:
-			frappe.throw(_("Confirm the reviewed contract selection."))
-		names = frappe.get_list("Service Contract", filters={
-			"service_category": service_category, "docstatus": 1, "status": "Active",
-		}, order_by="name asc", pluck="name", limit_page_length=0)
-	if not isinstance(names, list) or any(not isinstance(name, str) or not name for name in names):
-		frappe.throw(_("Select Service Contracts."))
-	readings = frappe.parse_json(final_readings) or {}
-	if not isinstance(readings, dict):
-		frappe.throw(_("Invalid closing meter readings."))
-
-	results = []
-	callbacks = (frappe.db.before_commit, frappe.db.after_commit, frappe.db.before_rollback, frappe.db.after_rollback)
-	for name in sorted(set(names)):
-		if preview:
-			frappe.db.savepoint("qota_service_preview")
-			callback_counts = [len(queue) for queue in callbacks]
-		try:
-			contract, effective = _editable_contract(name, effective_date)
-			if contract.service_category != service_category:
-				frappe.throw(_("Contract {0} does not belong to the selected category.").format(name))
-			rows = _locked_services(contract, service_type)
-			current = next((row for row in rows if row.status != "Terminated"), None)
-			if operation == "Add":
-				members = {row.service_type: row for row in _category_members(service_category)}
-				if service_type not in members:
-					frappe.throw(_("Only included services can be assigned to a category selection."))
-				if cint(all_matching) and current:
-					continue
-				result = _register_assignment(
-					contract, service_type, members[service_type].billing_basis,
-					effective, additional=False, rows=rows,
-				)
-			else:
-				if not current:
-					if cint(all_matching):
-						continue
-					frappe.throw(_("Contract {0} has no current service of this type.").format(name))
-				result = terminate_service(current.name, str(effective), reason, readings.get(name), name)
-			results.append({"service_contract": name, "status": result["status"]})
-		except (frappe.ValidationError, frappe.PermissionError) as exc:
-			if not preview:
-				raise
-			frappe.clear_last_message()
-			results.append({"service_contract": name, "error": str(exc) or _("Permission denied.")})
-		finally:
-			if preview:
-				frappe.db.rollback(save_point="qota_service_preview")
-				frappe.db.release_savepoint("qota_service_preview")
-				for queue, count in zip(callbacks, callback_counts, strict=True):
-					queue.cut(count)
-	return results
-
-
-@frappe.whitelist(methods=["POST"])
-def terminate_service(
-	contract_service: str,
-	end_date: str,
-	reason: str,
-	final_reading: float | str | None = None,
-	service_contract: str | None = None,
+def evaluate_contract_closure(
+	service_contract: str,
+	closing_date: str | date,
+	lock: bool = False,
 ) -> dict:
-	"""Permanently terminate a Contract Service, distinguishing definitive end from suspension."""
-	contract, doc, eff_date, clean_reason = prepare_service_termination(
-		contract_service,
-		end_date,
-		reason,
-		service_contract=service_contract,
-	)
+	"""Evaluate all six mandatory closure conditions fail-closed via owning participants.
 
-	was_suspended = doc.status == "Suspended"
-	validate_service_termination(contract, suspended=was_suspended, contract_service=doc.name)
+	Simulation (lock=False) and confirmation (lock=True) execute the exact same six owner
+	validators bound to a single ExecutionSeal. Missing, duplicate, or indeterminate responses
+	always block closure.
+	"""
+	if not service_contract:
+		frappe.throw(_("Service Contract is required."))
 
-	if doc.status == "Active" and doc.billing_basis == "Metered":
-		if final_reading is None or str(final_reading).strip() == "":
-			frappe.throw(
-				_("A closing meter reading is required to terminate Active Metered Contract Service {0}.").format(
-					doc.name
-				)
-			)
-		mr = frappe.get_doc(
-			{
-				"doctype": "Meter Reading",
-				"service_contract": doc.service_contract,
-				"contract_service": doc.name,
-				"reading_type": "Termination Final",
-				"reading_date": str(eff_date),
-				"current_reading": flt(final_reading),
-				"meter_id": doc.meter_id,
-				"exception_reason": clean_reason,
-			}
+	closing_dt = getdate(closing_date)
+	quantum, _precision = get_currency_quantum()
+
+	if lock:
+		contract_doc, contract = _lock_contract_for_closure(service_contract, closing_dt)
+	else:
+		rows = frappe.db.sql(
+			"""
+			SELECT
+				name, docstatus, status, subscriber, premises, start_date, end_date,
+				service_category, reactivation_date, suspended_since, modified
+			FROM `tabService Contract`
+			WHERE name = %s
+			""",
+			(service_contract,),
+			as_dict=True,
 		)
-		mr.insert()
-		mr.submit()
+		if not rows:
+			frappe.throw(_("Service Contract {0} does not exist.").format(service_contract))
+		contract = rows[0]
+		contract_doc = frappe.get_doc("Service Contract", service_contract)
 
-	close_cycles_by_termination(
-		doc.name,
-		reason=clean_reason,
-		reference_doctype="Contract Service",
-		reference_name=doc.name,
+	seal = ExecutionSeal(
+		doctype="Service Contract",
+		name=contract.name,
+		action="evaluate_contract_closure",
+		version=str(contract.modified or ""),
 	)
-	return complete_service_termination(doc, eff_date, clean_reason, final_reading)
+
+	contract_doc.run_method(
+		"evaluate_closure_gates",
+		seal=seal,
+		contract=contract,
+		closing_dt=closing_dt,
+		quantum=quantum,
+		lock=lock,
+	)
+
+	all_ok, blockers = verify_mandatory_participants(seal, REQUIRED_CLOSURE_SEAL_PARTICIPANTS)
+
+	conditions: dict[str, dict] = {}
+	for key in REQUIRED_CLOSURE_PARTICIPANTS:
+		att = seal.attestations.get(key)
+		if att is None:
+			conditions[key] = {
+				"status": "indeterminate",
+				"ok": False,
+				"reasons": [_("Mandatory closure verification participant '{0}' did not respond.").format(key)],
+				"details": {"code": "MISSING_PARTICIPANT"},
+			}
+		else:
+			summary = att.summary or {}
+			status = summary.get("status") or ("passed" if att.ok else "impediment")
+			reasons = list(summary.get("reasons") or ([] if att.ok else [att.reason]))
+			conditions[key] = {
+				"status": status,
+				"ok": bool(att.ok and status == "passed"),
+				"reasons": reasons,
+				"details": dict(summary.get("details") or {}),
+			}
+
+	rcp_att = seal.attestations.get("receipt_advances")
+	if rcp_att is None:
+		conditions["advances"]["status"] = "indeterminate"
+		conditions["advances"]["ok"] = False
+		conditions["advances"]["reasons"].append(
+			_("Mandatory closure verification participant '{0}' did not respond.").format("receipt_advances")
+		)
+	elif not rcp_att.ok or (rcp_att.summary or {}).get("status") != "passed":
+		rcp_summary = rcp_att.summary or {}
+		rcp_status = rcp_summary.get("status") or "impediment"
+		rcp_reasons = list(rcp_summary.get("reasons") or ([rcp_att.reason] if rcp_att.reason else []))
+		conditions["advances"]["reasons"].extend(rcp_reasons)
+		conditions["advances"]["ok"] = False
+		if rcp_status == "indeterminate" or conditions["advances"]["status"] == "indeterminate":
+			conditions["advances"]["status"] = "indeterminate"
+		else:
+			conditions["advances"]["status"] = "impediment"
+
+	can_close = bool(all_ok and all(cond["status"] == "passed" for cond in conditions.values()))
+	return {
+		"service_contract": service_contract,
+		"closing_date": str(closing_dt),
+		"currency_quantum": str(quantum),
+		"can_close": can_close,
+		"conditions": conditions,
+	}
+
+
+@frappe.whitelist(methods=["GET"])
+def get_contract_desk_actions(service_contract: str) -> dict:
+	doc = frappe.get_doc("Service Contract", service_contract)
+	doc.check_permission("read")
+	open_contract = doc.docstatus == 1 and doc.status not in ("Closed", "Cancelled")
+	can_change = (
+		open_contract and doc.status == "Active" and doc.has_permission("write")
+		and frappe.has_permission("Contract Service", "write")
+	)
+	return {
+		"open": open_contract,
+		"change_category": can_change,
+		"add_service": can_change and frappe.has_permission("Contract Service", "create"),
+		"close": open_contract and doc.has_permission("write")
+			and bool(set(frappe.get_roles()).intersection(_CLOSURE_ROLES)),
+	}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -511,7 +560,10 @@ def close_contract(service_contract: str, closing_date: str | None = None, reaso
 	doc.status = "Closed"
 	doc.end_date = closing_dt
 	doc.flags._authorized_contract_mutation = True
-	doc.save()
+	try:
+		doc.save()
+	finally:
+		doc.flags._authorized_contract_mutation = False
 	doc.add_log_entry(
 		change_type="Contract Closure",
 		field="status",
@@ -537,44 +589,6 @@ def check_contract_closure_eligibility(service_contract: str, closing_date: str 
 	doc = frappe.get_doc("Service Contract", service_contract)
 	doc.check_permission("read")
 	return evaluate_contract_closure(service_contract, closing_date or today(), lock=False)
-
-
-@frappe.whitelist(methods=["GET"])
-def get_contract_services_overview(service_contract: str) -> list[dict]:
-	"""Return Contract Service records linked to a Service Contract after permission checks."""
-	if frappe.session.user == "Guest":
-		frappe.throw(_("Authentication required."), frappe.PermissionError)
-	doc = frappe.get_doc("Service Contract", service_contract)
-	doc.check_permission("read")
-	frappe.has_permission("Contract Service", "read", throw=True)
-
-	permitted = frappe.get_list(
-		"Contract Service", filters={"service_contract": doc.name}, pluck="name", limit_page_length=0,
-	)
-	if not permitted:
-		return []
-	return frappe.db.sql(
-		"""
-		SELECT
-			cs.name,
-			cs.service_type,
-			st.service_name AS service_type_name,
-			cs.service_category,
-			cs.requires_individual_rate,
-			cs.billing_basis,
-			cs.status,
-			cs.start_date,
-			cs.activation_date,
-			cs.end_date,
-			cs.meter_id
-		FROM `tabContract Service` cs
-		LEFT JOIN `tabService Type` st ON st.name = cs.service_type
-		WHERE cs.service_contract = %s AND cs.name IN %s
-		ORDER BY cs.creation ASC, cs.name ASC
-		""",
-		(doc.name, tuple(permitted)),
-		as_dict=True,
-	)
 
 
 @frappe.whitelist(methods=["GET", "POST"])
@@ -697,3 +711,68 @@ def service_contract_data(service_contract: str | list[str]):
 		{"names": tuple(permitted)},
 		as_dict=True,
 	)
+
+
+def get_regularization_contract_header(name: str, *, for_update: bool = False):
+	"""Owner header lookup and active-lifecycle check for Billing Regularization."""
+	if not name:
+		return None
+	return frappe.db.get_value(
+		"Service Contract",
+		name,
+		["name", "subscriber", "status", "docstatus", "start_date", "end_date", "premises"],
+		as_dict=True,
+		for_update=for_update,
+	)
+
+
+def is_open_contract(contract_row) -> bool:
+	"""Return True when a Service Contract header is submitted and neither Closed nor Cancelled."""
+	return bool(
+		contract_row
+		and cint(contract_row.get("docstatus")) == 1
+		and contract_row.get("status") not in ("Closed", "Cancelled")
+	)
+
+
+@frappe.whitelist(methods=["GET"])
+def check_premises_occupancy(premises: str, exclude_contract: str | None = None) -> dict:
+	"""Owner query checking whether `premises` is already occupied by an active Service Contract."""
+	if frappe.session.user == "Guest":
+		frappe.throw(_("Authentication required."), frappe.PermissionError)
+	frappe.has_permission("Service Contract", "read", throw=True)
+	clean_premises = (premises or "").strip()
+	if not clean_premises:
+		return {"occupied": False, "occupying_contract": None}
+	filters: dict = {
+		"premises": clean_premises,
+		"status": ["not in", ["Closed", "Cancelled"]],
+		"docstatus": 1,
+	}
+	from qota.common.home import can_read_fields
+
+	frappe.has_permission("Premises", "read", doc=clean_premises, throw=True)
+	if not can_read_fields("Service Contract", ("name", "premises", "status", "docstatus")):
+		raise frappe.PermissionError
+	if exclude_contract and frappe.db.exists("Service Contract", exclude_contract):
+		frappe.has_permission("Service Contract", "write", doc=exclude_contract, throw=True)
+		filters["name"] = ["!=", exclude_contract]
+	else:
+		frappe.has_permission("Service Contract", "create", throw=True)
+	existing = frappe.db.get_value("Service Contract", filters, "name")
+	if existing:
+		frappe.has_permission("Service Contract", "read", doc=existing, throw=True)
+	return {"occupied": bool(existing), "occupying_contract": existing or None}
+
+
+def is_closed_contract(name, *, lock=False):
+	return frappe.db.get_value("Service Contract", name, "status", for_update=lock) == "Closed"
+
+
+def annual_contracts(start, end):
+	"""Include the entire submitted population intersecting this interval, including former occupants."""
+	return frappe.db.sql(
+		"""SELECT name, start_date, end_date, status='Closed' AS closed
+		FROM `tabService Contract` WHERE docstatus=1 AND status!='Cancelled'
+		AND start_date<=%s AND (end_date IS NULL OR end_date>=%s)
+		ORDER BY name LOCK IN SHARE MODE""", (end, start), as_dict=True)

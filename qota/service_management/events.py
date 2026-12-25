@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 from qota.common.events import (
-	_IN_PROCESS_SUBSCRIBERS,
 	queue_domain_event as _queue_domain_event,
 	register_domain_event_subscriber,
 	unregister_domain_event_subscriber,
@@ -38,7 +37,6 @@ def queue_domain_event(
 
 
 __all__ = [
-	"_IN_PROCESS_SUBSCRIBERS",
 	"queue_domain_event",
 	"register_domain_event_subscriber",
 	"unregister_domain_event_subscriber",

@@ -1,17 +1,45 @@
-# Byte-compiled / optimized / DLL files
+# Hidden directories: excluded by default at any depth.
+# Only root .github/ is explicitly included for repository workflows and release notes.
+.*/
+!/.github/
+
+# Private development standards, local notes, and AI session files
+AGENTS.local.md
+CLAUDE.md
+CONTINUACION.md
+ROADMAP.md
+.aider*
+
+# Environment files, credentials, secrets, and local Frappe site configurations
+.env
+.env.*
+!.env.example
+*.env
+!*.env.example
+site_config.json
+common_site_config.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+
+# Byte-compiled / optimized / DLL files and compiled gettext catalogs
 __pycache__/
 *.py[cod]
 *$py.class
 *.pyc
+*.pyo
 *.py~
+*.mo
 
-# Distribution / packaging
+# Distribution / packaging / build outputs
 .Python
 develop-eggs/
 dist/
 downloads/
 eggs/
-.eggs/
 lib64/
 parts/
 sdist/
@@ -23,42 +51,27 @@ wheels/
 tags
 MANIFEST
 
-# Environments
-.env
-.venv
+# Non-hidden virtual environments and dependency directories
 env/
 venv/
 ENV/
 env.bak/
 venv.bak/
-
-# Dependency directories
 node_modules/
 jspm_packages/
 
-# IDEs and editors
-.vscode/
-.vs/
-.idea/
-.kdev4/
+# Editor, OS, and temporary execution artifacts
 *.kdev4
-*.DS_Store
+.DS_Store
+Thumbs.db
+*:Zone.Identifier
+*.lnk
 *.swp
+*.swo
+*~
 *.comp.js
 .wnf-lang-status
-*debug.log
-
-# Helix Editor
-.helix/
-
-# Aider AI Chat
-.aider*
-
-# Claude Code
-CLAUDE.md
-ROADMAP.md
-.claude/
-
-# Local docs
-.docs/
-.outputs/
+*.log
+*.tmp
+playwright-report/
+test-results/

@@ -33,9 +33,12 @@
   "general_pct_discount_amount",
   "general_fixed_discount_amount",
   "grand_total",
+  "installment_total",
+  "consolidated_total",
   "debt_info_section",
   "applied_discounts_summary",
-  "billing_details_json"
+  "billing_details_json",
+  "effective_regularization_projection_json"
  ],
  "fields": [
   {
@@ -216,7 +219,7 @@
    "fieldname": "grand_total",
    "fieldtype": "Currency",
    "in_list_view": 1,
-   "label": "Grand Total",
+   "label": "Service Total",
    "read_only": 1
   },
   {
@@ -235,14 +238,37 @@
    "fieldname": "billing_details_json",
    "fieldtype": "Small Text",
    "label": "Billing Details JSON",
+   "read_only": 1,
+   "print_hide": 1
+  },
+  {
+   "fieldname": "effective_regularization_projection_json",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "label": "Effective Regularization Projection JSON",
+   "no_copy": 1,
    "read_only": 1
+  },
+  {
+   "fieldname": "installment_total",
+   "fieldtype": "Currency",
+   "label": "Installment Total",
+   "read_only": 1,
+   "depends_on": "installment_total"
+  },
+  {
+   "fieldname": "consolidated_total",
+   "fieldtype": "Currency",
+   "label": "Consolidated Total",
+   "read_only": 1,
+   "depends_on": "installment_total"
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-11-25 00:00:00.000000",
+ "modified": "2026-12-21 14:33:37.657174",
  "modified_by": "Administrator",
  "module": "Billing",
  "name": "Monthly Bill",

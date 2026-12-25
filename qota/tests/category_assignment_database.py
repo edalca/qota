@@ -12,7 +12,7 @@ from qota.billing.engine import build_contract_bill_payload
 from qota.service_management.doctype.contract_service.contract_service import activate_service
 from qota.service_management.doctype.service_category.service_category import category_service_type_query
 from qota.service_management.doctype.service_charge_type.service_charge_type import get_native_charge_type
-from qota.service_management.doctype.service_contract.service_contract import (
+from qota.service_management.doctype.contract_service.contract_service import (
 	add_contract_service,
 	bulk_category_service,
 	change_contract_category,
@@ -267,7 +267,7 @@ class CategoryAssignmentTests(unittest.TestCase):
 		with self.assertRaisesRegex(frappe.ValidationError, "Active"):
 			add_contract_service(draft.name, extra, str(self.now))
 		user = frappe.get_doc({
-			"doctype": "User", "email": f"p09-{self.tag}@example.test", "first_name": "P09 auditor",
+			"doctype": "User", "email": f"category-{self.tag}@example.test", "first_name": "Category auditor",
 			"send_welcome_email": 0, "roles": [{"role": "Auditor"}],
 		}).insert()
 		frappe.set_user(user.name)

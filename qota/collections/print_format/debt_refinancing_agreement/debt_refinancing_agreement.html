@@ -1,3 +1,5 @@
+{% set currency = doc.get("currency") or frappe.db.get_default("currency") or frappe.db.get_single_value("Billing Settings", "default_currency") %}
+<style>@media print { .action-banner.print-hide { display: none !important; } tr { page-break-inside: avoid; } }</style>
 <style>
 * { -webkit-print-color-adjust: exact !important; color-adjust: exact !important; print-color-adjust: exact !important; }
 </style>
@@ -23,9 +25,10 @@
             </span>
         </div>
         <div style="margin-top: 8px; font-size: 11px; color: #636e72;">
+            {% if currency %}{{ _("Currency") | e }}: {{ currency | e }} &nbsp;|&nbsp;{% endif %}
             {{ _("Ref") | e }}: <strong>{{ doc.name | e }}</strong>
             &nbsp;&nbsp;|&nbsp;&nbsp;
-            {{ _("Status") | e }}: <strong>{{ _(doc.status or "Draft") | e }}</strong>
+            {{ _("Status") | e }}: <strong>{{ _(doc.status or "Draft", context="Debt Refinancing") | e }}</strong>
             &nbsp;&nbsp;|&nbsp;&nbsp;
             {{ _("Date") | e }}: <strong>{{ frappe.utils.format_date(doc.posting_date, "dd/MM/yyyy") if doc.posting_date else frappe.utils.format_date(frappe.utils.today(), "dd/MM/yyyy") }}</strong>
         </div>

@@ -1,3 +1,4 @@
+<style>@media print { .action-banner.print-hide { display: none !important; } tr { page-break-inside: avoid; } tfoot { display: table-row-group; } }</style>
 {% set company = frappe.db.get_single_value("Billing Settings", "company_name") or _("WATER BOARD") %}
 {% set water_label = frappe.db.get_single_value("Billing Settings", "water_service_label") or _("Water Service") %}
 {% set premises = frappe.get_doc("Premises", doc.premises) if doc.premises else None %}
@@ -64,7 +65,7 @@
     <table style="width: 100%; border-collapse: collapse; margin-bottom: 18px; font-size: 12px;">
         <tr>
             <td style="width: 30%; background: #fff3cd; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Suspension Reason") | e }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">{{ _(doc.suspension_reason) | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">{{ _(doc.suspension_reason) | e if doc.suspension_reason else "—" }}{% if doc.administrative_reason %} · {{ doc.administrative_reason | e }}{% endif %}</td>
         </tr>
         <tr>
             <td style="background: #fff3cd; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Scheduled Suspension Date") | e }}</td>
@@ -73,7 +74,7 @@
             </td>
             <td style="background: #fff3cd; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Captured Obligations Total") | e }}</td>
             <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 800; font-size: 15px; color: #d63031;">
-                {{ frappe.utils.fmt_money(doc.captured_obligations_total or 0) | e }}
+                {{ frappe.utils.fmt_money(doc.captured_obligations_total, precision=doc.captured_currency_precision) | e }}
             </td>
         </tr>
         {% if doc.executed_suspension_date %}
@@ -81,7 +82,7 @@
             <td style="background: #fff3cd; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Executed Suspension Date") | e }}</td>
             <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 700;">{{ frappe.utils.format_date(doc.executed_suspension_date, "dd/MM/yyyy") | e }}</td>
             <td style="background: #fff3cd; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Closing Reading") | e }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (doc.suspension_closing_reading if doc.billing_basis == "Metered" else "—") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{% set reading = doc.get_execution_readings().closing %}{{ (reading if reading is not none else "—") | e }}</td>
         </tr>
         {% endif %}
     </table>
@@ -89,7 +90,7 @@
     {% if doc.suspension_notes %}
     <div style="border: 1px solid #dfe6e9; border-radius: 4px; padding: 10px 14px; margin-bottom: 18px; background: #f9f9f9; font-size: 12px;">
         <div style="font-size: 10px; font-weight: 700; text-transform: uppercase; color: #636e72; margin-bottom: 4px;">{{ _("Suspension Notes") | e }}</div>
-        <div>{{ doc.suspension_notes | e }}</div>
+        <div style="word-wrap: break-word;">{{ doc.suspension_notes | e }}</div>
     </div>
     {% endif %}
 

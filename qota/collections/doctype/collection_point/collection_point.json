@@ -1,0 +1,203 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "CPNT-.####",
+ "creation": "2026-11-30 02:50:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "ledger_head",
+  "section_point",
+  "point_name",
+  "access_mode",
+  "column_break_point",
+  "enabled",
+  "location",
+  "section_description",
+  "description",
+  "section_assignments",
+  "assigned_users",
+  "fund_advance_section",
+  "allow_fund_advances",
+  "allow_multiple_pending_fund_advances",
+  "fund_advance_limit"
+ ],
+ "fields": [
+  {
+   "fieldname": "ledger_head",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Latest Ledger Entry",
+   "no_copy": 1,
+   "permlevel": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_point",
+   "fieldtype": "Section Break",
+   "label": "Collection Point Details"
+  },
+  {
+   "fieldname": "point_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Point Name",
+   "reqd": 1,
+   "set_only_once": 1,
+   "unique": 1
+  },
+  {
+   "default": "Open Access",
+   "fieldname": "access_mode",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Access Mode",
+   "options": "Open Access\nRestricted Access",
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_point",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "1",
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Enabled"
+  },
+  {
+   "fieldname": "location",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Location",
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "section_description",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "description",
+   "fieldtype": "Small Text",
+   "label": "Description"
+  },
+  {
+   "depends_on": "eval:doc.access_mode=='Restricted Access'",
+   "fieldname": "section_assignments",
+   "fieldtype": "Section Break",
+   "label": "Assigned Operators"
+  },
+  {
+   "depends_on": "eval:doc.access_mode=='Restricted Access'",
+   "fieldname": "assigned_users",
+   "fieldtype": "Table",
+   "label": "Assigned Users",
+   "options": "Collection Point Assignment"
+  },
+  {
+   "fieldname": "fund_advance_section",
+   "fieldtype": "Section Break",
+   "label": "Fund Advances"
+  },
+  {
+   "fieldname": "allow_fund_advances",
+   "fieldtype": "Check",
+   "label": "Allow Fund Advances",
+   "default": "0"
+  },
+  {
+   "fieldname": "allow_multiple_pending_fund_advances",
+   "fieldtype": "Check",
+   "label": "Allow Multiple Pending Fund Advances",
+   "default": "0",
+   "depends_on": "eval:doc.allow_fund_advances"
+  },
+  {
+   "fieldname": "fund_advance_limit",
+   "fieldtype": "Currency",
+   "label": "Outstanding Fund Advance Limit",
+   "default": "0",
+   "depends_on": "eval:doc.allow_fund_advances",
+   "mandatory_depends_on": "eval:doc.allow_fund_advances",
+   "description": "Maximum total outstanding balance for this cash origin."
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "links": [],
+ "modified": "2026-12-01 21:38:00.000000",
+ "modified_by": "Administrator",
+ "module": "Collections",
+ "name": "Collection Point",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "select": 1,
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury Manager",
+   "select": 1,
+   "share": 1,
+   "write": 1
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections Manager",
+   "select": 1
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury User",
+   "select": 1
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections User",
+   "select": 1
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Auditor",
+   "select": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "point_name"
+}

@@ -19,6 +19,15 @@ from frappe.utils import add_days, cint, formatdate, getdate
 
 from qota.billing.doctype.billing_settings.billing_settings import (
 	build_ordinary_reference_slices,
+	get_currency_quantum,
+)
+from qota.billing.doctype.discount_rule.discount_rule import compute_discount_totals
+from qota.billing.doctype.meter_reading.meter_reading import missing_meter_reading
+from qota.billing.doctype.service_rate.service_rate import (
+	ServiceRateResolutionError,
+	price_metered_consumption as _price_metered_consumption,
+	price_service_subsegments,
+	resolve_rate_for_day as _resolve_rate_for_day_owner,
 )
 from qota.billing.periods import (
 	BILLED,
@@ -29,7 +38,8 @@ from qota.billing.periods import (
 	billing_period,
 	iter_dates as _iter_dates,
 )
-from qota.common.money import get_currency_quantum
+from qota.common.money import reconcile_additive_largest_remainder
+from qota.common.transactions import isolated_savepoint
 from qota.service_management.doctype.service_type.service_type import (
 	MissingPolicyRevision,
 	get_effective_policy_revision,
@@ -53,32 +63,7 @@ def reconcile_largest_remainder(
 	Round `raw_parts` to `quantum` such that their sum equals `target_total`
 	using Hamilton's Largest Remainder Method with deterministic index tie-breaking.
 	"""
-	if not raw_parts:
-		return []
-	target = _qround(target_total, quantum)
-	if len(raw_parts) == 1:
-		return [target]
-
-	step = quantum
-	floored: list[Decimal] = []
-	remainders: list[tuple[Decimal, int]] = []
-	for idx, val in enumerate(raw_parts):
-		units = (val / step).to_integral_value(rounding="ROUND_FLOOR")
-		fl_val = units * step
-		floored.append(fl_val)
-		remainders.append((val - fl_val, idx))
-
-	diff_units = int(((target - sum(floored, Decimal("0"))) / step).to_integral_value(rounding=ROUND_HALF_UP))
-	if diff_units > 0:
-		remainders.sort(key=lambda pair: (-pair[0], pair[1]))
-		for i in range(min(diff_units, len(remainders))):
-			floored[remainders[i][1]] += step
-	elif diff_units < 0:
-		remainders.sort(key=lambda pair: (pair[0], -pair[1]))
-		for i in range(min(-diff_units, len(remainders))):
-			floored[remainders[i][1]] -= step
-
-	return floored
+	return reconcile_additive_largest_remainder(raw_parts, target_total, quantum)
 
 
 def _calendar_age(birth_date: date, ref_date: date) -> int:
@@ -97,93 +82,19 @@ def resolve_rate_for_day(
 	service_contract: str | None = None,
 	requires_individual_rate: bool = False,
 ) -> dict:
-	"""
-	Resolve the effective confirmed Service Rate for a single day.
-	Priority: Individual (contract_service) > Standard (service_category).
-	Ignores current Service Rate.status and checks docstatus = 1 historical bounds.
-	"""
-	t_str = str(target_date)
-	indiv_rows = frappe.db.sql(
-		"""
-		SELECT name, rate_name, rate_scope, service_type, service_category, contract_service,
-		       retroactive_confirmed, billing_basis, effective_from, effective_to, flat_rate_price, fixed_charge,
-		       min_consumption, metered_calculation_method
-		FROM `tabService Rate`
-		WHERE docstatus = 1
-		  AND rate_scope = 'Individual'
-		  AND (contract_service = %s OR
-		       (COALESCE(contract_service, '') = '' AND service_contract = %s))
-		  AND service_type = %s
-		  AND billing_basis = %s
-		  AND effective_from <= %s
-		  AND (effective_to IS NULL OR effective_to >= %s)
-		ORDER BY effective_from DESC, creation DESC
-		""",
-		(contract_service, service_contract, service_type, billing_basis, t_str, t_str),
-		as_dict=True,
-	)
-	if len(indiv_rows) > 1 and (
-		indiv_rows[0].effective_from == indiv_rows[1].effective_from
-		or not cint(indiv_rows[0].get("retroactive_confirmed"))
-	):
-		raise BillingIssueError(
-			"RATE_AMBIGUOUS",
-			_("Ambiguous Individual Service Rates"),
-			_("Multiple Individual rates match {0} on {1}: {2}").format(
-				contract_service, formatdate(target_date), ", ".join(r.name for r in indiv_rows)
-			),
+	"""Resolve daily rate via Service Rate and translate resolution errors into BillingIssueError."""
+	try:
+		return _resolve_rate_for_day_owner(
+			service_type=service_type,
+			service_category=service_category,
 			contract_service=contract_service,
+			billing_basis=billing_basis,
+			target_date=target_date,
+			service_contract=service_contract,
+			requires_individual_rate=requires_individual_rate,
 		)
-	if indiv_rows:
-		return indiv_rows[0]
-	if requires_individual_rate:
-		raise BillingIssueError(
-			"RATE_MISSING",
-			_("Missing Service Rate"),
-			_("Service {0} requires a confirmed individual rate on {1}.").format(service_type, formatdate(target_date)),
-			contract_service=contract_service,
-		)
-
-	std_rows = frappe.db.sql(
-		"""
-		SELECT name, rate_name, rate_scope, service_type, service_category, contract_service,
-		       billing_basis, effective_from, effective_to, flat_rate_price, fixed_charge,
-		       min_consumption, metered_calculation_method
-		FROM `tabService Rate`
-		WHERE docstatus = 1
-		  AND rate_scope = 'Standard'
-		  AND service_category = %s
-		  AND service_type = %s
-		  AND billing_basis = %s
-		  AND effective_from <= %s
-		  AND (effective_to IS NULL OR effective_to >= %s)
-		ORDER BY effective_from DESC, creation DESC
-		""",
-		(service_category, service_type, billing_basis, t_str, t_str),
-		as_dict=True,
-	)
-	if not std_rows:
-		raise BillingIssueError(
-			"RATE_MISSING",
-			_("Missing Service Rate"),
-			_("No confirmed {0} rate found for service {1} in category {2} on {3}.").format(
-				_(billing_basis), service_type, service_category, formatdate(target_date)
-			),
-			contract_service=contract_service,
-		)
-
-	latest_eff = std_rows[0].effective_from
-	same_start = [r for r in std_rows if r.effective_from == latest_eff]
-	if len(same_start) > 1:
-		raise BillingIssueError(
-			"RATE_AMBIGUOUS",
-			_("Ambiguous Standard Service Rates"),
-			_("Multiple Standard rates share effective date {0} for {1}: {2}").format(
-				formatdate(latest_eff), service_category, ", ".join(r.name for r in same_start)
-			),
-			contract_service=contract_service,
-		)
-	return std_rows[0]
+	except ServiceRateResolutionError as exc:
+		raise BillingIssueError(exc.code, exc.reason, exc.details, contract_service=exc.contract_service) from exc
 
 
 def _get_service_consumption_and_reading(
@@ -245,6 +156,7 @@ def _get_service_consumption_and_reading(
 		)
 
 	if missing == "Closing" and not projection_mode:
+		last_metered_day = max(day["date"] for day in metered_days)
 		raise BillingIssueError(
 			"MISSING_READING",
 			_("Missing Closing Meter Reading"),
@@ -260,75 +172,6 @@ def _get_service_consumption_and_reading(
 	return sum((_dec(r.consumption) for r in readings), Decimal(0)), [r.name for r in readings]
 
 
-def missing_meter_reading(metered_days, cycle_end, periodic_row, operational_rows):
-	if not metered_days or periodic_row:
-		return None
-	last_metered_day = metered_days[-1]["date"]
-	if last_metered_day == cycle_end:
-		return "Periodic"
-	closing_types = {"Suspension Cut", "Termination Final", "Meter Replacement Final"}
-	if not any(
-		row.reading_type in closing_types and getdate(row.reading_date) >= last_metered_day
-		for row in operational_rows
-	):
-		return "Closing"
-	return None
-
-
-def _price_metered_consumption(total_m3: Decimal, rate: dict) -> Decimal:
-	"""Price `total_m3` against a Metered Service Rate using Progressive Tiered or Block Reached."""
-	min_m3 = _dec(rate.get("min_consumption") or 0)
-	excess_m3 = total_m3 - min_m3
-	if excess_m3 <= Decimal("0"):
-		return Decimal("0")
-
-	ranges = frappe.get_all(
-		"Service Rate Consumption Range",
-		filters={"parent": rate["name"], "parenttype": "Service Rate"},
-		fields=["from_unit", "to_unit", "price_per_unit"],
-		order_by="idx asc",
-	)
-	if not ranges:
-		return Decimal("0")
-
-	method = rate.get("metered_calculation_method") or "Progressive Tiered"
-	if method == "Block Reached":
-		chosen_price = Decimal("0")
-		for r in ranges:
-			f_unit = _dec(r.from_unit)
-			t_unit = _dec(r.to_unit) if _dec(r.to_unit) > Decimal("0") else None
-			if total_m3 >= f_unit and (t_unit is None or total_m3 <= t_unit):
-				chosen_price = _dec(r.price_per_unit)
-				break
-			if t_unit is not None and total_m3 > t_unit:
-				chosen_price = _dec(r.price_per_unit)
-		return excess_m3 * chosen_price
-
-	# Progressive Tiered
-	remaining = excess_m3
-	prev_limit = min_m3
-	total_cost = Decimal("0")
-	for r in ranges:
-		if remaining <= Decimal("0"):
-			break
-		f_unit = _dec(r.from_unit)
-		t_unit = _dec(r.to_unit) if _dec(r.to_unit) > Decimal("0") else None
-		# Bridge discrete 1-unit offset (e.g. min=15, tier from_unit=16) seamlessly
-		tier_floor = prev_limit if (f_unit - prev_limit) <= Decimal("1") else max(f_unit, min_m3)
-		if tier_floor > prev_limit and total_m3 <= tier_floor:
-			break
-		if t_unit is None:
-			tier_m3 = remaining
-		else:
-			span = max(Decimal("0"), t_unit - tier_floor)
-			tier_m3 = min(remaining, span)
-		total_cost += tier_m3 * _dec(r.price_per_unit)
-		remaining -= tier_m3
-		if t_unit is not None:
-			prev_limit = t_unit
-	return total_cost
-
-
 def _compute_service_subsegments(
 	cs_doc,
 	active_days: list[dict],
@@ -342,209 +185,33 @@ def _compute_service_subsegments(
 	historical_pricing: dict | None = None,
 	meter_evidence: tuple[Decimal, list[str]] | None = None,
 ) -> list[dict]:
-	"""
-	Compute rounded Decimal gross line items for a single Contract Service, respecting:
-	- Daily policy & rate lookups
-	- Transition period reference slices even under Full Charge
-	- Multi-revision incomplete period evaluation (A1)
-	- Exact metered consumption pricing weighted by active days without consumption proration
-	- Largest Remainder reconciliation across sub-segments
-	"""
+	"""Compose metered consumption evidence and delegate daily subsegment pricing to Service Rate."""
 	if not active_days:
 		return []
-
-	total_cycle_days = (cycle_end - cycle_start).days + 1
-	d_total = len(active_days)
-	is_incomplete_service = d_total < total_cycle_days
-
-	ref_slices: list[dict] = []
-	day_to_slice: dict[date, dict] = {}
-	if is_transition_cycle:
-		ref_start_day = cint(previous_cycle_start_day or 1)
-		ref_slices = build_ordinary_reference_slices(cycle_start, cycle_end, ref_start_day)
-		for sl in ref_slices:
-			for d in _iter_dates(sl["slice_start"], sl["slice_end"]):
-				day_to_slice[d] = sl
-
-	total_m3, reading_names = meter_evidence if meter_evidence is not None else _get_service_consumption_and_reading(
-		cs_doc, active_days, cycle_name, cycle_start, cycle_end, projection_mode=projection_mode
+	total_m3, reading_names = (
+		meter_evidence
+		if meter_evidence is not None
+		else _get_service_consumption_and_reading(
+			cs_doc, active_days, cycle_name, cycle_start, cycle_end, projection_mode=projection_mode
+		)
 	)
-	metered_day_count = sum(1 for d in active_days if d["billing_basis"] == "Metered")
-
-	# Annotate every active day with effective Policy Revision and Service Rate
-	annotated: list[dict] = []
-	policy_cache: dict[tuple[str, date], dict] = {}
-	rate_cache: dict[tuple[str, str, str, date], dict] = {}
-	for d_info in active_days:
-		day = d_info["date"]
-		if historical_pricing is not None:
-			annotated.append({**d_info, **historical_pricing[day]})
-			continue
-		p_key = (cs_doc.service_type, day)
-		if p_key not in policy_cache:
-			try:
-				policy_cache[p_key] = get_effective_policy_revision(cs_doc.service_type, day)
-			except MissingPolicyRevision as exc:
-				raise BillingIssueError(
-					"POLICY_MISSING",
-					_("Missing Service Type Policy Revision"),
-					str(exc),
-					contract_service=cs_doc.name,
-				) from exc
-		policy = policy_cache[p_key]
-
-		r_key = (cs_doc.service_type, d_info["service_category"], d_info["billing_basis"], day)
-		if r_key not in rate_cache:
-			rate_cache[r_key] = resolve_rate_for_day(
-				service_type=cs_doc.service_type,
-				service_category=d_info["service_category"],
-				contract_service=cs_doc.name,
-				service_contract=cs_doc.service_contract,
-				requires_individual_rate=bool(d_info.get("requires_individual_rate")),
-				billing_basis=d_info["billing_basis"],
-				target_date=day,
-			)
-		rate = rate_cache[r_key]
-		annotated.append({**d_info, "policy": policy, "rate": rate})
-
-	# Group contiguous days with identical (policy_revision, service_rate, billing_basis, service_category)
-	subsegments: list[dict] = []
-	for item in annotated:
-		key = (
-			item["policy"]["name"],
-			item["rate"]["name"],
-			item["billing_basis"],
-			item["service_category"],
+	try:
+		return price_service_subsegments(
+			cs_doc=cs_doc,
+			active_days=active_days,
+			cycle_start=cycle_start,
+			cycle_end=cycle_end,
+			is_transition_cycle=is_transition_cycle,
+			previous_cycle_start_day=previous_cycle_start_day,
+			quantum=quantum,
+			total_m3=total_m3,
+			reading_names=reading_names,
+			historical_pricing=historical_pricing,
+			rate_resolver=resolve_rate_for_day,
+			policy_resolver=get_effective_policy_revision,
 		)
-		if not subsegments or subsegments[-1]["key"] != key or item["date"] != subsegments[-1]["days"][-1] + timedelta(days=1):
-			subsegments.append(
-				{
-					"key": key,
-					"policy": item["policy"],
-					"rate": item["rate"],
-					"billing_basis": item["billing_basis"],
-					"service_category": item["service_category"],
-					"days": [item["date"]],
-				}
-			)
-		else:
-			subsegments[-1]["days"].append(item["date"])
-
-	raw_amounts: list[Decimal] = []
-	segment_meta: list[dict] = []
-
-	for seg in subsegments:
-		policy = seg["policy"]
-		rate = seg["rate"]
-		seg_days: list[date] = seg["days"]
-		d_s = len(seg_days)
-		basis = seg["billing_basis"]
-
-		base_monthly = _dec(rate["flat_rate_price"]) if basis == "Flat Rate" else _dec(rate["fixed_charge"])
-		if is_transition_cycle:
-			full_cycle_equiv = sum(
-				(base_monthly * _dec(sl["overlap_days"]) / _dec(sl["ordinary_days"]) for sl in ref_slices),
-				Decimal("0"),
-			)
-			ref_days_display = sum(sl["ordinary_days"] for sl in ref_slices)
-		else:
-			full_cycle_equiv = base_monthly
-			ref_days_display = total_cycle_days
-
-		if not is_incomplete_service:
-			if is_transition_cycle:
-				fixed_raw = sum(
-					(base_monthly / _dec(day_to_slice[d]["ordinary_days"]) for d in seg_days),
-					Decimal("0"),
-				)
-				charge_mode = "Transition"
-			else:
-				fixed_raw = full_cycle_equiv * _dec(d_s) / _dec(d_total)
-				charge_mode = "Full Charge" if basis == "Flat Rate" else "Metered"
-		else:
-			inc_policy = policy.get("incomplete_period_policy") or "Full Charge"
-			if inc_policy == "Full Charge":
-				fixed_raw = full_cycle_equiv * _dec(d_s) / _dec(d_total)
-				charge_mode = "Transition" if is_transition_cycle else "Full Charge"
-			elif inc_policy == "Minimum Days Threshold":
-				threshold = cint(policy.get("incomplete_period_threshold_days") or 0)
-				if d_total >= threshold:
-					fixed_raw = full_cycle_equiv * _dec(d_s) / _dec(d_total)
-					charge_mode = "Minimum Days Threshold"
-				else:
-					fixed_raw = Decimal("0")
-					charge_mode = "Below Threshold"
-			elif inc_policy == "Proportional With Full Threshold":
-				threshold = cint(policy.get("incomplete_period_threshold_days") or 0)
-				if d_total >= threshold:
-					fixed_raw = full_cycle_equiv * _dec(d_s) / _dec(d_total)
-					charge_mode = "Full Charge"
-				else:
-					if is_transition_cycle:
-						fixed_raw = sum(
-							(base_monthly / _dec(day_to_slice[d]["ordinary_days"]) for d in seg_days),
-							Decimal("0"),
-						)
-					else:
-						fixed_raw = base_monthly * _dec(d_s) / _dec(total_cycle_days)
-					charge_mode = "Prorate"
-			else:  # Proportional
-				if is_transition_cycle:
-					fixed_raw = sum(
-						(base_monthly / _dec(day_to_slice[d]["ordinary_days"]) for d in seg_days),
-						Decimal("0"),
-					)
-				else:
-					fixed_raw = base_monthly * _dec(d_s) / _dec(total_cycle_days)
-				charge_mode = "Prorate"
-
-		var_raw = Decimal("0")
-		seg_consumption = 0.0
-		if basis == "Metered" and metered_day_count > 0:
-			var_total = _price_metered_consumption(total_m3, rate)
-			var_raw = var_total * _dec(d_s) / _dec(metered_day_count)
-			seg_consumption = float(total_m3)
-			if charge_mode in ("Full Charge", "Transition") and basis == "Metered":
-				charge_mode = "Metered"
-
-		raw_total = fixed_raw + var_raw
-		raw_amounts.append(raw_total)
-
-		st_label = frappe.db.get_value("Service Type", cs_doc.service_type, "service_name") or cs_doc.service_type
-		desc = f"{st_label} - {seg['service_category']} ({rate['rate_name']})"
-		if basis == "Metered":
-			desc = f"{desc} [{float(total_m3):g} m³]"
-		if d_s < total_cycle_days or is_transition_cycle:
-			desc = f"{desc} ({d_s}/{total_cycle_days}d)"
-
-		segment_meta.append(
-			{
-				"description": desc,
-				"contract_service": cs_doc.name,
-				"service_type": cs_doc.service_type,
-				"service_category": seg["service_category"],
-				"billing_basis": basis,
-				"service_rate": rate["name"],
-				"rate_scope": rate["rate_scope"],
-				"policy_revision": policy["name"],
-				"segment_start": str(seg_days[0]),
-				"segment_end": str(seg_days[-1]),
-				"active_days": d_s,
-				"reference_days": ref_days_display,
-				"consumption_m3": seg_consumption,
-				"meter_reading": reading_names[-1] if basis == "Metered" and reading_names else None,
-				"meter_readings": reading_names if basis == "Metered" else [],
-				"allow_discounts": cint(policy.get("allow_discounts")),
-				"charge_mode": charge_mode,
-			}
-		)
-
-	target_service_total = _qround(sum(raw_amounts, Decimal("0")), quantum)
-	reconciled = reconcile_largest_remainder(raw_amounts, target_service_total, quantum)
-	for meta, amt in zip(segment_meta, reconciled):
-		meta["gross_amount"] = amt
-
-	return segment_meta
+	except ServiceRateResolutionError as exc:
+		raise BillingIssueError(exc.code, exc.reason, exc.details, contract_service=exc.contract_service) from exc
 
 
 def _gather_candidate_benefits(contract_doc, cycle_start: date, cycle_end: date) -> list[dict]:
@@ -628,143 +295,6 @@ def _gather_candidate_benefits(contract_doc, cycle_start: date, cycle_end: date)
 	return list(candidates.values())
 
 
-def _service_discount_amounts(lines: list[dict], rules: list[dict], quantum: Decimal) -> list[Decimal]:
-	"""Apply percentages on their common base, then each fixed rule once per service."""
-	gross = [_qround(_dec(line["gross_amount"]), quantum) for line in lines]
-	discounts = [Decimal(0)] * len(lines)
-	groups = {}
-	for i, line in enumerate(lines):
-		if cint(line.get("allow_discounts")) and gross[i] > 0:
-			groups.setdefault(line.get("contract_service") or i, []).append(i)
-
-	service_rules = [r for r in rules if r.get("application_scope") == "Service"]
-	for indices in groups.values():
-		percentages = {i: Decimal(0) for i in indices}
-		fixed = []
-		for rule in service_rules:
-			matching = [i for i in indices if all(
-				not rule.get(field) or rule[field] == lines[i].get(field)
-				for field in ("service_type", "service_category")
-			)]
-			if rule["discount_type"] == "Percentage":
-				for i in matching:
-					percentages[i] += _dec(rule["discount_percentage"])
-			elif matching:
-				fixed.append((matching, rule))
-		raw = [gross[i] * min(percentages[i], 100) / 100 for i in indices]
-		for i, value in zip(indices, reconcile_largest_remainder(raw, sum(raw), quantum)):
-			discounts[i] = value
-
-		# Apply narrowly scoped rules first so a general service rule can use the remaining lines.
-		for matching, rule in sorted(fixed, key=lambda pair: (len(pair[0]), pair[1]["name"])):
-			bases = [gross[i] - discounts[i] for i in matching]
-			base = sum(bases)
-			if base:
-				amount = min(base, _qround(_dec(rule["fixed_amount"]), quantum))
-				parts = [amount * part / base for part in bases]
-				for i, value in zip(matching, reconcile_largest_remainder(parts, amount, quantum)):
-					discounts[i] += value
-	return discounts
-
-
-def compute_discount_totals(
-	service_lines: list[dict],
-	selected_rules: list[dict],
-	quantum: Decimal = Decimal("0.01"),
-) -> dict:
-	"""
-	Execute the exact seven-step discount & rounding pipeline in pure Decimal:
-	  1. Gross service amounts + allow_discounts eligibility flag.
-	  2. Service-scoped discounts (Percentage additive, then Fixed Amount; floored at 0).
-	  3. Net service subtotal.
-	  4. General eligible base (net of allow_discounts == 1 lines).
-	  5. General Percentage discounts on general eligible base.
-	  6. General Fixed Amount discounts on total remaining invoice net (independent of allow_discounts).
-	  7. Final non-negative grand_total >= 0.00.
-	"""
-	line_outputs: list[dict] = []
-	gross_services_total = Decimal("0")
-	service_discounts_total = Decimal("0")
-
-	per_line_discounts = _service_discount_amounts(service_lines, selected_rules, quantum)
-	for line, svc_discount in zip(service_lines, per_line_discounts):
-		gross = _qround(_dec(line["gross_amount"]), quantum)
-		gross_services_total += gross
-		eligible = cint(line.get("allow_discounts")) == 1
-
-		net_line = max(Decimal("0"), gross - svc_discount)
-		service_discounts_total += svc_discount
-		line_outputs.append(
-			{
-				**line,
-				"gross_amount": float(gross),
-				"service_discount_amount": float(svc_discount),
-				"amount": float(net_line),
-				"_net_dec": net_line,
-				"_gross_dec": gross,
-				"_eligible": eligible,
-			}
-		)
-
-	net_services_subtotal = sum((x["_net_dec"] for x in line_outputs), Decimal("0"))
-	general_eligible_base = sum((x["_net_dec"] for x in line_outputs if x["_eligible"]), Decimal("0"))
-
-	gen_pct_rules = [
-		r for r in selected_rules
-		if (r.get("application_scope") or "General") == "General" and r.get("discount_type") == "Percentage"
-	]
-	gen_pct = min(sum((_dec(r.get("discount_percentage")) for r in gen_pct_rules), Decimal("0")), Decimal("100"))
-	gen_pct_amt = min(general_eligible_base, _qround(general_eligible_base * gen_pct / Decimal("100"), quantum))
-	total_after_gen_pct = max(Decimal("0"), net_services_subtotal - gen_pct_amt)
-
-	gen_fixed_rules = [
-		r for r in selected_rules
-		if (r.get("application_scope") or "General") == "General" and r.get("discount_type") == "Fixed Amount"
-	]
-	gen_fixed = sum((_dec(r.get("fixed_amount")) for r in gen_fixed_rules), Decimal("0"))
-	gen_fixed_amt = min(total_after_gen_pct, _qround(gen_fixed, quantum))
-	grand_total = max(Decimal("0"), total_after_gen_pct - gen_fixed_amt)
-
-	has_general_fixed = any(
-		(r.get("application_scope") or "General") == "General" and r.get("discount_type") == "Fixed Amount"
-		for r in selected_rules
-	)
-	applicable_eligible_base = total_after_gen_pct if has_general_fixed else general_eligible_base
-
-	total_discount_applied = gross_services_total - grand_total
-
-	for x in line_outputs:
-		x.pop("_net_dec", None)
-		x.pop("_gross_dec", None)
-		x.pop("_eligible", None)
-
-	return {
-		"items": line_outputs,
-		"gross_services_total": float(gross_services_total),
-		"service_discounts_total": float(service_discounts_total),
-		"net_services_subtotal": float(net_services_subtotal),
-		"general_eligible_base": float(general_eligible_base),
-		"general_pct_discount_amount": float(gen_pct_amt),
-		"general_fixed_discount_amount": float(gen_fixed_amt),
-		"total_discount_applied": float(total_discount_applied),
-		"applicable_eligible_base": applicable_eligible_base,
-		"grand_total": float(grand_total),
-		"selected_rules": [
-			{
-				"name": r["name"],
-				"discount_name": r.get("discount_name"),
-				"application_scope": r.get("application_scope") or "General",
-				"discount_type": r.get("discount_type"),
-				"service_type": r.get("service_type"),
-				"service_category": r.get("service_category"),
-				"discount_percentage": str(_dec(r.get("discount_percentage"))),
-				"fixed_amount": str(_dec(r.get("fixed_amount"))),
-			}
-			for r in selected_rules
-		],
-	}
-
-
 def _select_contract_benefits(
 	service_lines: list[dict],
 	candidates: list[dict],
@@ -802,7 +332,7 @@ def _select_contract_benefits(
 	return selected, compute_discount_totals(service_lines, selected, quantum)
 
 
-def _evaluate_contract_gross_lines(
+def evaluate_contract_gross_lines(
 	contract_doc,
 	cycle_name: str | None,
 	cycle_start: date,
@@ -936,7 +466,7 @@ def evaluate_subscriber_batch(
 				)
 			continue
 		try:
-			lines, active_days_count = _evaluate_contract_gross_lines(
+			lines, active_days_count = evaluate_contract_gross_lines(
 				contract_doc=contract_doc,
 				cycle_name=cycle_name,
 				cycle_start=cycle_start,
@@ -1220,85 +750,99 @@ def execute_cycle_billing(cycle_doc, is_dry_run: bool = True, only_pending: bool
 	count = 0
 	pending_count = 0
 
+	collected_issues: list[dict] = []
+
 	for subscriber in sorted(target_by_subscriber.keys()):
 		target_set = target_by_subscriber[subscriber]
 		if not target_set:
 			continue
 
 		sp_name = f"cycle_sub_{count}_{pending_count}"
-		if not is_dry_run:
-			frappe.db.savepoint(sp_name)
+		batch_issues: list[dict] = []
+		batch_pending = 0
+		batch_count = 0
+		batch_total = Decimal("0")
+
 		try:
-			payloads, sub_issues = evaluate_subscriber_batch(
-				subscriber=subscriber,
-				contract_names=by_subscriber[subscriber],
-				cycle_name=cycle_doc.name,
-				cycle_start=cycle_start,
-				cycle_end=cycle_end,
-				is_transition_cycle=is_transition,
-				previous_cycle_start_day=prev_start_day,
-				billing_basis_filter=basis_filter,
-				target_contract_names=target_set,
-				fiscal_year=cycle_doc.fiscal_year,
-				fiscal_month=cycle_doc.fiscal_month,
-			)
-			for iss in sub_issues:
-				if iss["issue_code"] not in ("NO_BILLABLE_DAYS", "PERIOD_EXCLUDED"):
-					pending_count += 1
-				cycle_doc.append("issues", iss)
-
-			for cname in sorted(payloads.keys()):
-				payload = payloads[cname]
-				if is_dry_run:
-					total_gen += _dec(payload["grand_total"])
-					count += 1
-					continue
-
-				mb = frappe.new_doc("Monthly Bill")
-				mb.service_contract = cname
-				mb.fiscal_year = cycle_doc.fiscal_year
-				mb.fiscal_month = cycle_doc.fiscal_month
-				mb.start_date = cycle_doc.start_date
-				mb.end_date = cycle_doc.end_date
-				mb.billing_cycle = cycle_doc.name
-				mb.posting_date = cycle_doc.posting_date
-				mb.flags._precomputed_payload = payload
-				mb.insert(ignore_permissions=True)
-				mb.submit()
-				total_gen += _dec(mb.grand_total)
-				count += 1
-
-			if not is_dry_run:
-				frappe.db.release_savepoint(sp_name)
+			if is_dry_run:
+				payloads, sub_issues = evaluate_subscriber_batch(
+					subscriber=subscriber,
+					contract_names=by_subscriber[subscriber],
+					cycle_name=cycle_doc.name,
+					cycle_start=cycle_start,
+					cycle_end=cycle_end,
+					is_transition_cycle=is_transition,
+					previous_cycle_start_day=prev_start_day,
+					billing_basis_filter=basis_filter,
+					target_contract_names=target_set,
+					fiscal_year=cycle_doc.fiscal_year,
+					fiscal_month=cycle_doc.fiscal_month,
+				)
+				for iss in sub_issues:
+					if iss["issue_code"] not in ("NO_BILLABLE_DAYS", "PERIOD_EXCLUDED"):
+						batch_pending += 1
+					batch_issues.append(iss)
+				for cname in sorted(payloads.keys()):
+					batch_total += _dec(payloads[cname]["grand_total"])
+					batch_count += 1
+			else:
+				with isolated_savepoint(sp_name):
+					payloads, sub_issues = evaluate_subscriber_batch(
+						subscriber=subscriber,
+						contract_names=by_subscriber[subscriber],
+						cycle_name=cycle_doc.name,
+						cycle_start=cycle_start,
+						cycle_end=cycle_end,
+						is_transition_cycle=is_transition,
+						previous_cycle_start_day=prev_start_day,
+						billing_basis_filter=basis_filter,
+						target_contract_names=target_set,
+						fiscal_year=cycle_doc.fiscal_year,
+						fiscal_month=cycle_doc.fiscal_month,
+					)
+					for iss in sub_issues:
+						if iss["issue_code"] not in ("NO_BILLABLE_DAYS", "PERIOD_EXCLUDED"):
+							batch_pending += 1
+						batch_issues.append(iss)
+					for cname in sorted(payloads.keys()):
+						payload = payloads[cname]
+						mb = frappe.new_doc("Monthly Bill")
+						mb.service_contract = cname
+						mb.fiscal_year = cycle_doc.fiscal_year
+						mb.fiscal_month = cycle_doc.fiscal_month
+						mb.start_date = cycle_doc.start_date
+						mb.end_date = cycle_doc.end_date
+						mb.billing_cycle = cycle_doc.name
+						mb.posting_date = cycle_doc.posting_date
+						mb.flags._precomputed_payload = payload
+						mb.insert(ignore_permissions=True)
+						mb.submit()
+						batch_total += _dec(mb.grand_total)
+						batch_count += 1
 		except Exception as exc:
-			if not is_dry_run:
-				frappe.db.rollback(save_point=sp_name)
+			# Savepoint already rolled back DB and discarded any in-memory callbacks/events.
 			pending_count += len(target_set)
 			for cname in sorted(target_set):
-				cycle_doc.append(
-					"issues",
+				collected_issues.append(
 					{
 						"service_contract": cname,
 						"issue_code": "EXECUTION_ERROR",
 						"reason": _("Execution Error"),
 						"details": str(exc),
-					},
+					}
 				)
-
-	if is_dry_run:
-		cycle_doc.save(ignore_permissions=True)
-	else:
-		# Persist updated diagnostic issues table on submitted Billing Cycle cleanly
-		frappe.db.delete("Billing Cycle Issue", {"parent": cycle_doc.name, "parenttype": "Billing Cycle"})
-		for idx, iss in enumerate(cycle_doc.issues or [], start=1):
-			iss.parent = cycle_doc.name
-			iss.parenttype = "Billing Cycle"
-			iss.parentfield = "issues"
-			iss.idx = idx
-			iss.db_insert()
+		else:
+			# Publish accumulators only after the subscriber's savepoint succeeded completely.
+			total_gen += batch_total
+			count += batch_count
+			pending_count += batch_pending
+			# A fully inactive period is resolved. Keep its explanation available
+			# to individual projections without recording a cycle incident.
+			collected_issues.extend(iss for iss in batch_issues if iss["issue_code"] != "NO_BILLABLE_DAYS")
 
 	return {
 		"total_gen": float(total_gen),
 		"count": count,
 		"pending_count": pending_count,
+		"issues": collected_issues,
 	}

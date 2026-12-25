@@ -14,10 +14,11 @@ from frappe.utils import cint, getdate
 from qota.common.dates import local_today
 from qota.common.money import to_decimal
 from qota.treasury.doctype.treasury_settings.treasury_settings import is_treasury_enabled
-from qota.treasury.fund_advance_policy import calculate_fund_advance_capacity
+from qota.treasury.doctype.fund_advance.fund_advance import calculate_fund_advance_capacity
 from qota.treasury.report.common import (
 	ACCOUNT,
 	ADVANCE,
+	BANK_ACCOUNT,
 	CYCLE,
 	ITEM,
 	LEDGER,
@@ -36,8 +37,6 @@ from qota.treasury.report.common import (
 	visible_containers,
 )
 
-_VERIFICATION = "Payment Verification"
-
 
 def _labels():
 	return {
@@ -47,15 +46,12 @@ def _labels():
 		"available_bank_accounts": _("Bank Accounts"),
 		"reserved_for_transfers": _("Reserved for Transfers"),
 		"pending_advances": _("Advances Pending Settlement"),
-		"reserved_cash": _("Cash in Custody"),
 		"pending_shortages": _("Shortages"),
 		"pending_surpluses": _("Surpluses"),
 		"pending_transfers": _("Pending Transfers"),
 		"open_sessions": _("Open Sessions"),
-		"pending_verifications": _("Payment Verifications"),
 		"overdue_advances": _("Overdue Fund Advances"),
 		"impaired_reserves": _("Insufficiently Backed Reserves"),
-		"pending_verification_amount": _("Pending Verification Amount"),
 		"overdue_advance_count": _("Overdue Advances"),
 	}
 
@@ -84,20 +80,22 @@ def get_treasury_monitor():
 	]
 	if frappe.has_permission(LEDGER, "read"):
 		balances = read_container_balances(cycle.name, containers)
-		for field, account_type in (
-			("available_collection_points", POINT),
-			("available_main_cash", "Main Cash"),
-			("available_bank_accounts", "Bank"),
+		for field, ctype, account_type in (
+			("available_collection_points", POINT, POINT),
+			("available_main_cash", ACCOUNT, "Main Cash"),
+			("available_bank_accounts", BANK_ACCOUNT, BANK_ACCOUNT),
 		):
-			if containers[POINT if account_type == POINT else ACCOUNT]:
+			if containers[ctype]:
 				metrics[field] = sum(
-					(row.available_balance for row in balances if row.account_type == account_type), ZERO
+					(
+						row.available_balance
+						for row in balances
+						if row.container_type == ctype and row.account_type == account_type
+					),
+					ZERO,
 				)
 		metrics["total_available"] = sum(metrics.values(), ZERO)
 		metrics["reserved_for_transfers"] = sum((row.transfer_reserved for row in balances), ZERO)
-		metrics["reserved_cash"] = sum(
-			(row.verification_reserved + row.custodial_reserved for row in balances), ZERO
-		)
 		metrics["impaired_reserves"] = sum((row.impaired_reserve for row in balances), ZERO)
 
 	if frappe.has_permission(TRANSFER, "read"):
@@ -155,9 +153,6 @@ def get_treasury_monitor():
 				containers,
 			)
 		)
-	if frappe.has_permission(_VERIFICATION, "read"):
-		count, amount = _pending_verifications(cycle.name, containers, quantum)
-		metrics.update(pending_verifications=count, pending_verification_amount=amount)
 
 	return {
 		"enablement_cycle": cycle.name,
@@ -222,65 +217,3 @@ def _cash_origin_capacity(containers, outstanding, advance_counts, quantum):
 				"over_limit": complete and pending > limit, "no_capacity": complete and not remaining,
 			})
 	return rows
-
-
-def _pending_verifications(cycle, containers, quantum):
-	verifications = read_rows(
-		_VERIFICATION,
-		[
-			"name",
-			"collection_point",
-			"cash_session",
-			"treasury_account",
-			"non_cash_amount",
-			"non_cash_breakdown_json",
-		],
-		{"status": "Pending", "cash_session": ["is", "set"]},
-	)
-	names = {row.cash_session for row in verifications if row.get("cash_session")}
-	if not names:
-		return 0, ZERO
-
-	# Session headers identify the cycle of the authorized verification. The
-	# query reads only its immutable context and returns no session data.
-	sessions = {
-		row.name: row.collection_point
-		for row in frappe.get_all(
-			SESSION,
-			fields=["name", "collection_point"],
-			filters={"name": ["in", list(names)], "enablement_cycle": cycle},
-		)
-	}
-	count, amount = 0, ZERO
-	for row in verifications:
-		point = sessions.get(row.cash_session)
-		if not point or point != row.collection_point:
-			continue
-		point_visible = point in containers[POINT]
-		visible_amount = _visible_verification_amount(row, containers[ACCOUNT], point_visible, quantum)
-		if visible_amount > ZERO:
-			amount += visible_amount
-			count += 1
-	return count, amount
-
-
-def _visible_verification_amount(row, accounts, point_visible, quantum):
-	try:
-		lines = json.loads(row.non_cash_breakdown_json or "[]")
-	except (TypeError, ValueError):
-		return ZERO
-	if not isinstance(lines, list):
-		return ZERO
-	if not lines:
-		if row.treasury_account in accounts or (point_visible and not row.treasury_account):
-			return to_decimal(row.non_cash_amount, quantum)
-		return ZERO
-
-	total = ZERO
-	for line in lines:
-		if not isinstance(line, dict):
-			continue
-		destination = line.get("destination_account")
-		if destination in accounts or (point_visible and not destination):
-			total += to_decimal(line.get("amount"), quantum)
-	return total

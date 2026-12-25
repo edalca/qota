@@ -49,7 +49,8 @@ function open_ordinary_closure_dialog(frm) {
 						},
 						{
 							fieldname: "denomination_type",
-							fieldtype: "Data",
+							fieldtype: "Select",
+							options: "Bill\nCoin",
 							label: __("Type"),
 							in_list_view: 1,
 							read_only: 1,

@@ -17,26 +17,19 @@ from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import (
 	reverse_advance_movements_for_reference,
 )
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
-	assert_no_pending_contract_payment_verification,
-	clear_and_delete_debt,
 	make_debt_ledger_entry,
+	void_unsettled_debt_for_source,
 )
 from qota.collections.doctype.payment_receipt.payment_receipt import get_receipt_tender_breakdown
 from qota.common.dates import local_today
-from qota.common.money import get_currency_quantum, to_decimal
+from qota.billing.doctype.billing_settings.billing_settings import get_currency_quantum
+from qota.common.money import to_decimal
+from qota.common.transactions import block_document_rename, block_finalized_document_trash
+from qota.treasury.doctype.cash_session.cash_session import assert_cash_session_not_closed
 
 
 def _assert_cash_session_not_closed(cash_session: str | None) -> None:
-	"""Enforce closed cash session immutability boundary unconditionally (even for administrators)."""
-	if not cash_session or not frappe.db.exists("DocType", "Cash Session"):
-		return
-	cs_status = frappe.db.get_value("Cash Session", cash_session, "status")
-	if cs_status == "Closed":
-		frappe.throw(
-			_(
-				"Cash Session {0} is Closed. Financial adjustments affecting closed cash sessions are prohibited."
-			).format(cash_session)
-		)
+	assert_cash_session_not_closed(cash_session)
 
 
 class PaymentReceiptAdjustment(Document):
@@ -73,7 +66,9 @@ class PaymentReceiptAdjustment(Document):
 	def _lock_receipt_contract(self):
 		contract = frappe.db.get_value("Payment Receipt", self.payment_receipt, "service_contract")
 		if contract:
-			return frappe.db.get_value("Service Contract", contract, "status", for_update=True)
+			status = frappe.db.get_value("Service Contract", contract, "status", for_update=True)
+			frappe.db.get_value("Payment Receipt", self.payment_receipt, "name", for_update=True)
+			return status
 
 	def before_insert(self):
 		if self.payment_receipt:
@@ -107,7 +102,7 @@ class PaymentReceiptAdjustment(Document):
 		fields.extend(
 			field for field in (
 				"net_cash_retained", "cash_session", "mode_of_payment", "settlement_snapshot",
-				"cash_portion_total", "non_cash_portion_total", "custodial_portion_total", "surplus_retained_amount",
+				"cash_portion_total", "non_cash_portion_total", "surplus_retained_amount",
 			)
 			if pr_meta.has_field(field)
 		)
@@ -127,11 +122,6 @@ class PaymentReceiptAdjustment(Document):
 		self.subscriber = pr.subscriber
 		self.cash_session = pr.get("cash_session")
 		_assert_cash_session_not_closed(self.cash_session)
-		assert_no_pending_contract_payment_verification(
-			self.service_contract,
-			operation_label=_("Payment Receipt Adjustment"),
-			for_update=submitting,
-		)
 
 		# Prevent duplicate active adjustments for the same Payment Receipt
 		dup = frappe.db.get_value(
@@ -222,15 +212,10 @@ class PaymentReceiptAdjustment(Document):
 		sc_status = frappe.db.get_value("Service Contract", self.service_contract, "status")
 		if sc_status == "Closed":
 			frappe.throw(_("Cannot cancel Payment Receipt Adjustment on a Closed Service Contract."))
-		assert_no_pending_contract_payment_verification(
-			self.service_contract,
-			operation_label=_("Payment Receipt Adjustment Cancellation"),
-			for_update=True,
-		)
 
 	def on_cancel(self) -> None:
 		if self.adjustment_direction == "Underpayment":
-			clear_and_delete_debt("Payment Receipt Adjustment", self.name)
+			void_unsettled_debt_for_source("Payment Receipt Adjustment", self.name)
 		else:
 			reverse_advance_movements_for_reference(
 				"Payment Receipt Adjustment",
@@ -239,3 +224,9 @@ class PaymentReceiptAdjustment(Document):
 				reason=_("Cancellation of Payment Receipt Adjustment {0}").format(self.name),
 			)
 		self.db_set("status", "Cancelled")
+
+	def before_rename(self, old=None, new=None, merge=False):
+		block_document_rename(self, old, new, merge=merge)
+
+	def on_trash(self):
+		block_finalized_document_trash(self)

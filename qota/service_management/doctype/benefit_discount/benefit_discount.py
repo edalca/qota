@@ -5,6 +5,7 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import formatdate, getdate, now_datetime
+from qota.common.transactions import block_document_rename, block_finalized_document_trash
 
 
 @frappe.whitelist(methods=["POST"])
@@ -122,3 +123,9 @@ class BenefitDiscount(Document):
 		)
 		if prev and (prev.status != self.status or str(prev.effective_to or "") != str(self.effective_to or "")):
 			frappe.throw(_("Use Deactivate Benefit Discount to modify status or Effective To after submit."))
+
+	def before_rename(self, old=None, new=None, merge=False):
+		block_document_rename(self, old, new, merge=merge)
+
+	def on_trash(self):
+		block_finalized_document_trash(self)

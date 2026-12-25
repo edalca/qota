@@ -14,18 +14,22 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, getdate
 
+from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import validate_movement_time
 from qota.common.dates import local_now, local_today
 from qota.common.money import to_decimal
 from qota.treasury.doctype.cash_count_denomination.cash_count_denomination import (
 	CASH_COUNT_WRITE_AUTH,
 )
-from qota.treasury.doctype.collection_point.collection_point import (
+from qota.collections.doctype.bank_account.bank_account import lock_bank_accounts
+from qota.collections.doctype.collection_point.collection_point import (
+	get_operator_accessible_points,
 	lock_and_validate_point_access,
 	lock_collection_points,
 )
-from qota.treasury.doctype.collection_user.collection_user import (
+from qota.collections.doctype.collection_user.collection_user import (
 	get_collection_user_for_user,
 	lock_collection_users,
+	set_open_collection_point,
 )
 from qota.treasury.doctype.currency_denomination.currency_denomination import (
 	get_active_denominations,
@@ -33,13 +37,16 @@ from qota.treasury.doctype.currency_denomination.currency_denomination import (
 	validate_and_compute_denomination_rows,
 )
 from qota.treasury.doctype.treasury_account.treasury_account import lock_treasury_accounts
+from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import lock_enablement_transition
 from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import (
 	get_container_balances,
 	record_treasury_movement,
+	summarize_session_cash_movements,
 )
 from qota.treasury.doctype.treasury_period_lock.treasury_period_lock import assert_period_open
 from qota.treasury.doctype.treasury_reconciliation_item.treasury_reconciliation_item import (
 	create_reconciliation_item,
+	get_reconciliation_items_summary,
 )
 from qota.treasury.doctype.treasury_settings.treasury_settings import (
 	assert_active_cycle_currency,
@@ -47,7 +54,8 @@ from qota.treasury.doctype.treasury_settings.treasury_settings import (
 	get_cash_count_mode,
 	is_treasury_enabled,
 )
-from qota.treasury.naming import next_treasury_document_name
+from qota.common.naming import next_document_name
+from qota.common.transactions import DocumentWithProtectedChildren, block_document_rename, block_finalized_document_trash, validate_child_row_provenance
 
 _SESSION_OPENING_AUTH = object()
 EXCEPTIONAL_CLOSURE_EXEC_AUTH = object()
@@ -89,6 +97,20 @@ def is_session_valid_for_current_day(opened_at) -> bool:
 	if not opened_at:
 		return False
 	return getdate(opened_at) == local_today()
+
+
+def assert_cash_session_not_closed(cash_session: str | None) -> None:
+	"""Owner immutability guard blocking financial adjustments affecting a Closed Cash Session."""
+	sname = (cash_session or "").strip()
+	if not sname:
+		return
+	cs_status = frappe.db.get_value("Cash Session", sname, "status")
+	if cs_status == "Closed":
+		frappe.throw(
+			_(
+				"Cash Session {0} is Closed. Financial adjustments affecting closed cash sessions are prohibited."
+			).format(sname)
+		)
 
 
 def _parse_nonnegative_decimal(value, quantum: Decimal, field_label: str) -> Decimal:
@@ -147,24 +169,12 @@ def _serialize_balances(balances: dict) -> dict:
 
 
 def assert_no_pending_session_transfers(session_name: str) -> None:
-	"""Check both indexed session links under the Collection Point and session locks."""
-	if not frappe.db.exists("DocType", "Treasury Transfer"):
+	"""Delegate transfer session-closure validation to owning participants via doc_events."""
+	sname = (session_name or "").strip()
+	if not sname:
 		return
-	for field in ("origin_session", "destination_session"):
-		pending = frappe.db.sql(
-			f"""
-			SELECT name FROM `tabTreasury Transfer`
-			WHERE {field} = %s AND docstatus = 1 AND status = 'Pending Receipt'
-			ORDER BY name ASC LIMIT 1 LOCK IN SHARE MODE
-			""",
-			(session_name,),
-		)
-		if pending:
-			frappe.throw(
-				_("Cannot close Cash Session {0} while Treasury Transfer {1} is Pending Receipt.").format(
-					session_name, pending[0][0]
-				)
-			)
+	probe = frappe.get_doc({"doctype": "Cash Session", "name": sname})
+	probe.run_method("validate_session_closure", session_name=sname)
 
 
 def _assert_no_other_open_session(
@@ -235,9 +245,9 @@ def _assert_no_other_open_session(
 		)
 
 
-class CashSession(Document):
+class CashSession(DocumentWithProtectedChildren):
 	def autoname(self) -> None:
-		self.name = next_treasury_document_name(self)
+		self.name = next_document_name(self)
 
 	def db_insert(self, *args, **kwargs):
 		if self.flags.get("session_opening_auth") is not _SESSION_OPENING_AUTH:
@@ -250,6 +260,7 @@ class CashSession(Document):
 		return super().db_insert(*args, **kwargs)
 
 	def check_if_latest(self):
+		lock_enablement_transition(shared=True)
 		if not self.is_new() and cint(frappe.db.get_value(self.doctype, self.name, "docstatus")) == 0:
 			lock_and_validate_point_access(
 				self.collection_point,
@@ -262,7 +273,14 @@ class CashSession(Document):
 				lock_cash_count_denominations(self.opening_denominations)
 		return super().check_if_latest()
 
+	def load_from_db(self):
+		if self.flags.for_update:
+			lock_enablement_transition(shared=True)
+		return super().load_from_db()
+
 	def validate(self) -> None:
+		validate_child_row_provenance(self, 'opening_denominations', 'Cash Count Denomination', frozen=self.docstatus in (1, 2))
+		validate_child_row_provenance(self, 'closing_denominations', 'Cash Count Denomination', frozen=self.status == 'Closed')
 		if self.amended_from:
 			frappe.throw(_("Cash Session records cannot be amended."))
 
@@ -289,6 +307,7 @@ class CashSession(Document):
 
 		self._validate_and_prepare_opening(for_update=cint(self.docstatus) == 1)
 		self.status = "Draft"
+		self.non_cash_summary_json = self.closing_snapshot_json = None
 		self.opening_ledger_entry = None
 		self.opening_reconciliation_item = None
 		self.closing_difference = None
@@ -448,9 +467,7 @@ class CashSession(Document):
 			},
 			update_modified=True,
 		)
-		frappe.get_doc("Collection User", self.collection_user, for_update=True).db_set(
-			"open_collection_point", self.collection_point, update_modified=False,
-		)
+		set_open_collection_point(self.collection_user, self.collection_point)
 
 	def db_update(self):
 		if not self.is_new():
@@ -477,6 +494,7 @@ class CashSession(Document):
 		frappe.throw(_("Submitted Cash Session records cannot be cancelled."), frappe.PermissionError)
 
 	def on_trash(self) -> None:
+		block_finalized_document_trash(self)
 		prev = frappe.db.get_value(
 			"Cash Session",
 			self.name,
@@ -509,6 +527,9 @@ class CashSession(Document):
 
 		active_cycle = assert_treasury_enabled(lock_mode="SHARE")
 		assert_active_cycle_currency(active_cycle)
+		if self.flags.session_effective_opening:
+			opened = self.flags.session_effective_opening
+			validate_movement_time(active_cycle, "Collection Point", self.collection_point, getdate(opened), effective_at=opened)
 		if self.enablement_cycle and self.enablement_cycle != active_cycle["name"]:
 			frappe.throw(
 				_(
@@ -603,6 +624,13 @@ class CashSession(Document):
 			"opening_difference": diff_dec,
 		}
 
+	def before_rename(self, old=None, new=None, merge=False):
+		block_document_rename(self, old, new, merge=merge)
+
+	def before_update_after_submit(self):
+		validate_child_row_provenance(self, 'opening_denominations', 'Cash Count Denomination', frozen=self.docstatus in (1, 2))
+		validate_child_row_provenance(self, 'closing_denominations', 'Cash Count Denomination', frozen=self.status == 'Closed')
+
 
 def parse_denominations_payload(raw_payload, label: str = "Denominations") -> list[dict]:
 	if raw_payload is None or raw_payload == "":
@@ -624,97 +652,79 @@ def parse_denominations_payload(raw_payload, label: str = "Denominations") -> li
 	return normalized
 
 
-def _summarize_session_movements_and_receipts(session_name: str, quantum: Decimal, zero: Decimal) -> tuple[dict, dict, dict]:
-	"""Summarize physical cash movements and informational non-cash receipts for closing snapshot."""
-	tle_rows = frappe.db.sql(
-		"""
-		SELECT physical_delta, movement_type
-		FROM `tabTreasury Ledger Entry`
-		WHERE cash_session = %s
-			AND movement_category != 'Session Difference'
-		LOCK IN SHARE MODE
-		""",
-		(session_name,),
-		as_dict=True,
+def sync_open_session_non_cash_summary(session_name: str, summary=None, *, receipt=None) -> None:
+	"""Owner projection update for informational non-cash receipts on an Open Cash Session.
+
+	Physical cash custody and reconciliation counts are strictly unaffected by non-cash payments;
+	closed sessions are immutable and ignore any post-closure informational refresh.
+	"""
+	sname = (session_name or "").strip()
+	from qota.common.transactions import assert_execution_capability
+
+	if not receipt or receipt.doctype != "Payment Receipt" or receipt.cash_session != sname:
+		raise frappe.PermissionError
+	action = "submit" if cint(receipt.docstatus) == 1 else "cancel"
+	cap = assert_execution_capability(receipt, action=action, operation=f"{action}_payment_receipt")
+	cap.consume_effect("Cash Session", (sname, summary))
+	row = frappe.db.get_value(
+		"Cash Session",
+		sname,
+		["docstatus", "status"],
+		as_dict=True, for_update=True,
 	)
-	inflows = zero
-	outflows = zero
-	detail_by_movement = {
-		"Transfer In": "transfer_inflows",
-		"Transfer Out": "transfer_outflows",
-		"Fund Advance Disbursement": "fund_advance_disbursements",
-		"Fund Advance Reversal": "fund_advance_reversals",
-		"Fund Settlement Return": "fund_settlement_returns",
-		"Fund Settlement Return Reversal": "fund_settlement_return_reversals",
+	if not row or cint(row.docstatus) != 1 or row.status != "Open":
+		return
+	payload = {
+		"total_amount": str(summary.get("total_amount", "0")),
+		"by_method": [
+			{
+				"payment_method": str(entry.get("payment_method") or ""),
+				"amount": str(entry.get("amount") or "0"),
+			}
+			for entry in (summary.get("by_method") or [])
+			if isinstance(entry, dict) and entry.get("payment_method")
+		],
 	}
-	movement_totals = dict.fromkeys(detail_by_movement.values(), zero)
-	for row in tle_rows:
-		delta = to_decimal(row["physical_delta"], quantum)
-		if delta > zero:
-			inflows = (inflows + delta).quantize(quantum)
-		elif delta < zero:
-			outflows = (outflows + abs(delta)).quantize(quantum)
-		if detail := detail_by_movement.get(row.movement_type):
-			# The existing transfer output is a magnitude. The four new advance
-			# and settlement amounts preserve their physical ledger signs.
-			movement_totals[detail] += -delta if row.movement_type == "Transfer Out" else delta
+	# Derived state only. Never invalidate a concurrent closing snapshot.
+	frappe.db.sql(
+		"""UPDATE `tabCash Session` SET non_cash_summary_json = %s
+		   WHERE name = %s AND docstatus = 1 AND status = 'Open'""",
+		(json.dumps(payload, sort_keys=True), sname),
+	)
+	frappe.clear_document_cache("Cash Session", sname)
 
-	non_cash_total = zero
-	by_method: list[dict] = []
-	pending_verif_count = 0
-	pending_verif_total = zero
 
-	if frappe.db.exists("DocType", "Payment Receipt Payment"):
-		method_rows = frappe.db.sql(
-			"""
-			SELECT prp.payment_method, COALESCE(SUM(prp.amount), 0) AS total_amount
-			FROM `tabPayment Receipt Payment` prp
-			INNER JOIN `tabPayment Receipt` pr ON pr.name = prp.parent
-			WHERE pr.cash_session = %s
-				AND pr.docstatus = 1
-				AND prp.payment_method NOT IN ('Cash', 'Custodial Reapplication')
-			GROUP BY prp.payment_method
-			ORDER BY prp.payment_method ASC
-			""",
-			(session_name,),
-			as_dict=True,
-		)
-		for mrow in method_rows:
-			m_amt = to_decimal(mrow["total_amount"], quantum)
-			if m_amt > zero:
-				non_cash_total = (non_cash_total + m_amt).quantize(quantum)
-				by_method.append(
-					{
-						"payment_method": mrow["payment_method"],
-						"amount": str(m_amt),
-					}
-				)
+def _read_session_non_cash_summary(raw_json: str | None, quantum: Decimal, zero: Decimal) -> dict:
+	if raw_json:
+		try:
+			parsed = json.loads(raw_json)
+			if isinstance(parsed, dict):
+				total_dec = to_decimal(parsed.get("total_amount"), quantum)
+				methods: list[dict] = []
+				for entry in parsed.get("by_method") or []:
+					if isinstance(entry, dict) and entry.get("payment_method"):
+						amt = to_decimal(entry.get("amount"), quantum)
+						if amt > zero:
+							methods.append(
+								{
+									"payment_method": str(entry["payment_method"]),
+									"amount": str(amt),
+								}
+							)
+				return {"total_amount": str(total_dec), "by_method": methods}
+		except (TypeError, ValueError):
+			pass
+	return {"total_amount": str(zero), "by_method": []}
 
-	if frappe.db.exists("DocType", "Payment Verification"):
-		pv_rows = frappe.db.sql(
-			"""
-			SELECT pv.name, pv.non_cash_amount
-			FROM `tabPayment Verification` pv
-			INNER JOIN `tabPayment Receipt` pr ON pr.name = pv.payment_receipt
-			WHERE pr.cash_session = %s
-				AND pv.status = 'Pending'
-			""",
-			(session_name,),
-			as_dict=True,
-		)
-		pending_verif_count = len(pv_rows)
-		for pv in pv_rows:
-			pending_verif_total = (
-				pending_verif_total + to_decimal(pv["non_cash_amount"], quantum)
-			).quantize(quantum)
 
+def _summarize_session_movements_and_receipts(doc, quantum: Decimal, zero: Decimal) -> tuple[dict, dict, dict]:
+	"""Summarize physical cash movements (from Treasury Ledger Entry) and informational non-cash summary."""
+	cash_flows = summarize_session_cash_movements(doc.name, quantum)
+	info_non_cash = _read_session_non_cash_summary(doc.get("non_cash_summary_json"), quantum, zero)
 	return (
-		{
-			"cash_inflows": str(inflows), "cash_outflows": str(outflows),
-			**{key: str(value) for key, value in movement_totals.items()},
-		},
-		{"total_amount": str(non_cash_total), "by_method": by_method},
-		{"count": pending_verif_count, "total_amount": str(pending_verif_total)},
+		cash_flows,
+		info_non_cash,
+		{"count": 0, "total_amount": str(zero)},
 	)
 
 
@@ -801,6 +811,7 @@ def execute_authorized_session_closure(
 	session_name = (session_name or "").strip()
 	if not session_name:
 		frappe.throw(_("Cash Session name is required."))
+	lock_enablement_transition(shared=True)
 
 	if is_exceptional:
 		if exceptional_auth_token is not EXCEPTIONAL_CLOSURE_EXEC_AUTH:
@@ -1038,31 +1049,10 @@ def execute_authorized_session_closure(
 		for_update=True,
 	)
 
-	session_reconciliation_items = frappe.db.sql(
-		"""
-		SELECT name, item_type, origin_stage, status, original_amount, pending_amount, reason
-		FROM `tabTreasury Reconciliation Item`
-		WHERE name IN (%s, %s)
-		ORDER BY detected_at ASC, name ASC LOCK IN SHARE MODE
-		""",
-		(
-			doc.opening_reconciliation_item or closing_tri_name,
-			closing_tri_name or doc.opening_reconciliation_item,
-		),
-		as_dict=True,
+	serialized_items = get_reconciliation_items_summary(
+		[doc.opening_reconciliation_item, closing_tri_name],
+		quantum,
 	)
-	serialized_items = [
-		{
-			"name": item["name"],
-			"item_type": item["item_type"],
-			"origin_stage": item["origin_stage"],
-			"status": item["status"],
-			"original_amount": str(to_decimal(item["original_amount"], quantum)),
-			"pending_amount": str(to_decimal(item["pending_amount"], quantum)),
-			"reason": item["reason"] or "",
-		}
-		for item in session_reconciliation_items
-	]
 
 	point_name = (
 		frappe.db.get_value("Collection Point", doc.collection_point, "point_name")
@@ -1070,7 +1060,7 @@ def execute_authorized_session_closure(
 	)
 	opening_diff_dec = to_decimal(doc.opening_difference, quantum)
 	cash_flows, info_non_cash, pending_verif = _summarize_session_movements_and_receipts(
-		doc.name, quantum, zero
+		doc, quantum, zero
 	)
 
 	closing_snapshot = {
@@ -1129,7 +1119,7 @@ def execute_authorized_session_closure(
 
 	# Persist closing denomination rows while session is still Open using private child auth token.
 	for idx, row_data in enumerate(denom_rows, start=1):
-		child = frappe.new_doc("Cash Count Denomination")
+		child = doc.append("closing_denominations", {})
 		child.parent = doc.name
 		child.parenttype = "Cash Session"
 		child.parentfield = "closing_denominations"
@@ -1143,7 +1133,8 @@ def execute_authorized_session_closure(
 		child.subtotal = row_data["subtotal"]
 		child.flags.cash_count_write_auth = CASH_COUNT_WRITE_AUTH
 		try:
-			child.db_insert()
+			with doc._child_writes():
+				child.db_insert()
 		finally:
 			child.flags.pop("cash_count_write_auth", None)
 
@@ -1171,9 +1162,7 @@ def execute_authorized_session_closure(
 	# would revisit submitted state and children and coerce currency to floats.
 	doc.update(closing_fields)
 	frappe.db.set_value("Cash Session", doc.name, closing_fields, update_modified=False)
-	frappe.get_doc("Collection User", doc.collection_user, for_update=True).db_set(
-		"open_collection_point", None, update_modified=False,
-	)
+	set_open_collection_point(doc.collection_user, None, expected_current=doc.collection_point)
 
 	return {
 		"name": doc.name,
@@ -1182,6 +1171,8 @@ def execute_authorized_session_closure(
 		"collection_point": doc.collection_point,
 		"collection_user": doc.collection_user,
 		"custodian_user": custodian_user,
+		"currency": doc.currency,
+		"currency_precision": precision,
 		"closed_at": closed_at,
 		"closed_by_user": actor,
 		"is_exceptional_closure": doc.is_exceptional_closure,
@@ -1194,6 +1185,45 @@ def execute_authorized_session_closure(
 		"closing_reconciliation_item": closing_tri_name,
 		"denom_rows": denom_rows,
 	}
+
+
+def bind_exceptional_closure_document(
+	session_name: str,
+	exceptional_closure_name: str,
+	*,
+	auth_token,
+) -> None:
+	"""Attach the submitted Cash Session Exceptional Closure identity to its already-locked closed session."""
+	if auth_token is not EXCEPTIONAL_CLOSURE_EXEC_AUTH:
+		frappe.throw(
+			_("Unauthorized binding of Cash Session Exceptional Closure."),
+			frappe.PermissionError,
+		)
+	row = frappe.db.get_value(
+		"Cash Session",
+		session_name,
+		["name", "status", "is_exceptional_closure", "exceptional_closure", "closing_snapshot_json"],
+		as_dict=True,
+		for_update=True,
+	)
+	if not row or row["status"] != "Closed" or not cint(row["is_exceptional_closure"]):
+		frappe.throw(_("Cash Session {0} is not closed exceptionally.").format(session_name))
+	if row["exceptional_closure"] and row["exceptional_closure"] != exceptional_closure_name:
+		frappe.throw(
+			_("Cash Session {0} is already linked to exceptional closure {1}.").format(
+				session_name, row["exceptional_closure"]
+			)
+		)
+	updates = {"exceptional_closure": exceptional_closure_name}
+	if row.get("closing_snapshot_json"):
+		try:
+			snap = json.loads(row["closing_snapshot_json"])
+			if isinstance(snap, dict) and isinstance(snap.get("closure_audit"), dict):
+				snap["closure_audit"]["exceptional_closure"] = exceptional_closure_name
+				updates["closing_snapshot_json"] = json.dumps(snap, sort_keys=True)
+		except (TypeError, ValueError):
+			pass
+	frappe.db.set_value("Cash Session", session_name, updates, update_modified=False)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -1229,128 +1259,18 @@ def close_session(
 	}
 
 
-@frappe.whitelist(methods=["POST"])
-def close_session_exceptionally(
-	session_name: str,
-	exceptional_closure_reason: str,
-	counted_closing_cash=None,
-	closing_denominations=None,
-	closing_difference_reason: str | None = None,
-	notes: str | None = None,
-) -> dict:
-	"""Execute an exceptional Cash Session closure and record its immutable audit document."""
-	actor = (getattr(frappe.session, "user", None) or "").strip()
-	if not actor or actor == "Guest":
-		frappe.throw(_("Authentication required."), frappe.PermissionError)
-
-	clean_session = (session_name or "").strip()
-	if not clean_session:
-		frappe.throw(_("Cash Session is required."))
-	clean_reason = (exceptional_closure_reason or "").strip()
-	if len(clean_reason) < 5:
-		frappe.throw(_("Exceptional Closure Reason of at least 5 characters is required."))
-
-	frappe.has_permission("Cash Session Exceptional Closure", "create", throw=True)
-	probe = frappe.new_doc("Cash Session Exceptional Closure")
-	probe.owner = actor
-	point_preview = frappe.db.get_value("Cash Session", clean_session, "collection_point")
-	if point_preview:
-		probe.collection_point = point_preview
-	frappe.has_permission("Cash Session Exceptional Closure", "submit", doc=probe, throw=True)
-
-	# Acquire L10 -> L11 -> L15 -> L16 (TLE/TRI) in canonical lock order before L16 (CSEC-).
-	res = execute_authorized_session_closure(
-		session_name=clean_session,
-		counted_closing_cash=counted_closing_cash,
-		closing_denominations=closing_denominations,
-		closing_difference_reason=closing_difference_reason,
-		notes=notes,
-		is_exceptional=True,
-		exceptional_closure_reason=clean_reason,
-		exceptional_closure_doc=None,
-		exceptional_auth_token=EXCEPTIONAL_CLOSURE_EXEC_AUTH,
-	)
-
-	csec = frappe.new_doc("Cash Session Exceptional Closure")
-	csec.owner = actor
-	csec.modified_by = actor
-	csec.docstatus = 1
-	csec.cash_session = res["name"]
-	csec.enablement_cycle = res["enablement_cycle"]
-	csec.collection_point = res["collection_point"]
-	csec.original_collection_user = res["collection_user"]
-	csec.custodian_user = res["custodian_user"]
-	csec.closed_by_user = res["closed_by_user"]
-	csec.effective_at = res["closed_at"]
-	csec.reason = clean_reason
-	csec.closing_count_mode = res["closing_count_mode"]
-	csec.currency = frappe.db.get_value("Cash Session", res["name"], "currency")
-	csec.currency_precision = cint(frappe.db.get_value("Cash Session", res["name"], "currency_precision"))
-	csec.expected_closing_cash = res["expected_closing_cash"]
-	csec.counted_closing_cash = res["counted_closing_cash"]
-	csec.closing_difference = res["closing_difference"]
-	csec.closing_difference_reason = (closing_difference_reason or "").strip() or None
-	csec.closing_ledger_entry = res["closing_ledger_entry"]
-	csec.closing_reconciliation_item = res["closing_reconciliation_item"]
-	csec.notes = (notes or "").strip() or None
-	csec.set_new_name()
-	csec.db_insert()
-
-	for idx, row_data in enumerate(res["denom_rows"], start=1):
-		child = frappe.new_doc("Cash Count Denomination")
-		child.parent = csec.name
-		child.parenttype = "Cash Session Exceptional Closure"
-		child.parentfield = "closing_denominations"
-		child.idx = idx
-		child.docstatus = 1
-		child.count_stage = "Closing"
-		child.denomination = row_data["denomination"]
-		child.denomination_type = row_data["denomination_type"]
-		child.denomination_value = row_data["denomination_value"]
-		child.quantity = row_data["quantity"]
-		child.subtotal = row_data["subtotal"]
-		child.flags.cash_count_write_auth = CASH_COUNT_WRITE_AUTH
-		try:
-			child.db_insert()
-		finally:
-			child.flags.pop("cash_count_write_auth", None)
-
-	snap_str = frappe.db.get_value("Cash Session", res["name"], "closing_snapshot_json")
-	snap_updates = {"exceptional_closure": csec.name}
-	if snap_str:
-		snap_obj = json.loads(snap_str)
-		if isinstance(snap_obj.get("closure_audit"), dict):
-			snap_obj["closure_audit"]["exceptional_closure"] = csec.name
-			snap_updates["closing_snapshot_json"] = json.dumps(snap_obj, sort_keys=True)
-	frappe.db.set_value("Cash Session", res["name"], snap_updates, update_modified=False)
-
-	return {
-		"name": res["name"],
-		"exceptional_closure": csec.name,
-		"status": "Closed",
-		"closed_at": str(res["closed_at"]),
-		"closed_by_user": res["closed_by_user"],
-		"collection_user": res["collection_user"],
-		"is_exceptional_closure": 1,
-		"closing_count_mode": res["closing_count_mode"],
-		"expected_closing_cash": float(res["expected_closing_cash"]),
-		"counted_closing_cash": float(res["counted_closing_cash"]),
-		"closing_difference": float(res["closing_difference"]),
-		"closing_ledger_entry": res["closing_ledger_entry"],
-		"closing_reconciliation_item": res["closing_reconciliation_item"],
-	}
-
-
 def get_and_lock_active_cash_session(
 	collection_point: str | None = None,
 	user: str | None = None,
 	*,
 	require_current_day: bool = True,
 	additional_points: Iterable[str] = (),
+	bank_accounts: Iterable[str] = (),
 	treasury_accounts: Iterable[str] = (),
 	current: bool = False,
 ) -> Document:
 	"""Lock the operator, involved points, session, accounts and active cycle in order."""
+	lock_enablement_transition(shared=True)
 	cu_row = get_collection_user_for_user(user=user, require_enabled=True, for_update=True)
 
 	if collection_point:
@@ -1398,6 +1318,8 @@ def get_and_lock_active_cash_session(
 		)
 	session_name = sessions[0][0]
 	lock_cash_sessions([session_name])
+	if bank_accounts:
+		lock_bank_accounts(bank_accounts)
 	if treasury_accounts:
 		lock_treasury_accounts(treasury_accounts)
 	active_cycle = assert_treasury_enabled(lock_mode="SHARE")
@@ -1487,28 +1409,9 @@ def get_operator_cash_session_status() -> dict:
 		}
 
 	# List enabled Collection Points accessible to this operator that do not currently have an Open session.
-	points = frappe.db.get_all(
-		"Collection Point",
-		filters={"enabled": 1},
-		fields=["name", "point_name", "location", "access_mode"],
-		order_by="name asc",
-	)
+	points = get_operator_accessible_points(cu_row["name"], user=user)
 	available_points: list[dict] = []
 	for pt in points:
-		if not frappe.has_permission("Collection Point", "read", doc=pt["name"], user=user):
-			continue
-		if pt["access_mode"] == "Restricted Access":
-			assigned = frappe.db.exists(
-				"Collection Point Assignment",
-				{
-					"parent": pt["name"],
-					"parenttype": "Collection Point",
-					"parentfield": "assigned_users",
-					"collection_user": cu_row["name"],
-				},
-			)
-			if not assigned:
-				continue
 		other_open = frappe.db.get_value(
 			"Cash Session",
 			{"collection_point": pt["name"], "docstatus": 1, "status": "Open"},
@@ -1569,8 +1472,8 @@ def get_cash_session_opening_context(collection_point: str) -> dict:
 		frappe.throw(_("Authentication required."), frappe.PermissionError)
 	frappe.has_permission("Cash Session", "create", throw=True)
 
-	cu_row, cp_row = lock_and_validate_point_access(collection_point, user=user)
 	active_cycle = assert_treasury_enabled(lock_mode="SHARE")
+	cu_row, cp_row = lock_and_validate_point_access(collection_point, user=user)
 	balances = get_container_balances(
 		container_type="Collection Point",
 		container_name=cp_row["name"],
@@ -1654,3 +1557,112 @@ def get_cash_session_closing_context(session_name: str) -> dict:
 		"can_close_exceptional": bool(can_close_exceptional),
 		"denominations": denominations,
 	}
+
+
+def on_before_treasury_disable_account_locks(doc, method=None) -> None:
+	"""Lock any Open Cash Sessions at canonical level L10 before Bank/Treasury Account locks."""
+	frappe.db.get_values(
+		"Cash Session",
+		filters={"docstatus": 1, "status": "Open"},
+		fieldname="name",
+		order_by="name asc",
+		for_update=True,
+		pluck=True,
+	)
+
+
+def on_treasury_transition_validation(doc, method=None, *, active_cycle_name=None, seal):
+	count = frappe.db.sql(
+		"""SELECT COUNT(*) FROM `tabCash Session`
+		WHERE docstatus = 1 AND status = 'Open'
+		LOCK IN SHARE MODE""",
+	)[0][0]
+	reason = _("Open cash sessions ({0})").format(count)
+	seal.record("Cash Session", ok=not count, reason=reason)
+
+
+def on_collection_point_state_validation(
+	doc, method=None, *, new_assigned: list[str] | None = None
+) -> None:
+	"""Owner gate protecting Open Cash Sessions when a Collection Point is disabled or unassigned."""
+	open_sessions = frappe.db.sql(
+		"""
+		SELECT name, collection_user
+		FROM `tabCash Session`
+		WHERE collection_point = %s
+			AND docstatus = 1
+			AND status = 'Open'
+		ORDER BY name ASC
+		LIMIT 1
+		FOR UPDATE
+		""",
+		(doc.name,),
+		as_dict=True,
+	)
+	if not open_sessions:
+		return
+	session = open_sessions[0]
+	if not cint(doc.enabled):
+		frappe.throw(
+			_("Cannot disable Collection Point {0} while Cash Session {1} is Open.").format(
+				doc.name, session["name"]
+			)
+		)
+	assigned_set = set(new_assigned or ())
+	if doc.access_mode == "Restricted Access" and session["collection_user"] not in assigned_set:
+		frappe.throw(
+			_(
+				"Cannot remove access for Collection User {0} while Cash Session {1} is Open on Collection Point {2}."
+			).format(session["collection_user"], session["name"], doc.name)
+		)
+
+
+def on_collection_point_trash(doc, method=None) -> None:
+	"""Veto deleting a Collection Point referenced by any Cash Session."""
+	rows = frappe.db.sql(
+		"SELECT name FROM `tabCash Session` WHERE collection_point = %s LIMIT 1 LOCK IN SHARE MODE",
+		(doc.name,),
+	)
+	if rows:
+		frappe.throw(
+			_("Cannot delete Collection Point {0} because it is referenced by Cash Session {1}.").format(
+				doc.name, rows[0][0]
+			)
+		)
+
+
+def on_collection_user_disable_validation(doc, method=None) -> None:
+	"""Veto disabling a Collection User while an Open Cash Session exists for that operator."""
+	rows = frappe.db.sql(
+		"""
+		SELECT name
+		FROM `tabCash Session`
+		WHERE collection_user = %s
+			AND docstatus = 1
+			AND status = 'Open'
+		ORDER BY name ASC
+		LIMIT 1
+		FOR UPDATE
+		""",
+		(doc.name,),
+	)
+	if rows:
+		frappe.throw(
+			_("Cannot disable Collection User {0} while Cash Session {1} is Open.").format(
+				doc.name, rows[0][0]
+			)
+		)
+
+
+def on_collection_user_trash(doc, method=None) -> None:
+	"""Veto deleting a Collection User referenced by any Cash Session."""
+	rows = frappe.db.sql(
+		"SELECT name FROM `tabCash Session` WHERE collection_user = %s LIMIT 1 LOCK IN SHARE MODE",
+		(doc.name,),
+	)
+	if rows:
+		frappe.throw(
+			_("Cannot delete Collection User {0} because it is referenced by Cash Session {1}.").format(
+				doc.name, rows[0][0]
+			)
+		)

@@ -25,11 +25,11 @@ qota.treasury.render_monitor = function (root) {
 		const has = (key) => Object.hasOwn(metrics, key);
 		const fragment = document.createDocumentFragment();
 
-		function metric(key, { label = labels[key], isCount, secondary, action, attention } = {}) {
+		function metric(key, { label, isCount, secondary, action, attention } = {}) {
 			if (!has(key)) return null;
 			const node = action ? button(null, action, "tm-metric tm-link") : element("div", "tm-metric");
 			node.append(
-				element("span", "tm-label", label),
+				element("span", "tm-label", label ?? labels[key]),
 				element("strong", "tm-value" + (attention && Number(metrics[key]) > 0 ? " tm-alert" : ""),
 					isCount ? count.format(metrics[key]) : money(metrics[key]))
 			);
@@ -56,21 +56,6 @@ qota.treasury.render_monitor = function (root) {
 				action: list("Treasury Transfer", { ...cycle, status: "Pending Receipt" }),
 			}),
 			metric("open_sessions", { isCount: true, action: list("Cash Session", { ...cycle, status: "Open" }) }),
-			metric("pending_verifications", {
-				isCount: true, attention: true,
-				secondary: Number(metrics.pending_verification_amount) > 0
-					? money(metrics.pending_verification_amount) : null,
-				action: list("Payment Verification", { status: "Pending" }),
-			}),
-			metric("reserved_cash", {
-				action: list("Treasury Ledger Entry", {
-					...cycle,
-					movement_type: ["in", [
-						"Combined Payment Cash Reserve", "Combined Payment Reserve Release", "Combined Rejection Reserve Release",
-						"Receipt Cancellation Custodial Hold", "Custodial Reapplication Release", "Custodial Refund",
-					]],
-				}),
-			}),
 			metric("reserved_for_transfers", {
 				action: has("pending_transfers")
 					? list("Treasury Transfer", { ...cycle, status: "Pending Receipt" })

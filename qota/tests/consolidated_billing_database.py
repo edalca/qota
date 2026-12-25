@@ -9,9 +9,9 @@ import uuid
 import frappe
 from frappe.utils import add_days
 
-from qota.billing.engine import _evaluate_contract_gross_lines
+from qota.billing.engine import evaluate_contract_gross_lines, execute_cycle_billing
 from qota.billing.periods import BillingIssueError, ContractPeriodEvidence, billing_period
-from qota.billing.doctype.billing_settings.billing_settings import (
+from qota.billing.doctype.billing_cycle.billing_cycle import (
 	change_cycle_start_day,
 	preview_cycle_start_day_change,
 )
@@ -22,10 +22,10 @@ from qota.billing.utils import (
 	get_monthly_billing_breakdown,
 )
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
-	clear_and_delete_debt,
 	make_debt_ledger_entry,
+	void_unsettled_debt_for_source,
 )
-from qota.service_management.doctype.service_contract.service_contract import terminate_service
+from qota.service_management.doctype.contract_service.contract_service import terminate_service
 from qota.service_management.doctype.contract_service.contract_service import (
 	activate_service,
 	change_service_plan,
@@ -44,12 +44,14 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		self.seq = 0
 		frappe.set_user("Administrator")
 		frappe.db.rollback()
+		self.reason = frappe.get_doc({
+			"doctype": "Suspension Reason", "reason_name": f"Request {self.tag}", "enabled": 1,
+		}).insert().name
 		self.stack = ExitStack()
 		self.stack.enter_context(patch.object(frappe.db, "commit", lambda: None))
 		for module in (
 			"qota.billing.doctype.billing_cycle.billing_cycle",
 			"qota.billing.doctype.monthly_bill.monthly_bill",
-			"qota.billing.utils",
 		):
 			self.stack.enter_context(patch(f"{module}.today", side_effect=_fake_today))
 
@@ -132,6 +134,7 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 				"service_name": f"{label} {self.tag} {self._next_num()}",
 				"is_active": 1,
 				"allowed_billing_modalities": modalities,
+				"allowed_reasons": [{"administrative_reason": self.reason}],
 				"requires_connection_charge": requires_connection_charge,
 				"allow_discounts": allow_discounts,
 				"incomplete_period_policy": incomplete_policy,
@@ -305,7 +308,7 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		with self.assertRaises(frappe.ValidationError):
 			dle.save()
 		dle.reload()
-		with self.assertRaises(frappe.ValidationError):
+		with self.assertRaises(frappe.PermissionError):
 			dle.delete()
 
 		# Partial receipts follow the configured collections policy.
@@ -332,9 +335,9 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		self.assertEqual(dle.status, "Partially Paid")
 		self.assertEqual(frappe.db.get_value("Service Charge", fine.name, "status"), "Partially Paid")
 
-		# Cancelling fine with payment must block via clear_and_delete_debt
+		# Cancelling fine with payment must block via void_unsettled_debt_for_source
 		with self.assertRaises(frappe.ValidationError):
-			clear_and_delete_debt("Service Charge", fine.name)
+			void_unsettled_debt_for_source("Service Charge", fine.name)
 
 	def test_02_cycle_lock_transition_and_reading_window_zero_guard(self):
 		self._isolate_cycle_timeline()
@@ -585,17 +588,67 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		self.assertTrue(evidence.classify(billing_period(*old)).get("issue"))
 		self.assertFalse(evidence.classify(billing_period(*current)).get("issue"))
 		with self.assertRaises(BillingIssueError):
-			_evaluate_contract_gross_lines(contract, None, *old, False, None)
-		lines, days = _evaluate_contract_gross_lines(contract, None, *current, False, None)
+			evaluate_contract_gross_lines(contract, None, *old, False, None)
+		lines, days = evaluate_contract_gross_lines(contract, None, *current, False, None)
 		self.assertEqual(days, 31)
 		self.assertEqual(len(lines), 1)
 		self.assertEqual(lines[0]["service_rate"], rate.name)
-		suspend_service(service.name, "2026-04-01", "Subscriber Request")
+		suspend_service(service.name, "2026-04-01", "Administrative", administrative_reason=self.reason)
 		service.reload()
 		self.assertEqual(service.status, "Suspended")
 		self.assertEqual(service.plan_history[-2].effective_to, date(2026, 3, 31))
 		self.assertEqual(service.plan_history[-3].effective_to, date(2026, 2, 28))
 		self.assertEqual(service.has_ambiguous_history, 1)
+
+	def test_diagnostics_persist_only_on_writable_drafts(self):
+		self._isolate_cycle_timeline()
+		cycle = frappe.get_doc({
+			"doctype": "Billing Cycle", "fiscal_year": self._ensure_billing_year(2026),
+			"fiscal_month": "October", "billing_basis": "All", "start_date": "2026-10-01",
+			"end_date": "2026-10-31", "posting_date": "2026-11-10",
+		}).insert()
+		auditor = self._make_user_with_role("Auditor")
+		writer = self._make_user_with_role("Billing Manager")
+		def simulate(*args, **kwargs):
+			return {"issues": [{"issue_code": "MISSING_READING", "reason": "Meter reading required"}]}
+
+		with patch("qota.billing.engine.execute_cycle_billing", side_effect=simulate):
+			frappe.set_user("Guest")
+			with self.assertRaises(frappe.PermissionError):
+				cycle.get_billing_diagnostics()
+			frappe.set_user(auditor)
+			cycle.get_billing_diagnostics()
+			self.assertEqual(len(cycle.issues), 1)
+			self.assertFalse(cycle.reload().issues)
+			frappe.set_user(writer)
+			cycle.get_billing_diagnostics()
+			self.assertEqual(len(cycle.reload().issues), 1)
+			frappe.set_user("Administrator")
+			with patch.object(frappe, "enqueue"):
+				cycle.submit()
+			prior = [row.name for row in cycle.reload().issues]
+			for user in (writer, auditor):
+				frappe.set_user(user)
+				cycle.get_billing_diagnostics()
+				self.assertEqual([row.name for row in cycle.reload().issues], prior)
+
+	def test_full_suspension_is_not_a_cycle_issue(self):
+		service_type = self._make_service_type("Seasonal")
+		category = self._make_category("Seasonal", (service_type, "Flat Rate"))
+		self._make_service_rate(service_type=service_type, service_category=category, flat_rate_price=125)
+		contract = self._make_contract(self._make_subscriber(), self._make_premises(), category)
+		service = self._get_service(contract.name, service_type)
+		suspend_service(service.name, "2026-02-01", "Administrative", administrative_reason=self.reason)
+		cycle = frappe.get_doc({
+			"doctype": "Billing Cycle", "start_date": "2026-02-01", "end_date": "2026-02-28",
+			"fiscal_month": "February", "billing_basis": "All",
+		})
+		result = execute_cycle_billing(cycle, is_dry_run=True)
+		self.assertFalse(any(issue["service_contract"] == contract.name for issue in result["issues"]))
+		self.assertFalse(frappe.db.exists("Monthly Bill", {"service_contract": contract.name}))
+		cycle.docstatus = 1
+		with patch.object(cycle, "save", side_effect=AssertionError("Submitted simulation persisted")):
+			cycle.replace_cycle_issues([], is_dry_run=True)
 
 	def test_04_service_rate_priority_ascending_block_and_a1_a2_cycle_execution(self):
 		self._isolate_cycle_timeline()
@@ -867,7 +920,7 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 			self.assertEqual(bool(out["general_pct_discount_amount"]), name in {c,d,e})
 
 	def test_origin_settlements_installments_and_monetary_precision(self):
-		from qota.common.money import get_currency_quantum
+		from qota.billing.doctype.billing_settings.billing_settings import get_currency_quantum
 		from qota.billing.engine import compute_discount_totals
 		from decimal import Decimal
 		st = self._make_service_type("Origin")
@@ -961,7 +1014,7 @@ class ConsolidatedBillingDatabaseTests(unittest.TestCase):
 		contract = self._make_contract(self._make_subscriber(), self._make_premises(), cat)
 		year = self._ensure_billing_year(2026)
 		frappe.db.set_single_value("Billing Settings", "default_currency", "KWD")
-		with patch("qota.billing.utils.build_contract_bill_payload", return_value={"grand_total": 1.231}):
+		with patch("qota.billing.engine.build_contract_bill_payload", return_value={"grand_total": 1.231}):
 			projection = get_annual_payment_projection(contract.name, year)
 			self.assertEqual(len(projection["periods"]), 12)
 			self.assertEqual(projection["annual_total"], 14.772)

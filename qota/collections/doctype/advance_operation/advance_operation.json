@@ -35,6 +35,7 @@
   "treasury_ledger_entry",
   "reversal_ledger_entry",
   "treasury_account",
+  "bank_account",
   "collection_point",
   "renunciation_sb",
   "no_cash_outflow_acknowledged",
@@ -195,7 +196,7 @@
    "fieldname": "funding_source_type",
    "fieldtype": "Select",
    "label": "Funding Source Type",
-   "options": "\nCollection Point\nTreasury Account"
+   "options": "\nCollection Point\nTreasury Account\nBank Account"
   },
   {
    "depends_on": "eval:doc.operation_type=='Refund' && !!doc.funding_source_type",
@@ -258,6 +259,15 @@
    "label": "Treasury Account",
    "no_copy": 1,
    "options": "Treasury Account",
+   "read_only": 1
+  },
+  {
+   "fieldname": "bank_account",
+   "fieldtype": "Link",
+   "hidden": 1,
+   "label": "Bank Account",
+   "no_copy": 1,
+   "options": "Bank Account",
    "read_only": 1
   },
   {

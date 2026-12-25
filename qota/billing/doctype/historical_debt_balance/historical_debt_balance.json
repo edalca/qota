@@ -1,0 +1,279 @@
+{
+ "name": "Historical Debt Balance",
+ "doctype": "DocType",
+ "module": "Billing",
+ "engine": "InnoDB",
+ "creation": "2026-12-21 00:14:02.669720",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "allow_rename": 0,
+ "fields": [
+  {
+   "fieldname": "service_contract",
+   "fieldtype": "Link",
+   "label": "Service Contract",
+   "options": "Service Contract",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "subscriber",
+   "fieldtype": "Link",
+   "label": "Subscriber",
+   "options": "Subscriber",
+   "read_only": 1,
+   "fetch_from": "service_contract.subscriber"
+  },
+  {
+   "fieldname": "premises",
+   "fieldtype": "Link",
+   "label": "Premises",
+   "options": "Premises",
+   "read_only": 1,
+   "fetch_from": "service_contract.premises"
+  },
+  {
+   "fieldname": "dates_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "posting_date",
+   "fieldtype": "Date",
+   "label": "Posting Date",
+   "default": "Today",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "historical_debt_through_date",
+   "fieldtype": "Date",
+   "label": "Historical Debt Through Date",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "options": "Currency",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "currency_precision",
+   "fieldtype": "Int",
+   "label": "Currency Precision",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "amount_section",
+   "fieldtype": "Section Break",
+   "label": "Historical Debt"
+  },
+  {
+   "fieldname": "use_breakdown",
+   "fieldtype": "Check",
+   "label": "Use Breakdown",
+   "default": "0"
+  },
+  {
+   "fieldname": "items",
+   "fieldtype": "Table",
+   "label": "Items",
+   "options": "Historical Debt Balance Item",
+   "depends_on": "use_breakdown"
+  },
+  {
+   "fieldname": "total_amount",
+   "fieldtype": "Currency",
+   "label": "Total Amount",
+   "options": "currency",
+   "in_list_view": 1,
+   "read_only_depends_on": "eval:doc.use_breakdown"
+  },
+  {
+   "fieldname": "evidence_section",
+   "fieldtype": "Section Break",
+   "label": "Supporting Evidence"
+  },
+  {
+   "fieldname": "justification",
+   "fieldtype": "Small Text",
+   "label": "Justification"
+  },
+  {
+   "fieldname": "document_reference",
+   "fieldtype": "Data",
+   "label": "Document Reference"
+  },
+  {
+   "fieldname": "supporting_document",
+   "fieldtype": "Attach",
+   "label": "Supporting Document",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "supporting_digest",
+   "fieldtype": "Data",
+   "label": "Supporting Digest",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "root_contract",
+   "fieldtype": "Data",
+   "label": "Root Contract",
+   "unique": 1,
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "predecessor_key",
+   "fieldtype": "Data",
+   "label": "Predecessor Key",
+   "unique": 1,
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "label": "Amended From",
+   "options": "Historical Debt Balance",
+   "read_only": 1,
+   "no_copy": 1,
+   "print_hide": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "audit_section",
+   "fieldtype": "Section Break",
+   "label": "Audit",
+   "depends_on": "eval:doc.docstatus>0"
+  },
+  {
+   "fieldname": "submitted_by",
+   "fieldtype": "Link",
+   "label": "Submitted By",
+   "options": "User",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "submitted_at",
+   "fieldtype": "Datetime",
+   "label": "Submitted At",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "cancellation_reason",
+   "fieldtype": "Small Text",
+   "label": "Cancellation Reason",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "cancelled_by",
+   "fieldtype": "Link",
+   "label": "Cancelled By",
+   "options": "User",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "cancelled_at",
+   "fieldtype": "Datetime",
+   "label": "Cancelled At",
+   "read_only": 1,
+   "no_copy": 1
+  }
+ ],
+ "field_order": [
+  "service_contract",
+  "subscriber",
+  "premises",
+  "dates_column",
+  "posting_date",
+  "historical_debt_through_date",
+  "currency",
+  "currency_precision",
+  "amount_section",
+  "use_breakdown",
+  "items",
+  "total_amount",
+  "evidence_section",
+  "justification",
+  "document_reference",
+  "supporting_document",
+  "supporting_digest",
+  "root_contract",
+  "predecessor_key",
+  "amended_from",
+  "audit_section",
+  "submitted_by",
+  "submitted_at",
+  "cancellation_reason",
+  "cancelled_by",
+  "cancelled_at"
+ ],
+ "links": [
+  {
+   "group": "Billing & Collections",
+   "link_doctype": "Debt Ledger Entry",
+   "link_fieldname": "reference_name"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "print": 1,
+   "report": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "submit": 1,
+   "amend": 1,
+   "cancel": 1
+  },
+  {
+   "role": "Billing Manager",
+   "read": 1,
+   "print": 1,
+   "report": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "submit": 1,
+   "amend": 1,
+   "cancel": 1
+  },
+  {
+   "role": "Auditor",
+   "read": 1,
+   "print": 1,
+   "report": 1
+  },
+  {
+   "role": "Collections Manager",
+   "read": 1,
+   "print": 1,
+   "report": 1
+  }
+ ],
+ "actions": [],
+ "states": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "is_submittable": 1,
+ "autoname": "HDB-.YY.-.#####",
+ "track_changes": 1,
+ "make_attachments_public": 0,
+ "modified": "2026-12-21 00:14:02.669720"
+}

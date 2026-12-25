@@ -2,33 +2,59 @@
 # For license information, please see license.txt
 
 from decimal import Decimal, InvalidOperation
+from typing import NamedTuple
 
 import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import add_days, cint, getdate
 
+from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import validate_effective_time
 from qota.common.dates import local_now, local_today
 from qota.common.files import validate_private_supporting_attachment
-from qota.common.money import get_settings_value_current, to_decimal
+from qota.billing.doctype.billing_settings.billing_settings import get_settings_value_current
+from qota.common.money import to_decimal
+from qota.collections.doctype.collection_point.collection_point import lock_collection_points
+from qota.collections.doctype.collection_user.collection_user import lock_collection_users
 from qota.treasury.doctype.cash_session.cash_session import get_and_lock_active_cash_session
-from qota.treasury.doctype.collection_point.collection_point import lock_collection_points
-from qota.treasury.doctype.collection_user.collection_user import lock_collection_users
 from qota.treasury.doctype.treasury_account.treasury_account import (
 	get_authorized_treasury_account,
 	lock_treasury_accounts,
 )
 from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import lock_enablement_transition
 from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import (
+	validate_movement_time,
 	ALLOWED_CONTAINER_TYPES,
-	_P08_POSTING_AUTH,
 	get_container_balances,
-	record_treasury_movement,
+	record_fund_advance_movement,
 )
 from qota.treasury.doctype.treasury_period_lock.treasury_period_lock import assert_period_open
 from qota.treasury.doctype.treasury_settings.treasury_settings import assert_treasury_enabled
-from qota.treasury.fund_advance_policy import calculate_fund_advance_capacity
-from qota.treasury.naming import next_treasury_document_name
+from qota.common.naming import next_document_name
+from qota.common.transactions import block_document_rename, block_finalized_document_trash
+
+
+class FundAdvanceCapacity(NamedTuple):
+	limit: Decimal
+	outstanding: Decimal
+	remaining: Decimal
+	utilization: Decimal | None
+
+
+def calculate_fund_advance_capacity(limit, outstanding, quantum) -> FundAdvanceCapacity:
+	"""Owner capacity calculation for a cash origin's outstanding fund advances."""
+	limit_dec = to_decimal(limit, quantum)
+	outstanding_dec = to_decimal(outstanding, quantum)
+	zero = Decimal("0").quantize(quantum)
+	return FundAdvanceCapacity(
+		limit_dec,
+		outstanding_dec,
+		max(zero, limit_dec - outstanding_dec),
+		outstanding_dec * 100 / limit_dec if limit_dec > zero else None,
+	)
+
+
+calculate_origin_advance_capacity = calculate_fund_advance_capacity
 
 _ADVANCE_FIELDS = [
 	"name", "docstatus", "status", "treasury_beneficiary", "complement_for", "enablement_cycle",
@@ -61,6 +87,22 @@ def lock_fund_beneficiary(name):
 	if not beneficiary:
 		frappe.throw(_("Treasury Beneficiary {0} does not exist.").format(name))
 	return beneficiary
+
+
+def get_settleable_pending_amount(advance, quantum):
+	pending = to_decimal(advance.pending_amount, quantum)
+	if cint(advance.docstatus) != 1 or not advance.treasury_ledger_entry or advance.complement_for or pending <= 0:
+		frappe.throw(_("Choose a disbursed Fund Advance with a pending balance."))
+	return pending
+
+
+def validate_disbursed_complement(advance, *, beneficiary, cycle, amount, posting_date, quantum):
+	if (
+		cint(advance.docstatus) != 1 or not advance.treasury_ledger_entry
+		or advance.treasury_beneficiary != beneficiary or advance.enablement_cycle != cycle
+		or to_decimal(advance.pending_amount, quantum) != amount or getdate(advance.posting_date) > getdate(posting_date)
+	):
+		frappe.throw(_("The complementary Fund Advance must be fully disbursed before submitting the settlement."))
 
 
 def get_fund_advance(name, *, for_update=False):
@@ -102,7 +144,10 @@ def get_complementary_advance_name(settlement_name):
 
 
 def create_complementary_advance(settlement):
-	"""Create the unissued advance for an authorized, locked settlement draft."""
+	"""Create the unissued advance for an authorized, locked settlement draft.
+
+	The caller (Fund Settlement) persists its own `complementary_advance` self-link under L16d.
+	"""
 	settlement.check_permission("write")
 	advance = frappe.get_doc({
 		"doctype": "Fund Advance",
@@ -113,9 +158,6 @@ def create_complementary_advance(settlement):
 	})
 	advance.flags.complement_creation = _COMPLEMENT_CREATION
 	advance.insert()
-	# This protected pointer can only be written after the counterpart exists.
-	# The settlement lock and the unique complement_for key protect both links.
-	settlement.db_set("complementary_advance", advance.name)
 	return advance
 
 
@@ -124,7 +166,7 @@ class FundAdvance(Document):
 		self._lock_draft_scope()
 
 	def autoname(self):
-		self.name = next_treasury_document_name(self)
+		self.name = next_document_name(self)
 
 	def check_if_latest(self):
 		# Frappe locks the previous document here. Financial operations first
@@ -180,6 +222,7 @@ class FundAdvance(Document):
 		self.amount = exact_positive_amount(self.amount, quantum)
 
 		self.posting_date = getdate(self.posting_date or local_today())
+		validate_effective_time(cycle, self.posting_date)
 		if self.posting_date > getdate(local_today()):
 			frappe.throw(_("Posting Date cannot be in the future."))
 		self.purpose = (self.purpose or "").strip()
@@ -235,6 +278,10 @@ class FundAdvance(Document):
 				frappe.throw(_("A Collection Point disbursement must be posted on the current institutional date."))
 			self.origin_session = session.name
 
+		validate_movement_time(
+			assert_treasury_enabled(), self.origin_type, self.origin_name, self.posting_date,
+			session=self.origin_session if self.origin_type == "Collection Point" else None,
+		)
 		self._validate_disbursement_policy()
 		balances = get_container_balances(self.origin_type, self.origin_name, self.enablement_cycle, for_update=True)
 		if balances["available_balance"] < self.amount:
@@ -327,19 +374,11 @@ class FundAdvance(Document):
 		frappe.throw(_("Submitted Fund Advances are immutable."))
 
 	def _record_movement(self, *, reversing=False):
-		amount = to_decimal(self.amount, Decimal(1).scaleb(-cint(self.currency_precision)))
 		session = self.flags.operating_session
-		return record_treasury_movement(
-			enablement_cycle=self.enablement_cycle, container_type=self.origin_type, container_name=self.origin_name,
-			movement_type="Fund Advance Reversal" if reversing else "Fund Advance Disbursement",
-			amount=amount, physical_delta=amount if reversing else -amount,
-			posting_date=local_today() if reversing else self.posting_date,
-			reference_doctype=self.doctype, reference_name=self.name,
-			idempotency_key=f"FADV-{'CANCEL' if reversing else 'SUBMIT'}:{self.name}",
+		return record_fund_advance_movement(
+			self.name,
 			cash_session=session.name if session else None,
-			counterparty_type="Treasury Beneficiary", counterparty_name=self.treasury_beneficiary,
-			is_reversal=int(reversing), reverses_entry=self.treasury_ledger_entry if reversing else None,
-			remarks=self.cancellation_reason if reversing else self.purpose, posting_authority=_P08_POSTING_AUTH,
+			reversing=reversing,
 		)
 
 	def apply_settlement_delta(self, settlement, amount, *, reversing=False):
@@ -356,6 +395,22 @@ class FundAdvance(Document):
 		# Only these derived fields change. A normal update after submit would
 		# needlessly reopen the original disbursement and require its write permission.
 		self.db_set({"pending_amount": pending, "status": status})
+
+	def before_rename(self, old=None, new=None, merge=False):
+		block_document_rename(self, old, new, merge=merge)
+
+	def on_trash(self):
+		block_finalized_document_trash(self)
+
+
+def on_treasury_transition_validation(doc, method=None, *, active_cycle_name=None, seal):
+	count = frappe.db.sql(
+		"""SELECT COUNT(*) FROM `tabFund Advance`
+		WHERE (docstatus = 1 AND pending_amount > 0) OR (docstatus = 0 AND enablement_cycle = %s)
+		LOCK IN SHARE MODE""", (active_cycle_name,),
+	)[0][0]
+	reason = _("Fund advances awaiting disbursement or settlement ({0})").format(count)
+	seal.record("Fund Advance", ok=not count, reason=reason)
 
 
 @frappe.whitelist(methods=["POST"])

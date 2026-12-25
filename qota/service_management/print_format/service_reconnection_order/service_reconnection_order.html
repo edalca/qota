@@ -1,5 +1,6 @@
 <style>
 * { -webkit-print-color-adjust: exact !important; color-adjust: exact !important; print-color-adjust: exact !important; }
+@media print { .action-banner.print-hide { display: none !important; } tr { page-break-inside: avoid; } tfoot { display: table-row-group; } }
 </style>
 {% set company = frappe.db.get_single_value("Billing Settings", "company_name") or _("WATER BOARD") %}
 {% set water_label = frappe.db.get_single_value("Billing Settings", "water_service_label") or _("Water Service") %}
@@ -24,7 +25,7 @@
         <div style="margin-top: 8px; font-size: 11px; color: #636e72;">
             {{ _("Ref") | e }}: <strong>{{ doc.name | e }}</strong>
             &nbsp;&nbsp;|&nbsp;&nbsp;
-            {{ _("Date") | e }}: <strong>{{ (frappe.utils.format_date(doc.reconnection_order_date, "dd/MM/yyyy") if doc.reconnection_order_date else frappe.utils.format_date(frappe.utils.today(), "dd/MM/yyyy")) | e }}</strong>
+            {{ _("Date") | e }}: <strong>{{ (frappe.utils.format_date(doc.reconnection_order_date, "dd/MM/yyyy") if doc.reconnection_order_date else "—") | e }}</strong>
         </div>
     </div>
 
@@ -65,11 +66,13 @@
         </tr>
         <tr>
             <td style="width: 30%; background: #e8f4fd; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Suspension Reason") | e }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ _(doc.suspension_reason) | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ _(doc.suspension_reason) | e if doc.suspension_reason else "—" }}{% if doc.administrative_reason %} · {{ doc.administrative_reason | e }}{% endif %}</td>
             <td style="background: #e8f4fd; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Reconnection Charge") | e }}</td>
             <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 800; font-size: 15px; color: #2d98da;">
-                {% if (doc.reconnection_final_amount or 0) > 0 %}
-                    {{ frappe.utils.fmt_money(doc.reconnection_final_amount) | e }}
+                {% if not doc.reconnection_order_date %}
+                    —
+                {% elif doc.reconnection_charge_applies %}
+                    {{ frappe.utils.fmt_money(doc.reconnection_final_amount, precision=doc.valuation_precision) | e }}
                 {% else %}
                     {{ _("Free Reconnection") | e }}
                 {% endif %}
@@ -83,10 +86,11 @@
                 {{ (frappe.utils.format_date(doc.executed_reconnection_date, "dd/MM/yyyy") if doc.executed_reconnection_date else "—") | e }}
             </td>
         </tr>
-        {% if doc.billing_basis == "Metered" and doc.reconnection_start_reading %}
+        {% set reading = doc.get_execution_readings().start %}
+        {% if reading is not none %}
         <tr>
             <td style="background: #e8f4fd; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Reconnection Start Reading") | e }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 700;" colspan="3">{{ doc.reconnection_start_reading | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 700;" colspan="3">{{ reading | e }}</td>
         </tr>
         {% endif %}
     </table>
@@ -94,7 +98,7 @@
     {% if doc.reconnection_evidence %}
     <div style="border-left: 4px solid #2d98da; border-radius: 0 4px 4px 0; padding: 10px 14px; margin-bottom: 18px; background: #eef7fd; font-size: 11px;">
         <div style="font-size: 10px; font-weight: 700; text-transform: uppercase; color: #636e72; margin-bottom: 4px;">{{ _("Execution Evidence") | e }}</div>
-        <div>{{ doc.reconnection_evidence | e }}</div>
+        <div style="word-wrap: break-word;">{{ doc.reconnection_evidence | e }}</div>
     </div>
     {% endif %}
 

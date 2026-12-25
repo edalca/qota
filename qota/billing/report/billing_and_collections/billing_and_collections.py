@@ -11,7 +11,8 @@ import frappe
 from frappe import _
 from frappe.utils import flt
 
-from qota.common.money import get_currency_quantum, to_decimal
+from qota.billing.doctype.billing_settings.billing_settings import get_currency_quantum
+from qota.common.money import to_decimal
 
 
 def execute(filters=None):

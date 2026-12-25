@@ -1,6 +1,6 @@
 {
  "actions": [],
- "allow_rename": 1,
+ "allow_rename": 0,
  "creation": "2026-01-27 12:12:41.946247",
  "doctype": "DocType",
  "editable_grid": 1,
@@ -24,7 +24,8 @@
   "gross_amount",
   "service_discount_amount",
   "allow_discounts",
-  "charge_mode"
+  "charge_mode",
+  "installment_debt"
  ],
  "fields": [
   {
@@ -57,52 +58,62 @@
    "fieldtype": "Link",
    "label": "Service Type",
    "options": "Service Type",
-   "read_only": 1
+   "read_only": 1,
+   "print_hide": 1
   },
   {
    "fieldname": "service_category",
    "fieldtype": "Link",
    "label": "Service Category",
    "options": "Service Category",
-   "read_only": 1
+   "read_only": 1,
+   "print_hide": 1
   },
   {
    "fieldname": "billing_basis",
    "fieldtype": "Data",
    "label": "Billing Basis",
-   "read_only": 1
+   "read_only": 1,
+   "translatable": 1,
+   "print_hide": 1
   },
   {
    "fieldname": "service_rate",
    "fieldtype": "Link",
    "label": "Service Rate",
    "options": "Service Rate",
-   "read_only": 1
+   "read_only": 1,
+   "print_hide": 1
   },
   {
    "fieldname": "rate_scope",
    "fieldtype": "Data",
    "label": "Rate Scope",
-   "read_only": 1
+   "read_only": 1,
+   "translatable": 1,
+   "print_hide": 1
   },
   {
    "fieldname": "policy_revision",
    "fieldtype": "Link",
    "label": "Policy Revision",
    "options": "Service Type Policy Revision",
-   "read_only": 1
+   "read_only": 1,
+   "print_hide": 1
   },
   {
    "fieldname": "segment_start",
    "fieldtype": "Date",
    "label": "Segment Start",
-   "read_only": 1
+   "read_only": 1,
+   "print_hide": 1
   },
   {
    "fieldname": "segment_end",
    "fieldtype": "Date",
    "label": "Segment End",
-   "read_only": 1
+   "read_only": 1,
+   "print_hide": 1
   },
   {
    "columns": 1,
@@ -116,20 +127,23 @@
    "fieldname": "reference_days",
    "fieldtype": "Int",
    "label": "Reference Days",
-   "read_only": 1
+   "read_only": 1,
+   "print_hide": 1
   },
   {
    "fieldname": "consumption_m3",
    "fieldtype": "Float",
    "label": "Consumption (m3)",
-   "read_only": 1
+   "read_only": 1,
+   "print_hide": 1
   },
   {
    "fieldname": "meter_reading",
    "fieldtype": "Link",
    "label": "Meter Reading",
    "options": "Meter Reading",
-   "read_only": 1
+   "read_only": 1,
+   "print_hide": 1
   },
   {
    "fieldname": "gross_amount",
@@ -156,14 +170,23 @@
    "fieldtype": "Data",
    "in_list_view": 1,
    "label": "Charge Mode",
-   "read_only": 1
+   "read_only": 1,
+   "translatable": 1
+  },
+  {
+   "fieldname": "installment_debt",
+   "fieldtype": "Link",
+   "label": "Installment Debt",
+   "options": "Debt Ledger Entry",
+   "read_only": 1,
+   "print_hide": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "istable": 1,
  "links": [],
- "modified": "2026-11-25 00:00:00.000000",
+ "modified": "2026-12-21 14:33:37.657174",
  "modified_by": "Administrator",
  "module": "Billing",
  "name": "Monthly Bill Item",

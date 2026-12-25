@@ -1,4 +1,7 @@
 <style>
+	@media print {
+		.action-banner.print-hide { display: none !important; }
+	}
 	.report-wrapper {
 		font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
 		color: #2c3e50;
@@ -65,16 +68,16 @@
 </style>
 
 {% set settings = frappe.get_doc("Billing Settings") %}
-{% set selected_year = frappe.form_dict.year or frappe.utils.nowdate()[:4] %}
+{% set currency = frappe.db.get_default("currency") or settings.default_currency %}
 {% set sub_doc = frappe.get_doc("Subscriber", doc.subscriber) if doc.subscriber else None %}
 {% set premises_doc = frappe.get_doc("Premises", doc.premises) if doc.premises else None %}
-{% set proj = frappe.call("qota.billing.utils.get_annual_payment_projection", contract_name=doc.name, billing_year=selected_year) %}
+{% set proj = get_annual_payment_print_projection(doc.name) %}
 
 <div class="report-wrapper">
 	<div class="report-header">
 		<div class="company-name">{{ frappe.utils.escape_html(settings.company_name or "") }}</div>
 		<div class="report-title">
-			{{ _("Detailed Annual Payment Breakdown") }} - {{ frappe.utils.escape_html(selected_year | string) }}
+			{{ _("Detailed Annual Payment Breakdown") }}{% if proj %} - {{ proj.year_number }}{% endif %}
 		</div>
 	</div>
 
@@ -92,10 +95,10 @@
 			<span class="info-label">{{ _("Services") }}:</span>
 			{% if proj.services %}
 				{% for svc in proj.services %}
-					{{ frappe.utils.escape_html(svc.service_type) }} ({{ frappe.utils.escape_html(svc.billing_basis) }}){% if not loop.last %}, {% endif %}
+					{{ frappe.utils.escape_html(svc.service_type) }} ({{ frappe.utils.escape_html(_(svc.billing_basis) if svc.billing_basis else "—") }}){% if not loop.last %}, {% endif %}
 				{% endfor %}
 			{% else %}
-				{{ _("None") }}
+				—
 			{% endif %}
 		</div>
 		<div class="info-item">
@@ -111,6 +114,7 @@
 		</div>
 	</div>
 
+	{% if proj %}
 	<table class="detailed-table">
 		<thead>
 			<tr>
@@ -131,7 +135,7 @@
 						{% for item in period["items"] %}
 						<li>
 							<span>{{ frappe.utils.escape_html(item.description) }}</span>:
-							<span class="amount-col">{{ settings.default_currency or "HNL" }} {{ frappe.utils.fmt_money(item.gross_amount or 0, precision=proj.currency_precision) }}</span>
+							<span class="amount-col">{% if currency %}{{ currency | e }} {% endif %}{{ frappe.utils.fmt_money(item.gross_amount or 0, precision=proj.currency_precision) }}</span>
 						</li>
 						{% endfor %}
 					</ul>
@@ -139,7 +143,7 @@
 					<span class="text-muted">{{ _("No billable services") }}</span>
 					{% endif %}
 				</td>
-				<td class="amount-col">{{ settings.default_currency or "HNL" }} {{ frappe.utils.fmt_money(period.gross_services_total or 0, precision=proj.currency_precision) }}</td>
+				<td class="amount-col">{% if currency %}{{ currency | e }} {% endif %}{{ frappe.utils.fmt_money(period.gross_services_total or 0, precision=proj.currency_precision) }}</td>
 				<td>
 					{% if period.total_discount_applied and period.total_discount_applied > 0 %}
 					<ul class="item-list">
@@ -149,7 +153,7 @@
 						</li>
 						{% endfor %}
 						<li class="discount-val">
-							<strong>-{{ frappe.utils.fmt_money(period.total_discount_applied, precision=proj.currency_precision) }}</strong>
+							<strong>{% if currency %}{{ currency | e }} {% endif %}{{ frappe.utils.fmt_money(-period.total_discount_applied, precision=proj.currency_precision) }}</strong>
 						</li>
 					</ul>
 					{% else %}
@@ -157,7 +161,7 @@
 					{% endif %}
 				</td>
 				<td class="text-right amount-col">
-					<strong>{{ settings.default_currency or "HNL" }} {{ frappe.utils.fmt_money(period.grand_total or 0, precision=proj.currency_precision) }}</strong>
+					<strong>{% if currency %}{{ currency | e }} {% endif %}{{ frappe.utils.fmt_money(period.grand_total or 0, precision=proj.currency_precision) }}</strong>
 				</td>
 			</tr>
 			{% endfor %}
@@ -167,7 +171,10 @@
 	<div class="grand-total-section">
 		<strong>{{ _("Total Annual Projection") }}:</strong>
 		<span style="color: #2c3e50; font-size: 1.3em; margin-left: 16px">
-			{{ settings.default_currency or "HNL" }} {{ frappe.utils.fmt_money(proj.annual_total or 0, precision=proj.currency_precision) }}
+			{% if currency %}{{ currency | e }} {% endif %}{{ frappe.utils.fmt_money(proj.annual_total or 0, precision=proj.currency_precision) }}
 		</span>
 	</div>
+	{% else %}
+	<p>{{ _("Billing Year is required.") }}</p>
+	{% endif %}
 </div>

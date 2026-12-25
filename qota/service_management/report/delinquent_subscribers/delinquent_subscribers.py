@@ -12,18 +12,21 @@ from frappe import _
 from frappe.utils import add_days, cint, flt, getdate, today
 
 from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import (
-	get_contract_advance_balance,
-	get_contract_available_credit_balance,
+	get_contract_advance_balances_batch,
 )
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
 	get_operative_monthly_bill,
 	has_live_reservation,
 )
+from qota.collections.doctype.payment_receipt.payment_receipt import (
+	get_legacy_unmigrated_advance_balances,
+)
 from qota.common.dates import local_now
-from qota.common.money import get_currency_quantum, to_decimal
+from qota.billing.doctype.billing_settings.billing_settings import get_currency_quantum
+from qota.common.money import to_decimal
 from qota.service_management.doctype.service_status_cycle.service_status_cycle import (
 	IndeterminateServiceAttribution,
-	SUBMITTED_OPEN_CYCLE_STATUSES,
+	current_suspension_statuses,
 	evaluate_service_suspension_eligibility,
 )
 
@@ -175,10 +178,11 @@ def get_data(filters):
 	if premises_filter:
 		contract_filters["premises"] = premises_filter
 
-	contracts = frappe.get_all(
+	contracts = frappe.get_list(
 		"Service Contract",
 		filters=contract_filters,
 		fields=["name", "subscriber", "full_name", "premises", "status"],
+		limit_page_length=0,
 	)
 	if not contracts:
 		return []
@@ -196,7 +200,7 @@ def get_data(filters):
 		):
 			premises_map[p.name] = p
 
-	advance_totals = _get_total_advance_balance_map(active_contract_names, quantum)
+	advance_totals, credit_totals = _get_total_advance_and_credit_maps(active_contract_names, quantum)
 
 	cs_rows = frappe.get_all(
 		"Contract Service",
@@ -207,29 +211,7 @@ def get_data(filters):
 	for row in cs_rows:
 		cs_by_contract.setdefault(row.service_contract, []).append(row)
 
-	cycle_status_map: dict[str, str] = {}
-	if frappe.db.exists("DocType", "Service Status Cycle"):
-		for c in frappe.get_all(
-			"Service Status Cycle",
-			filters={
-				"service_contract": ["in", active_contract_names],
-				"docstatus": 1,
-				"status": ["in", list(SUBMITTED_OPEN_CYCLE_STATUSES)],
-			},
-			fields=["service_contract", "status"],
-		):
-			cycle_status_map[c.service_contract] = _(c.status)
-
-	for s in frappe.get_all(
-		"Service Suspension",
-		filters={
-			"service_contract": ["in", active_contract_names],
-			"status": ["in", ["Scheduled", "Executed"]],
-			"docstatus": ["!=", 2],
-		},
-		fields=["service_contract", "status"],
-	):
-		cycle_status_map.setdefault(s.service_contract, _(s.status))
+	cycle_status_map = current_suspension_statuses(cs_rows)
 
 	settings = frappe.get_single("Billing Settings")
 	legacy_threshold = int(settings.suspension_months_limit or 1)
@@ -285,7 +267,7 @@ def get_data(filters):
 			continue
 		if min_periods and row["overdue_periods"] < min_periods and row["overdue_refinancing"] == 0:
 			continue
-		row["available_credit"] = float(get_contract_available_credit_balance(cid))
+		row["available_credit"] = float(credit_totals.get(cid, zero))
 		row["suspension_status"] = cycle_status_map.get(cid, "")
 		rows.append(row)
 
@@ -385,33 +367,21 @@ def _is_past_due(due_date, as_of, grace_days):
 	return as_of > getdate(add_days(due_date, grace_days))
 
 
-def _get_total_advance_balance_map(contract_names: list[str], quantum: Decimal) -> dict[str, Decimal]:
-	"""Return available contract advance balance from Advance Ledger Entry plus unmigrated receipt item balances."""
+def _get_total_advance_and_credit_maps(
+	contract_names: list[str], quantum: Decimal
+) -> tuple[dict[str, Decimal], dict[str, Decimal]]:
+	"""Batch-read contract advance and available credit balances in bounded O(1) queries."""
 	if not contract_names:
-		return {}
+		return {}, {}
 	zero = Decimal("0").quantize(quantum)
-	totals = {contract: get_contract_advance_balance(contract, lock=False) for contract in contract_names}
-
-	# Legacy fallback: Payment Receipt Items with balance > 0 on unmigrated contracts
-	legacy_rows = frappe.db.sql(
-		"""
-		SELECT pr.service_contract, COALESCE(SUM(pri.balance), 0) AS bal
-		FROM `tabPayment Receipt Item` pri
-		INNER JOIN `tabPayment Receipt` pr ON pr.name = pri.parent
-		WHERE pr.service_contract IN %s
-		  AND pr.docstatus = 1
-		  AND pri.balance > 0
-		GROUP BY pr.service_contract
-		""",
-		(tuple(contract_names),),
-		as_dict=True,
-	)
-	for row in legacy_rows:
-		totals[row.service_contract] = (
-			totals.get(row.service_contract, zero) + to_decimal(row.bal, quantum)
-		).quantize(quantum)
-
-	return totals
+	batch = get_contract_advance_balances_batch(contract_names)
+	legacy = get_legacy_unmigrated_advance_balances(contract_names)
+	adv_totals = {
+		c: (batch.get(c, {}).get("Monthly Advance", zero) + legacy.get(c, zero)).quantize(quantum)
+		for c in contract_names
+	}
+	credit_totals = {c: batch.get(c, {}).get("Available Credit", zero) for c in contract_names}
+	return adv_totals, credit_totals
 
 
 def get_report_summary(data):

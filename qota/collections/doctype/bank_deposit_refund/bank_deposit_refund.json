@@ -1,0 +1,518 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "BDR-.YY.-.#####",
+ "creation": "2026-12-19 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "details_section",
+  "bank_deposit",
+  "bank_account",
+  "refund_date",
+  "refund_reference",
+  "column_break_details",
+  "status",
+  "currency",
+  "currency_precision",
+  "amount",
+  "evidence_section",
+  "supporting_attachment",
+  "reason",
+  "column_break_cutoff",
+  "same_day_cutoff_classification",
+  "cutoff_determination_note",
+  "treasury_section",
+  "treasury_mode",
+  "enablement_cycle",
+  "column_break_treasury",
+  "treasury_ledger_entry",
+  "reversal_ledger_entry",
+  "audit_section",
+  "executed_by",
+  "executed_at",
+  "column_break_audit",
+  "error_correction_type",
+  "cancelled_by",
+  "cancelled_at",
+  "cancellation_reason",
+  "internal_section",
+  "active_refund_reference_key",
+  "refund_execution_key",
+  "refund_reversal_key",
+  "refund_execution_state",
+  "create_request_id",
+  "create_payload_hash",
+  "create_result_json",
+  "submit_request_id",
+  "submit_payload_hash",
+  "submit_result_json",
+  "cancel_request_id",
+  "cancel_payload_hash",
+  "cancel_result_json",
+  "amended_from"
+ ],
+ "fields": [
+  {
+   "fieldname": "details_section",
+   "fieldtype": "Section Break",
+   "label": "Refund Details"
+  },
+  {
+   "fieldname": "bank_deposit",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Bank Deposit",
+   "options": "Bank Deposit",
+   "reqd": 1
+  },
+  {
+   "fieldname": "bank_account",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Bank Account",
+   "no_copy": 1,
+   "options": "Bank Account",
+   "read_only": 1
+  },
+  {
+   "default": "Today",
+   "fieldname": "refund_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Refund Date",
+   "reqd": 1
+  },
+  {
+   "fieldname": "refund_reference",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Outgoing Bank Reference",
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_details",
+   "fieldtype": "Column Break"
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "Draft",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Status",
+   "no_copy": 1,
+   "options": "Draft\nExecuted\nCancelled",
+   "read_only": 1
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "no_copy": 1,
+   "options": "Currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "currency_precision",
+   "fieldtype": "Int",
+   "hidden": 1,
+   "label": "Currency Precision",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Refund Amount",
+   "options": "currency",
+   "reqd": 1
+  },
+  {
+   "fieldname": "evidence_section",
+   "fieldtype": "Section Break",
+   "label": "Supporting Evidence & Reason"
+  },
+  {
+   "fieldname": "supporting_attachment",
+   "fieldtype": "Attach",
+   "label": "Supporting Attachment",
+   "reqd": 1
+  },
+  {
+   "fieldname": "reason",
+   "fieldtype": "Small Text",
+   "label": "Reason",
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_cutoff",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "same_day_cutoff_classification",
+   "fieldtype": "Select",
+   "label": "Same-Day Opening Cutoff Classification",
+   "options": "\nAfter Cutoff"
+  },
+  {
+   "depends_on": "eval:doc.same_day_cutoff_classification == 'After Cutoff'",
+   "fieldname": "cutoff_determination_note",
+   "fieldtype": "Small Text",
+   "label": "Cutoff Determination Note"
+  },
+  {
+   "depends_on": "eval:doc.docstatus >= 1",
+   "fieldname": "treasury_section",
+   "fieldtype": "Section Break",
+   "label": "Treasury References"
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "treasury_mode",
+   "fieldtype": "Select",
+   "label": "Treasury Mode",
+   "no_copy": 1,
+   "options": "\nTreasury Disabled\nPosted to Cycle",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "enablement_cycle",
+   "fieldtype": "Link",
+   "label": "Enablement Cycle",
+   "no_copy": 1,
+   "options": "Treasury Enablement Cycle",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_treasury",
+   "fieldtype": "Column Break"
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "treasury_ledger_entry",
+   "fieldtype": "Link",
+   "label": "Treasury Ledger Entry",
+   "no_copy": 1,
+   "options": "Treasury Ledger Entry",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "reversal_ledger_entry",
+   "fieldtype": "Link",
+   "label": "Reversal Ledger Entry",
+   "no_copy": 1,
+   "options": "Treasury Ledger Entry",
+   "read_only": 1
+  },
+  {
+   "collapsible": 1,
+   "depends_on": "eval:doc.docstatus >= 1",
+   "fieldname": "audit_section",
+   "fieldtype": "Section Break",
+   "label": "Audit Trail"
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "executed_by",
+   "fieldtype": "Link",
+   "label": "Executed By",
+   "no_copy": 1,
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "executed_at",
+   "fieldtype": "Datetime",
+   "label": "Executed At",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_audit",
+   "fieldtype": "Column Break"
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "error_correction_type",
+   "fieldtype": "Select",
+   "label": "Error Correction Classification",
+   "no_copy": 1,
+   "options": "\nRegistration Error \u2014 No Bank Outflow Occurred",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "cancelled_by",
+   "fieldtype": "Link",
+   "label": "Cancelled By",
+   "no_copy": 1,
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "cancelled_at",
+   "fieldtype": "Datetime",
+   "label": "Cancelled At",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "cancellation_reason",
+   "fieldtype": "Small Text",
+   "label": "Cancellation Reason",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "internal_section",
+   "fieldtype": "Section Break",
+   "hidden": 1,
+   "label": "Internal CAS & Idempotency"
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "active_refund_reference_key",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Active Refund Reference Key",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "refund_execution_key",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Refund Execution Key",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "refund_reversal_key",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Refund Reversal Key",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "refund_execution_state",
+   "fieldtype": "Select",
+   "hidden": 1,
+   "label": "Refund Execution State",
+   "no_copy": 1,
+   "options": "\nExecuted\nReversed",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "create_request_id",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Create Request ID",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "create_payload_hash",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Create Payload Hash",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "create_result_json",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "label": "Create Result JSON",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "submit_request_id",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Submit Request ID",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "submit_payload_hash",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Submit Payload Hash",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "submit_result_json",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "label": "Submit Result JSON",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "cancel_request_id",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Cancel Request ID",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "cancel_payload_hash",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Cancel Payload Hash",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "cancel_result_json",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "label": "Cancel Result JSON",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "label": "Amended From",
+   "no_copy": 1,
+   "options": "Bank Deposit Refund",
+   "print_hide": 1,
+   "read_only": 1
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "is_submittable": 1,
+ "links": [],
+ "modified": "2026-12-19 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Collections",
+ "name": "Bank Deposit Refund",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "cancel": 1,
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "cancel": 1,
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections Manager",
+   "share": 1,
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "cancel": 1,
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury Manager",
+   "share": 1,
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections User"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury User"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Auditor"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Qota Business Reader"
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [
+  {
+   "color": "Gray",
+   "title": "Draft"
+  },
+  {
+   "color": "Green",
+   "title": "Executed"
+  },
+  {
+   "color": "Red",
+   "title": "Cancelled"
+  }
+ ],
+ "title_field": "refund_reference",
+ "track_changes": 1
+}

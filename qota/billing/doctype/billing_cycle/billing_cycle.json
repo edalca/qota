@@ -1,6 +1,6 @@
 {
  "actions": [],
- "allow_rename": 1,
+ "allow_rename": 0,
  "autoname": "BC-.YY.-.#####",
  "creation": "2026-02-02 07:17:01.342695",
  "doctype": "DocType",

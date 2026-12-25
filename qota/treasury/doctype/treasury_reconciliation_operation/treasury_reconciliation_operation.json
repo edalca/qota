@@ -30,8 +30,10 @@
   "reversal_cash_session",
   "currency_precision",
   "treasury_account",
+  "bank_account",
   "collection_point",
   "recovery_treasury_account",
+  "recovery_bank_account",
   "recovery_collection_point"
  ],
  "fields": [
@@ -48,7 +50,7 @@
    "fieldname": "container_type",
    "fieldtype": "Select",
    "label": "Container Type",
-   "options": "Collection Point\nTreasury Account",
+   "options": "Collection Point\nTreasury Account\nBank Account",
    "reqd": 1,
    "in_standard_filter": 1
   },
@@ -94,7 +96,7 @@
    "fieldname": "recovery_destination_type",
    "fieldtype": "Select",
    "label": "Destination Type",
-   "options": "\nCollection Point\nTreasury Account",
+   "options": "\nCollection Point\nTreasury Account\nBank Account",
    "mandatory_depends_on": "eval:doc.operation_type === 'Recovery'"
   },
   {
@@ -230,6 +232,15 @@
    "hidden": 1
   },
   {
+   "fieldname": "bank_account",
+   "fieldtype": "Link",
+   "label": "Bank Account",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Bank Account",
+   "hidden": 1
+  },
+  {
    "fieldname": "collection_point",
    "fieldtype": "Link",
    "label": "Collection Point",
@@ -245,6 +256,15 @@
    "read_only": 1,
    "no_copy": 1,
    "options": "Treasury Account",
+   "hidden": 1
+  },
+  {
+   "fieldname": "recovery_bank_account",
+   "fieldtype": "Link",
+   "label": "Recovery Bank Account",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Bank Account",
    "hidden": 1
   },
   {

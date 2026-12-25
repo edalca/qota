@@ -1,7 +1,7 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
-"""Payment Receipt coordinator: debt settlement, partial payments, monthly advance deposits, cash change, and refinancing."""
+"""Payment Receipt coordinator: debt settlement, credit application, bank deposits, POS card, cash change, and refinancing."""
 
 from __future__ import annotations
 
@@ -9,87 +9,144 @@ import hashlib
 import json
 import re
 from calendar import month_name
+from contextvars import ContextVar
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from uuid import UUID
+from pathlib import Path
 
 import frappe
+from qota.service_management.doctype.service_contract.service_contract import is_open_contract, is_closed_contract
 from frappe import _
+from frappe.defaults import get_global_default
+from frappe.model import get_permitted_fields
 from frappe.model.document import Document
+from frappe.query_builder import Case
+from frappe.query_builder.functions import Count
 from frappe.utils import add_days, add_months, cint, flt, get_datetime, getdate
 
-from qota.billing.doctype.billing_settings.billing_settings import get_regularization_charge_mode
-from qota.billing.doctype.monthly_bill.monthly_bill import get_pending_billing_periods, project_monthly_billing_breakdown
+from qota.billing.doctype.billing_cycle.billing_cycle import (
+	project_contract_advance_billing_periods,
+)
+from qota.billing.doctype.billing_settings.billing_settings import (
+	get_currency_quantum,
+	get_institutional_currency,
+	get_regularization_charge_mode,
+)
 from qota.billing.doctype.service_charge.service_charge import (
+	get_triggered_automatic_surcharge_names,
 	materialize_monthly_bill_late_surcharges,
-	project_monthly_bill_late_surcharges,
+	project_monthly_bill_late_surcharges_batch,
 	reverse_triggered_late_surcharges,
 )
 from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import (
 	AVAILABLE_CREDIT,
 	MONTHLY_ADVANCE,
+	allocate_receipt_available_credit,
+	assert_no_direct_monthly_advance_on_receipt,
+	compute_receipt_card_and_advance_attribution,
 	consume_advance_fifo,
+	get_consumed_originating_credit,
 	get_contract_balance_breakdown,
-	record_advance_credit,
+	record_receipt_advance_deposit_lots,
+	record_receipt_cancellation_credit,
+	resolve_available_credit_application,
 	reverse_advance_movements_for_reference,
+	validate_advance_deposit_destination_and_periods,
 )
-from qota.collections.doctype.collections_settings.collections_settings import (
-	get_collections_settings,
-	is_payment_verification_required,
+from qota.collections.doctype.bank_account.bank_account import (
+	clean_bank_statement_reference,
+	get_authorized_bank_account,
+	lock_bank_accounts,
 )
+from qota.collections.doctype.bank_deposit.bank_deposit import (
+	consume_confirmed_balance,
+	validate_receipt_application,
+	issue_deposit_mutation_claim,
+	lock_bank_deposits,
+	restore_confirmed_balance,
+)
+from qota.collections.doctype.collections_settings.collections_settings import get_collections_settings
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
 	apply_dle_settlement,
-	assert_no_pending_contract_payment_verification,
+	get_collectible_obligations,
+	get_monthly_fee_sources,
+	reject_unavailable_obligation,
+	has_refinancing_exposure,
+	lock_contract_obligations_and_sources,
 	get_operative_monthly_bill,
-	get_uncovered_reconnection_obligations,
 	period_sort_key,
-	release_dles_verification_reservation,
-	reserve_dles_for_verification,
 	validate_chronological_settlement,
 )
 from qota.collections.doctype.debt_refinancing.debt_refinancing import (
-	compute_proportional_accrued_interest,
+	assert_emitted_installments_covered,
 	execute_capital_payment_from_receipt,
 	execute_early_installments_from_receipt,
 	execute_early_settlement_from_receipt,
 	expire_overdue_proposals,
 	formalize_refinancing_from_receipt,
+	get_receipt_active_refinancing_context,
+	get_receipt_refinancing,
 	quote_capital_payment,
+	quote_early_full_settlement,
 	quote_early_installments,
 	reverse_refinancing_formalization,
 	reverse_refinancing_operation_from_receipt,
 )
-from qota.collections.naming import next_collections_document_name
+from qota.collections.doctype.pos_terminal.pos_terminal import validate_active_terminal_for_payment
+from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import validate_movement_time
 from qota.common.dates import local_now, local_today
 from qota.common.events import queue_domain_event
 from qota.common.files import validate_private_supporting_attachment
-from qota.common.money import get_currency_quantum, to_decimal
-from qota.treasury.doctype.cash_session.cash_session import get_and_lock_active_cash_session
-from qota.treasury.doctype.collection_point.collection_point import lock_collection_points
+from qota.common.home import read_rows
+from qota.common.money import to_decimal
+from qota.common.naming import next_document_name
+from qota.common.transactions import (
+	DocumentWithProtectedChildren,
+	assert_execution_capability,
+	authorized_execution_plan,
+	block_document_rename,
+	canonical_payload_digest,
+	get_active_capability,
+	isolated_savepoint,
+	reject_direct_submitted_insert,
+	validate_child_row_provenance,
+)
+from qota.service_management.doctype.service_status_cycle.service_status_cycle import (
+	get_uncovered_reconnection_obligations,
+	validate_receipt_reconnection_reversal,
+)
+from qota.treasury.doctype.cash_session.cash_session import (
+	get_and_lock_active_cash_session,
+	lock_cash_sessions,
+	sync_open_session_non_cash_summary,
+)
 from qota.treasury.doctype.treasury_account.treasury_account import get_authorized_treasury_account
 from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import (
 	get_container_balances,
 	record_treasury_movement,
 )
-from qota.treasury.doctype.treasury_settings.treasury_settings import assert_treasury_enabled, is_treasury_enabled
+from qota.treasury.doctype.treasury_opening_balance.treasury_opening_balance import (
+	get_confirmed_bank_opening_balance,
+)
+from qota.treasury.doctype.treasury_period_lock.treasury_period_lock import assert_period_open
+from qota.treasury.doctype.treasury_settings.treasury_settings import (
+	assert_treasury_enabled,
+	is_treasury_enabled,
+)
+from qota.common.transactions import block_finalized_document_trash
 
-
-SINGLE_PAYMENT_METHODS = (
+ALLOWED_MODES_OF_PAYMENT = (
 	"Cash",
-	"Bank Transfer",
 	"Bank Deposit",
 	"Card",
-	"Check",
+	"Cash and Bank Deposit",
+	"Cash and Card",
 )
-NON_CASH_PAYMENT_METHODS = (
-	"Bank Transfer",
-	"Bank Deposit",
-	"Card",
-	"Check",
-)
-ALLOWED_MODES_OF_PAYMENT = (*SINGLE_PAYMENT_METHODS, "Combined")
-ALLOWED_LINE_PAYMENT_METHODS = (*SINGLE_PAYMENT_METHODS, "Custodial Reapplication")
-
+CASH_MODES = ("Cash", "Cash and Bank Deposit", "Cash and Card")
+BANK_DEPOSIT_MODES = ("Bank Deposit", "Cash and Bank Deposit")
+CARD_MODES = ("Card", "Cash and Card")
+LEGACY_BANK_MODES = ("Bank Transfer", "Check")
+LEGACY_CARD_MODES = ("Credit Card",)
 
 REFINANCING_OP_TYPES = (
 	"None",
@@ -101,12 +158,36 @@ REFINANCING_OP_TYPES = (
 
 # Desk renders these rows from the actual operation fields. They are excluded
 # from settlement and persistence as independent payment items.
-OPERATION_DISPLAY_CONCEPTS = {"Monthly Advance", "Down Payment", "Late Payment Surcharge", *REFINANCING_OP_TYPES[2:]}
+OPERATION_DISPLAY_CONCEPTS = {
+	"Monthly Advance",
+	"Down Payment",
+	"Late Payment Surcharge",
+	*REFINANCING_OP_TYPES[2:],
+}
+
+_RECEIPT_DOCTYPE = "Payment Receipt"
+_receipt_command = ContextVar("qota_receipt_command", default=None)
+_receipt_persistence = ContextVar("qota_receipt_persistence", default=None)
+_TENDER_BREAKDOWN_FIELDS = (
+	"receipt_operation_type",
+	"cash_portion_total",
+	"non_cash_portion_total",
+	"bank_deposit_amount",
+	"card_amount",
+	"mode_of_payment",
+	"legacy_mode_of_payment",
+	"is_historical_migrated",
+	"net_cash_retained",
+	"surplus_retained_amount",
+	"settlement_snapshot",
+	"advance_applied_total",
+	"available_credit_applied",
+	"total_to_pay",
+)
 
 
 def _parse_cash_amount(value, quantum: Decimal) -> Decimal:
 	"""Validate the unrounded amount before Frappe coerces any monetary fields."""
-	# A Frappe Currency column is DECIMAL(21,9).
 	if isinstance(value, str) and re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]+)?", value):
 		try:
 			amount = Decimal(value)
@@ -114,14 +195,9 @@ def _parse_cash_amount(value, quantum: Decimal) -> Decimal:
 				return amount.quantize(quantum)
 		except (InvalidOperation, OverflowError):
 			pass
-	frappe.throw(_("Enter a valid nonnegative amount using at most {0} decimal places.").format(-quantum.as_tuple().exponent))
-
-
-def _late_charge_debt(monthly_bill: str) -> str | None:
-	return frappe.db.get_value("Debt Ledger Entry", {
-		"reference_doctype": "Monthly Bill", "reference_name": monthly_bill,
-		"entry_type": "Monthly Fee", "docstatus": ["!=", 2],
-	}, "name")
+	frappe.throw(
+		_("Enter a valid nonnegative amount using at most {0} decimal places.").format(-quantum.as_tuple().exponent)
+	)
 
 
 def _obligation_key(row):
@@ -147,8 +223,11 @@ def _group_receipt_debts(debts: list[dict], quantum: Decimal, charge_mode: str =
 		if bill:
 			if bill not in bill_groups:
 				bill_groups[bill] = {
-					**debt, "debt_id": None, "regularization_group": None,
-					"payment_concept": "Monthly Fee", "amount": Decimal(0),
+					**debt,
+					"debt_id": None,
+					"regularization_group": None,
+					"payment_concept": "Monthly Fee",
+					"amount": Decimal(0),
 				}
 				lines.append(bill_groups[bill])
 			bill_groups[bill]["amount"] += to_decimal(debt.amount, quantum)
@@ -157,10 +236,15 @@ def _group_receipt_debts(debts: list[dict], quantum: Decimal, charge_mode: str =
 		if charge_mode == "Consolidated" and reg:
 			if reg not in reg_groups:
 				reg_groups[reg] = {
-					**debt, "debt_id": None, "monthly_bill_group": None,
-					"regularization_group": reg, "payment_concept": "Regularization Adjustment",
+					**debt,
+					"debt_id": None,
+					"monthly_bill_group": None,
+					"regularization_group": reg,
+					"payment_concept": "Regularization Adjustment",
 					"description": _("Billing Adjustment {0}").format(reg),
-					"amount": Decimal(0), "_periods": [], "_due_dates": [],
+					"amount": Decimal(0),
+					"_periods": [],
+					"_due_dates": [],
 				}
 				lines.append(reg_groups[reg])
 			group = reg_groups[reg]
@@ -186,75 +270,225 @@ def _group_receipt_debts(debts: list[dict], quantum: Decimal, charge_mode: str =
 	return lines
 
 
-def _find_receipt_refinancing(contract, status, fields, *, for_update=False):
-	filters = {"service_contract": contract, "docstatus": 1, "status": status}
-	if status == "Pending Down Payment":
-		filters["down_payment_expires_at"] = [">=", local_now()]
-	agreements = frappe.get_all("Debt Refinancing", filters=filters, fields=fields, limit=2)
-	if len(agreements) > 1:
-		frappe.throw(
-			_("Service Contract {0} has multiple refinancing agreements in status {1}.").format(contract, _(status))
-		)
-	if not agreements:
-		return None
-	if for_update:
-		return frappe.db.get_value(
-			"Debt Refinancing", agreements[0].name, fields, as_dict=True, for_update=True
-		)
-	return agreements[0]
+def get_tender_breakdown(receipt, quantum: Decimal) -> dict[str, Decimal | str]:
+	"""Return exact external tender components and credit application for a receipt."""
+	zero = Decimal("0").quantize(quantum)
+	op_type = (receipt.get("receipt_operation_type") or "").strip()
+	credit_applied = to_decimal(receipt.get("available_credit_applied"), quantum)
+	if op_type == "Credit Application":
+		return {
+			"operation_type": "Credit Application",
+			"cash": zero,
+			"bank_deposit": zero,
+			"card": zero,
+			"legacy_non_cash": zero,
+			"non_cash": zero,
+			"external_total": zero,
+			"credit_applied": credit_applied,
+		}
+
+	cash = to_decimal(receipt.get("cash_portion_total"), quantum)
+	bd = to_decimal(receipt.get("bank_deposit_amount"), quantum)
+	card = to_decimal(receipt.get("card_amount"), quantum)
+	recorded_non_cash = to_decimal(receipt.get("non_cash_portion_total"), quantum)
+	legacy_non_cash = zero
+
+	mode = (receipt.get("mode_of_payment") or "").strip()
+	legacy_mode = (receipt.get("legacy_mode_of_payment") or "").strip()
+	tender = to_decimal(receipt.get("net_cash_retained"), quantum)
+	if receipt.get("surplus_retained_amount") and mode in ("", "Cash"):
+		cash = tender or cash
+
+	if any((cash, bd, card, recorded_non_cash)):
+		if bd == zero and card == zero and recorded_non_cash > zero:
+			if mode in CARD_MODES or legacy_mode in LEGACY_CARD_MODES:
+				card = recorded_non_cash
+			elif mode in BANK_DEPOSIT_MODES and not cint(receipt.get("is_historical_migrated")):
+				bd = recorded_non_cash
+			else:
+				legacy_non_cash = recorded_non_cash
+		non_cash = (bd + card + legacy_non_cash).quantize(quantum)
+	else:
+		# Historical fallback when scalar portion fields were not populated
+		if (
+			not receipt.get("settlement_snapshot")
+			and not any((
+				tender,
+				to_decimal(receipt.get("advance_applied_total"), quantum),
+				credit_applied,
+			))
+		):
+			tender = to_decimal(receipt.get("total_to_pay"), quantum)
+		eff_mode = legacy_mode or mode
+		if eff_mode in LEGACY_CARD_MODES or eff_mode == "Card":
+			card = tender
+		elif eff_mode in LEGACY_BANK_MODES:
+			legacy_non_cash = tender
+		elif eff_mode == "Bank Deposit":
+			bd = tender
+		elif eff_mode in ("", "Cash"):
+			cash = tender
+		non_cash = (bd + card + legacy_non_cash).quantize(quantum)
+
+	external_total = (cash + non_cash).quantize(quantum)
+	resolved_type = "Credit Application" if external_total == zero and credit_applied > zero else "Collection"
+	return {
+		"operation_type": resolved_type,
+		"cash": cash,
+		"bank_deposit": bd,
+		"card": card,
+		"legacy_non_cash": legacy_non_cash,
+		"non_cash": non_cash,
+		"external_total": external_total,
+		"credit_applied": credit_applied,
+	}
 
 
 def get_receipt_tender_breakdown(receipt, quantum: Decimal) -> tuple[Decimal, Decimal, Decimal]:
-	"""Read net cash, non-cash tender and custody, including historical single-method receipts."""
-	cash = to_decimal(receipt.get("cash_portion_total"), quantum)
-	non_cash = to_decimal(receipt.get("non_cash_portion_total"), quantum)
-	custody = to_decimal(receipt.get("custodial_portion_total"), quantum)
-	mode = receipt.get("mode_of_payment")
-	tender = to_decimal(receipt.get("net_cash_retained"), quantum)
-	if receipt.get("surplus_retained_amount") and mode in (None, "", "Cash"):
-		# Older receipts included retained surplus in the recorded net cash.
-		cash = tender or cash
-	if any((cash, non_cash, custody)):
-		return cash, non_cash, custody
-
-	if not receipt.get("settlement_snapshot") and not any((
-		tender, to_decimal(receipt.get("advance_applied_total"), quantum),
-		to_decimal(receipt.get("available_credit_applied"), quantum),
-	)):
-		tender = to_decimal(receipt.get("total_to_pay"), quantum)
-	if mode in (*NON_CASH_PAYMENT_METHODS, "Credit Card"):
-		non_cash = tender
-	elif not mode or mode == "Cash":
-		cash = tender
-	return cash, non_cash, custody
+	"""Read net cash and non-cash tender (3-tuple signature preserved for consumers)."""
+	zero = Decimal("0").quantize(quantum)
+	parts = get_tender_breakdown(receipt, quantum)
+	return parts["cash"], parts["non_cash"], zero
 
 
-def _pending_custodial_allocations(source, quantum: Decimal, *, lock: bool = False) -> Decimal:
-	"""Read the commitment from the source row, already locked on financial paths."""
-	held = to_decimal(source.custodial_pending_amount, quantum)
-	if held >= 0:
-		return held
-
-	# Compatibility for custody sources created before the source carried its commitment.
-	total = frappe.db.sql(
-		f"""
-		SELECT COALESCE(SUM(prp.amount), 0)
-		FROM `tabPayment Receipt Payment` prp
-		INNER JOIN `tabPayment Receipt` pr ON pr.name = prp.parent
-		WHERE prp.parenttype = 'Payment Receipt'
-		  AND prp.parentfield = 'payment_methods'
-		  AND prp.payment_method = 'Custodial Reapplication'
-		  AND prp.custodial_source_receipt = %s
-		  AND pr.docstatus = 1
-		  AND pr.status = 'Pending Verification'
-		{"LOCK IN SHARE MODE" if lock else ""}
-		""",
-		(source.name,),
-	)[0][0]
-	return to_decimal(total, quantum)
+def get_collection_totals(start_date, end_date, quantum: Decimal) -> dict:
+	"""Sum paid tender and credit-only applications in the caller's read scope."""
+	rows = read_rows(
+		_RECEIPT_DOCTYPE, ("payment_date", *_TENDER_BREAKDOWN_FIELDS),
+		{"docstatus": 1, "status": "Paid",
+		 "payment_date": ["between", [f"{start_date} 00:00:00", f"{end_date} 23:59:59.999999"]]},
+		order_by=None, limit_page_length=0,
+	)
+	if rows is None:
+		return {}
+	totals = dict(today=Decimal(0), month=Decimal(0), credit_today=Decimal(0), credit_month=Decimal(0))
+	for row in rows:
+		tender = get_tender_breakdown(row, quantum)
+		is_credit = tender["operation_type"] == "Credit Application"
+		amount = tender["credit_applied"] if is_credit else tender["external_total"]
+		totals["credit_month" if is_credit else "month"] += amount
+		if getdate(row.payment_date) == end_date:
+			totals["credit_today" if is_credit else "today"] += amount
+	return totals
 
 
-def _premises_location(premises: str | None) -> str:
+def get_cash_session_non_cash_summaries(
+	sessions,
+	quantums: dict[str, Decimal],
+	visible_bank_accounts=None,
+) -> dict[str, dict | None]:
+	"""Owner batch projection of informational non-cash tender by Cash Session.
+
+	Preserves native Frappe read/field permissions and bank-account User Permission scoping.
+	"""
+	if not sessions:
+		return {}
+	session_map = (
+		sessions
+		if isinstance(sessions, dict)
+		else {str(s): frappe._dict(name=str(s), collection_point=None) for s in sessions if s}
+	)
+	rows = read_rows(
+		_RECEIPT_DOCTYPE,
+		("cash_session", "collection_point", "bank_account", *_TENDER_BREAKDOWN_FIELDS),
+		{"docstatus": 1, "status": "Paid", "cash_session": ["in", list(session_map)]},
+		order_by=None,
+		limit_page_length=0,
+	)
+	if rows is None:
+		return dict.fromkeys(session_map, None)
+
+	accum: dict[str, dict[str, Decimal]] = {}
+	for sname in session_map:
+		q = quantums[sname]
+		z = Decimal("0").quantize(q)
+		accum[sname] = {
+			"total_amount": z,
+			"bank_deposit": z,
+			"card": z,
+			"legacy_non_cash": z,
+		}
+
+	for row in rows:
+		sname = row.cash_session
+		expected_point = getattr(session_map[sname], "collection_point", None)
+		if expected_point and row.collection_point != expected_point:
+			continue
+		if visible_bank_accounts is not None and row.bank_account and row.bank_account not in visible_bank_accounts:
+			continue
+		q = quantums[sname]
+		parts = get_tender_breakdown(row, q)
+		acc = accum[sname]
+		acc["total_amount"] = (acc["total_amount"] + parts["non_cash"]).quantize(q)
+		acc["bank_deposit"] = (acc["bank_deposit"] + parts["bank_deposit"]).quantize(q)
+		acc["card"] = (acc["card"] + parts["card"]).quantize(q)
+		acc["legacy_non_cash"] = (acc["legacy_non_cash"] + parts["legacy_non_cash"]).quantize(q)
+
+	summaries: dict[str, dict | None] = {}
+	for sname, acc in accum.items():
+		q = quantums[sname]
+		z = Decimal("0").quantize(q)
+		by_method: list[dict] = []
+		if acc["bank_deposit"] > z:
+			by_method.append({"payment_method": "Bank Deposit", "amount": str(acc["bank_deposit"])})
+		if acc["card"] > z:
+			by_method.append({"payment_method": "Card", "amount": str(acc["card"])})
+		if acc["legacy_non_cash"] > z:
+			by_method.append({"payment_method": "Legacy Non-Cash", "amount": str(acc["legacy_non_cash"])})
+		summaries[sname] = {
+			"total_amount": acc["total_amount"],
+			"bank_deposit": acc["bank_deposit"],
+			"card": acc["card"],
+			"legacy_non_cash": acc["legacy_non_cash"],
+			"by_method": by_method,
+		}
+	return summaries
+
+
+def get_cash_session_non_cash_totals(sessions, quantums, visible_bank_accounts) -> dict:
+	"""Read non-cash tender totals by authorized cash session, preserving the bank account scope."""
+	summaries = get_cash_session_non_cash_summaries(sessions, quantums, visible_bank_accounts)
+	return {
+		sname: (None if summary is None else summary["total_amount"])
+		for sname, summary in summaries.items()
+	}
+
+
+def _current_non_cash_projection(receipt, quantum: Decimal) -> dict:
+	"""Read current tender after serializing with payments and close on this session."""
+	sname = receipt.cash_session
+	collection_point = receipt.collection_point
+	lock_cash_sessions([sname])
+	zero = Decimal("0").quantize(quantum)
+	rows = frappe.db.get_values(
+		_RECEIPT_DOCTYPE,
+		{"docstatus": 1, "status": "Paid", "cash_session": sname},
+		["collection_point", *_TENDER_BREAKDOWN_FIELDS],
+		as_dict=True, for_update=True,
+	)
+	total_dec = zero
+	bd_dec = zero
+	card_dec = zero
+	legacy_dec = zero
+	for row in rows:
+		if collection_point and row.get("collection_point") and row["collection_point"] != collection_point:
+			continue
+		parts = get_tender_breakdown(row, quantum)
+		total_dec = (total_dec + parts["non_cash"]).quantize(quantum)
+		bd_dec = (bd_dec + parts["bank_deposit"]).quantize(quantum)
+		card_dec = (card_dec + parts["card"]).quantize(quantum)
+		legacy_dec = (legacy_dec + parts["legacy_non_cash"]).quantize(quantum)
+	by_method: list[dict] = []
+	if bd_dec > zero:
+		by_method.append({"payment_method": "Bank Deposit", "amount": str(bd_dec)})
+	if card_dec > zero:
+		by_method.append({"payment_method": "Card", "amount": str(card_dec)})
+	if legacy_dec > zero:
+		by_method.append({"payment_method": "Legacy Non-Cash", "amount": str(legacy_dec)})
+	return {"total_amount": str(total_dec), "by_method": by_method}
+
+
+def _premises_location(premises: str | None, *, translated=True) -> str:
 	if not premises:
 		return ""
 	location = frappe.db.get_value(
@@ -264,14 +498,109 @@ def _premises_location(premises: str | None) -> str:
 		return ""
 	parts = []
 	if location.sector:
-		parts.append(_("Sector {0}").format(location.sector))
+		parts.append((_("Sector {0}") if translated else "Sector {0}").format(location.sector))
 	if location.block:
-		parts.append(_("Block {0}").format(location.block))
+		parts.append((_("Block {0}") if translated else "Block {0}").format(location.block))
 	if location.house_number:
-		parts.append(_("House Number {0}").format(location.house_number))
+		parts.append((_("House Number {0}") if translated else "House Number {0}").format(location.house_number))
 	if location.address_reference:
 		parts.append(location.address_reference)
 	return ", ".join(parts)
+
+
+def _receipt_replay(doc, raw):
+	from qota.common.home import can_read_fields
+
+	result = json.loads(raw) if raw else {"name": doc.name, "status": doc.status}
+	if not can_read_fields(doc.doctype, [key for key in result if doc.meta.has_field(key)]):
+		raise frappe.PermissionError
+	return result
+
+
+def _check_action_idempotency(
+	doc: Document | None,
+	action_slot: str,
+	request_id: str | None,
+	payload_hash: str,
+	*, current=False,
+) -> dict | None:
+	"""Check separate per-action request slot before expected_modified."""
+	if not request_id:
+		return None
+	req_field = f"{action_slot}_request_id"
+	hash_field = f"{action_slot}_payload_hash"
+	res_field = f"{action_slot}_result_json"
+
+	if doc is not None and not current:
+		stored_id = doc.get(req_field)
+		if stored_id and stored_id == request_id:
+			doc.check_permission("read")
+			if doc.get(hash_field) != payload_hash:
+				frappe.throw(
+					_("Request ID '{0}' was already used on {1} with different parameters.").format(
+						request_id, doc.name
+					)
+				)
+			raw = doc.get(res_field)
+			return _receipt_replay(doc, raw)
+
+	existing = frappe.db.get_value(
+		"Payment Receipt",
+		{req_field: request_id},
+		["*"],
+		as_dict=True, for_update=current,
+	)
+	if existing:
+		winner = frappe.get_doc({"doctype": "Payment Receipt", **existing})
+		winner.check_permission("read")
+		if action_slot != "create":
+			winner.check_permission(action_slot)
+		if doc is not None and existing.name != doc.name:
+			frappe.throw(
+				_("Request ID '{0}' was already used on Payment Receipt {1}.").format(
+					request_id, existing.name
+				)
+			)
+		if existing.get(hash_field) != payload_hash:
+			frappe.throw(
+				_("Request ID '{0}' was already used on {1} with different parameters.").format(
+					request_id, existing.name
+				)
+			)
+		raw = existing.get(res_field)
+		return _receipt_replay(winner, raw)
+	return None
+
+
+def _recover_receipt_collision(exc, action, request_id, payload_hash, doc=None):
+	"""Only recover the winning slot after the entire losing savepoint was unwound."""
+	# MariaDB may report either Frappe's field-level index or the named constraint.
+	key = str(exc.args[1]).rsplit("for key ", 1)[-1].strip("'`").split(".")[-1] if len(exc.args) > 1 else None
+	if not exc.args or exc.args[0] != 1062 or key not in {f"uniq_pr_{action}_req_id", f"{action}_request_id"}:
+		raise exc
+	result = _check_action_idempotency(doc, action, request_id, payload_hash, current=True)
+	if result is None:
+		raise exc
+	return result
+
+
+def _require_receipt_request_id(request_id: str | None) -> str:
+	value = (request_id or "").strip()
+	if not value:
+		frappe.throw(_("Request ID is required."))
+	return value
+
+
+def _persist_request_slot(doc: Document, action_slot: str, request_id: str | None, payload_hash: str, result: dict) -> None:
+	if not request_id:
+		return
+	doc._persist_owned_fields(
+		{
+			f"{action_slot}_request_id": request_id,
+			f"{action_slot}_payload_hash": payload_hash,
+			f"{action_slot}_result_json": json.dumps(result, sort_keys=True),
+		},
+	)
 
 
 def on_doctype_update() -> None:
@@ -280,103 +609,252 @@ def on_doctype_update() -> None:
 		["service_contract", "docstatus", "status"],
 		"pr_contract_status_idx",
 	)
+	for slot in ("create", "submit", "cancel"):
+		frappe.db.add_unique(
+			"Payment Receipt",
+			[f"{slot}_request_id"],
+			f"uniq_pr_{slot}_req_id",
+		)
 
 
-class PaymentReceipt(Document):
-	"""Submittable payment receipt coordinating debt settlements, monthly advance deposits, cash change, and refinancing."""
+class PaymentReceipt(DocumentWithProtectedChildren):
+	"""Coordinate settlement, credit applications, tender and refinancing for one receipt."""
 
-	# begin: auto-generated types
-	# This code is auto-generated. Do not modify anything in this block.
+	_execution_issuer = object()
 
-	from typing import TYPE_CHECKING
+	def onload(self):
+		# Match the complete generated location before localizing a historical snapshot.
+		if self.docstatus and "Block " in (self.premises_location or "") and self.premises and frappe.has_permission(
+			"Premises", "read", doc=self.premises
+		):
+			if self.premises_location == _premises_location(self.premises, translated=False):
+				self.set_onload("localized_location", _premises_location(self.premises))
 
-	if TYPE_CHECKING:
-		from frappe.types import DF
-		from qota.collections.doctype.payment_receipt_advance_concept.payment_receipt_advance_concept import PaymentReceiptAdvanceConcept
-		from qota.collections.doctype.payment_receipt_advance_period.payment_receipt_advance_period import PaymentReceiptAdvancePeriod
-		from qota.collections.doctype.payment_receipt_early_installment.payment_receipt_early_installment import PaymentReceiptEarlyInstallment
-		from qota.collections.doctype.payment_receipt_item.payment_receipt_item import PaymentReceiptItem
+	def _sync_session_projection(self, quantum):
+		action = "submit" if cint(self.docstatus) == 1 else "cancel"
+		cap = assert_execution_capability(self, action=action, operation=f"{action}_payment_receipt")
+		summary = _current_non_cash_projection(self, quantum)
+		with cap.authorize_effect(self, self._execution_issuer, "Cash Session", (self.cash_session, summary)):
+			sync_open_session_non_cash_summary(self.cash_session, summary, receipt=self)
 
-		advance_applied_total: DF.Currency
-		advance_authorized_destination: DF.Literal["Monthly Fee Only", "Selected Concepts", "Any Authorized Concept"]
-		advance_deposit_amount: DF.Currency
-		advance_eligible_concepts: DF.Table[PaymentReceiptAdvanceConcept]
-		advance_estimated_periods: DF.Table[PaymentReceiptAdvancePeriod]
-		advance_to_apply_amount: DF.Currency
-		amended_from: DF.Link | None
-		available_advance_balance: DF.Currency
-		cancellation_reason: DF.SmallText | None
-		cancelled_at: DF.Datetime | None
-		cancelled_by: DF.Link | None
-		capital_recalculation_mode: DF.Literal["Reduce Term", "Reduce Installment"]
-		cash_received_amount: DF.Currency
-		cash_session: DF.Data | None
-		change_returned_amount: DF.Currency
-		current_debt: DF.Currency
-		debt_refinancing: DF.Link | None
-		early_installments: DF.Table[PaymentReceiptEarlyInstallment]
-		edit_posting_date: DF.Check
-		full_name: DF.Data | None
-		mode_of_payment: DF.Literal["Cash", "Bank Transfer", "Check", "Credit Card"]
-		net_cash_retained: DF.Currency
-		new_advance_total: DF.Currency
-		payment_date: DF.Datetime
-		payment_items: DF.Table[PaymentReceiptItem]
-		pending_down_payment_amount: DF.Currency
-		premises: DF.Link | None
-		premises_location: DF.SmallText | None
-		projected_late_surcharges_total: DF.Currency
-		reference_no: DF.Data | None
-		refinancing_operation_amount: DF.Currency
-		refinancing_operation_type: DF.Literal["None", "Down Payment Formalization", "Early Installment Payment", "Capital Payment", "Early Full Settlement"]
-		remaining_advance_balance: DF.Currency
-		remarks: DF.SmallText | None
-		selected_obligations_total: DF.Currency
-		service_contract: DF.Link
-		status: DF.Literal["Draft", "Paid", "Cancelled"]
-		subscriber: DF.Link | None
-		subscriber_surplus_authorization: DF.Check
-		surplus_action: DF.Literal["", "Return Change", "Retain as Advance"]
-		surplus_amount: DF.Currency
-		surplus_retained_amount: DF.Currency
-		total_pending: DF.Currency
-		total_to_pay: DF.Currency
-		unallocated_amount: DF.Currency
-		use_available_advance: DF.Check
-	# end: auto-generated types
+	def _post_tender(self, **movement):
+		action = "submit" if cint(self.docstatus) == 1 else "cancel"
+		cap = assert_execution_capability(self, action=action, operation=f"{action}_payment_receipt")
+		effect = tuple(movement.get(field) for field in (
+			"movement_type", "container_type", "container_name", "amount", "physical_delta",
+			"cash_session", "posting_date", "cash_received", "change_returned",
+		))
+		with cap.authorize_effect(self, self._execution_issuer, "Treasury Ledger Entry", effect):
+			record_treasury_movement(receipt=self, **movement)
 
 	def autoname(self) -> None:
-		self.name = next_collections_document_name(self)
+		self.name = next_document_name(self)
+
+	def before_rename(self, *args, **kwargs):
+		block_document_rename(self)
+
+	def before_insert(self) -> None:
+		reject_direct_submitted_insert(self)
+		# A source cancellation checks receipt references under the contract lock.
+		# Acquire that lock before the draft and its child rows are inserted.
+		if self.service_contract:
+			is_treasury_enabled(for_financial_operation=True)
+			frappe.db.get_value("Service Contract", self.service_contract, "name", for_update=True)
+
+	def db_insert(self, *args, **kwargs):
+		reject_direct_submitted_insert(self)
+		return super().db_insert(*args, **kwargs)
+
+	def _submit(self):
+		if get_active_capability(self) is not None:
+			return super()._submit()
+		if getattr(frappe.local, "request", None):
+			frappe.throw(
+				_("Direct submit on Payment Receipt is not permitted. Use the authorized server operation."),
+				frappe.PermissionError,
+			)
+		# Trusted Python callers use exactly the same persisted draft, permission,
+		# version, snapshot and request slot as Desk. Never sign caller-supplied fields.
+		if not self.name or not self.modified or self.is_new():
+			raise frappe.PermissionError
+		submit_payment_receipt(
+			self.name, expected_modified=str(self.modified),
+			request_id=f"DOCUMENT-SUBMIT:{self.name}:{self.modified}",
+			cash_confirmation=self.__dict__.get("__cash_confirmation"),
+		)
+		self.reload()
+		return self
+
+	def _save(self, *args, **kwargs):
+		if cint(self.docstatus):
+			command = _receipt_command.get()
+			cap = get_active_capability(self)
+			if not command or command[0] is not self or not cap or cap.payload_digest != canonical_payload_digest(command[1:]):
+				raise frappe.PermissionError
+		if cint(self.docstatus) == 2:
+			assert_execution_capability(
+				self, action="cancel", operation="cancel_payment_receipt", expected_to_docstatus=2,
+				start=True,
+			)
+		elif cint(self.docstatus) == 1:
+			assert_execution_capability(
+				self, action="submit", operation="submit_payment_receipt", expected_to_docstatus=1,
+				start=True,
+			)
+		token = _receipt_persistence.set(self)
+		try:
+			return super()._save(*args, **kwargs)
+		finally:
+			_receipt_persistence.reset(token)
+
+	def db_update(self):
+		if _receipt_persistence.get() is not self:
+			frappe.throw(_("Payment Receipt changes require the document lifecycle."), frappe.PermissionError)
+		return super().db_update()
+
+	def db_set(self, *args, **kwargs):
+		if cint(frappe.db.get_value(self.doctype, self.name, "docstatus", for_update=True)):
+			frappe.throw(_("Submitted Payment Receipts cannot be edited."), frappe.PermissionError)
+		return super().db_set(*args, **kwargs)
+
+	def _persist_owned_fields(self, fields, *, update_modified=False):
+		return super().db_set(fields, update_modified=update_modified)
+
+	def before_update_after_submit(self) -> None:
+		frappe.throw(
+			_("Submitted Payment Receipts cannot be edited."),
+			frappe.PermissionError,
+		)
+
+	def load_from_db(self):
+		if self.flags.for_update:
+			contract = frappe.db.get_value(self.doctype, self.name, "service_contract")
+			if contract:
+				is_treasury_enabled(for_financial_operation=True)
+				lock_contract_obligations_and_sources(contract)
+			result = super().load_from_db()
+			if self.service_contract != contract:
+				frappe.throw(_("Payment Receipt {0} was modified concurrently. Reload and retry.").format(self.name))
+			return result
+		return super().load_from_db()
 
 	def load_doc_before_save(self, *, raise_exception: bool = False):
-		# Contract closure locks this receipt after the contract. Take the
-		# contract lock before Frappe loads and locks an existing receipt.
-		if self.service_contract:
-			frappe.db.get_value("Service Contract", self.service_contract, "name", for_update=True)
-		if cint(self.docstatus) in (1, 2):
-			self.flags.treasury_active = is_treasury_enabled(for_financial_operation=True)
-		return super().load_doc_before_save(raise_exception=raise_exception)
+		self.flags.treasury_active = is_treasury_enabled(for_financial_operation=True)
+		super().load_doc_before_save(raise_exception=raise_exception)
+		previous = self.get_doc_before_save()
+		if cint(self.docstatus) in (1, 2) and previous and self.service_contract != previous.service_contract:
+			frappe.throw(_("Payment Receipt {0} was modified concurrently. Reload and retry.").format(self.name))
+
+	def _validate_historical_markers(self) -> None:
+		if getattr(frappe.flags, "in_patch", False):
+			return
+		historical_fields = (
+			"is_historical_migrated",
+			"legacy_mode_of_payment",
+			"legacy_origin_evidence",
+			"legacy_accreditation_verified",
+			"legacy_accreditation_evidence",
+			"deposit_application_key",
+			"deposit_reversal_key",
+			"deposit_application_state",
+		)
+		if self.is_new() or cint(self.docstatus) == 0:
+			for field in historical_fields:
+				val = self.get(field)
+				if cint(val) if field in ("is_historical_migrated", "legacy_accreditation_verified") else bool((val or "").strip()):
+					frappe.throw(
+						_("Field '{0}' is system-managed and cannot be set on new or draft Payment Receipts.").format(
+							field
+						)
+					)
+			if self.amended_from:
+				for field in historical_fields:
+					self.set(field, 0 if field in ("is_historical_migrated", "legacy_accreditation_verified") else None)
+		else:
+			prev = self.get_doc_before_save()
+			if prev:
+				for field in (
+					"is_historical_migrated",
+					"legacy_mode_of_payment",
+					"legacy_origin_evidence",
+					"legacy_accreditation_verified",
+					"legacy_accreditation_evidence",
+				):
+					if prev.get(field) != self.get(field):
+						frappe.throw(_("Historical migration fields are immutable."))
+
+	def _historical_bank_origin(self, amount: Decimal, quantum: Decimal) -> dict:
+		"""Verify cutover evidence provisioned by migration for a previously formalized receipt."""
+		origin = frappe.parse_json(self.legacy_origin_evidence or "{}")
+		cutoff = get_global_default("qota_historical_receipt_cutoff")
+		if (
+			not isinstance(origin, dict)
+			or not cutoff
+			or not cint(self.is_historical_migrated)
+			or self.legacy_mode_of_payment not in LEGACY_BANK_MODES
+			or origin.get("receipt") != self.name
+			or origin.get("contract") != self.service_contract
+			or origin.get("mode") != self.legacy_mode_of_payment
+			or cint(origin.get("docstatus")) != 1
+			or origin.get("cutoff") != cutoff
+			or not origin.get("formalized_at")
+			or get_datetime(origin["formalized_at"]) > get_datetime(cutoff)
+			or to_decimal(origin.get("amount"), quantum) != amount
+			or amount < quantum
+		):
+			frappe.throw(_("Historical bank receipt {0} lacks verified cutover provenance.").format(self.name))
+		return origin
+
+	def _verify_historical_bank_accreditation(self, amount: Decimal, quantum: Decimal) -> None:
+		origin = self._historical_bank_origin(amount, quantum)
+		evidence = frappe.parse_json(self.legacy_accreditation_evidence or "{}")
+		if (
+			not cint(self.legacy_accreditation_verified)
+			or not isinstance(evidence, dict)
+			or evidence.get("origin_digest") != canonical_payload_digest(origin)
+			or to_decimal(evidence.get("amount"), quantum) != amount
+			or not all(evidence.get(key) for key in (
+				"bank_account", "reference", "date", "attachment", "file_digest", "verified_by",
+				"verified_at", "verification_note",
+			))
+		):
+			frappe.throw(
+				_("Historical bank receipt {0} lacks verified accreditation provenance and evidence.").format(
+					self.name
+				)
+			)
+		attachment = validate_private_supporting_attachment(
+			evidence["attachment"], field_label=_("Historical Accreditation Attachment")
+		)
+		if _historical_accreditation_file_digest(attachment) != evidence["file_digest"]:
+			frappe.throw(_("Historical accreditation evidence has changed."))
 
 	def validate(self) -> None:
-		# Drafts and receipts being submitted have no custodial refunds.
-		self.custodial_refund_entries = None
+		self._validate_historical_markers()
+		prev = self.get_doc_before_save()
+		for action in ("create", "submit", "cancel"):
+			for suffix in ("request_id", "payload_hash", "result_json"):
+				field = f"{action}_{suffix}"
+				if (self.get(field) or "") != ((prev.get(field) or "") if prev else ""):
+					frappe.throw(_("Payment Receipt request identity is system-managed."), frappe.PermissionError)
+		frozen = bool(prev and cint(prev.docstatus) != 0)
+		for table_field, child_dt in (
+			("payment_items", "Payment Receipt Item"),
+			("early_installments", "Payment Receipt Early Installment"),
+			("advance_estimated_periods", "Payment Receipt Advance Period"),
+			("advance_eligible_concepts", "Payment Receipt Advance Concept"),
+		):
+			validate_child_row_provenance(self, table_field, child_dt, frozen=frozen)
 		submitting = cint(self.docstatus) == 1
-		self._validate_contract(for_update=True)
+		self.flags.treasury_active = is_treasury_enabled(for_financial_operation=True)
+		self._validate_contract(for_update=submitting)
 		if not submitting:
-			self.flags.treasury_active = is_treasury_enabled(for_financial_operation=True)
 			if self.flags.treasury_active:
 				get_and_lock_active_cash_session(require_current_day=True, current=True)
-			# These fields identify the session that actually receives the payment.
 			self.cash_session = None
 			self.collection_point = None
 		if submitting and getdate(self.payment_date) > local_today():
 			frappe.throw(_("Payment Date cannot be in the future."))
-		assert_no_pending_contract_payment_verification(
-			self.service_contract,
-			exclude_receipt=None if self.is_new() else self.name,
-			operation_label=_("Payment Receipt"),
-			for_update=True,
-		)
 		if submitting:
 			expire_overdue_proposals(self.service_contract)
 		self._validate_and_compute_all()
@@ -393,7 +871,7 @@ class PaymentReceipt(Document):
 			as_dict=True,
 			for_update=for_update,
 		)
-		if not sc or cint(sc.docstatus) != 1 or sc.status in ("Closed", "Cancelled"):
+		if not is_open_contract(sc):
 			frappe.throw(
 				_("Service Contract {0} must be submitted and not Closed or Cancelled.").format(
 					self.service_contract
@@ -418,13 +896,18 @@ class PaymentReceipt(Document):
 
 		# 1. Resolve and validate payment_items
 		self.payment_items = [
-			item for item in self.payment_items or []
-			if item.debt_ledger_entry or item.monthly_bill_group or item.regularization_group
+			item
+			for item in self.payment_items or []
+			if item.debt_ledger_entry
+			or item.monthly_bill_group
+			or item.regularization_group
 			or item.payment_concept not in OPERATION_DISPLAY_CONCEPTS
 		]
 		submitting = cint(self.docstatus) == 1
 		charge_mode = get_regularization_charge_mode()
-		pending = _read_pending_balances(self.service_contract, self.payment_date, lock=submitting, project_late=False)
+		pending = _read_pending_balances(
+			self.service_contract, self.payment_date, lock=submitting, project_late=False
+		)
 		self.current_debt = float(to_decimal(pending["current_debt"], quantum))
 		pending_by_id = {_obligation_key(debt): debt for debt in pending["debts"]}
 		self._expand_grouped_selections(pending["debts"], quantum)
@@ -436,13 +919,18 @@ class PaymentReceipt(Document):
 		items_total = zero
 		projected_surcharges_total = zero
 		late_debts = {}
+		fee_sources = get_monthly_fee_sources({
+			row.monthly_bill_group for row in pending["debts"] if row.monthly_bill_group
+		})
 
-		if cint(self.use_available_advance) or to_decimal(self.advance_to_apply_amount, quantum):
-			frappe.throw(_("Convert monthly advances to available credit before using them on a Payment Receipt."))
+		assert_no_direct_monthly_advance_on_receipt(
+			self.use_available_advance,
+			self.advance_to_apply_amount,
+			[item.requested_advance_amount for item in (self.payment_items or [])],
+			quantum,
+		)
 
 		for item in self.payment_items or []:
-			if to_decimal(item.requested_advance_amount, quantum):
-				frappe.throw(_("Convert monthly advances to available credit before using them on a Payment Receipt."))
 			self.resolve_item_debt(item)
 			if not item.debt_ledger_entry:
 				frappe.throw(_("Each payment obligation must refer to an eligible Debt Ledger Entry."))
@@ -451,42 +939,10 @@ class PaymentReceipt(Document):
 				frappe.throw(_("Every Payment Receipt Item must have an amount greater than zero."))
 			item.amount = float(amt_dec)
 
-			dle = frappe.db.get_value(
-				"Debt Ledger Entry",
-				item.debt_ledger_entry,
-				[
-					"name",
-					"docstatus",
-					"service_contract",
-					"entry_type",
-					"billing_period",
-					"due_date",
-					"outstanding_amount",
-					"is_reserved",
-					"reserved_by_refinancing",
-					"reserved_until",
-					"description",
-					"reference_doctype",
-					"reference_name",
-					"monthly_bill",
-					"is_independent_charge",
-				],
-				as_dict=True,
-				for_update=cint(self.docstatus) == 1,
-			)
-			if not dle or cint(dle.docstatus) == 2 or dle.service_contract != self.service_contract:
-				frappe.throw(_("Invalid Debt Ledger Entry {0} for this contract.").format(item.debt_ledger_entry))
-			if cint(dle.is_reserved) and (
-				not dle.reserved_until or get_datetime(dle.reserved_until) >= local_now()
-			):
-				frappe.throw(
-					_(
-						"Obligation {0} is reserved by Debt Refinancing {1} and cannot be paid directly on an ordinary receipt."
-					).format(dle.name, dle.reserved_by_refinancing)
-				)
-			selection = pending_by_id.get(dle.name)
+			selection = pending_by_id.get(item.debt_ledger_entry)
 			if not selection:
-				frappe.throw(_("Obligation {0} is already fully settled.").format(dle.name))
+				reject_unavailable_obligation(self.service_contract, item.debt_ledger_entry)
+			dle = selection
 			key = dle.name
 			if key in seen_dles:
 				frappe.throw(_("Duplicate obligation {0} in Payment Items.").format(dle.name))
@@ -524,14 +980,16 @@ class PaymentReceipt(Document):
 			items_total = (items_total + amt_dec).quantize(quantum)
 
 			if item.monthly_bill_group:
-				late_debt = dle.name if dle.entry_type == "Monthly Fee" else _late_charge_debt(item.monthly_bill_group)
+				late_debt = dle.name if dle.entry_type == "Monthly Fee" else fee_sources.get(item.monthly_bill_group)
 				if late_debt:
 					late_debts[late_debt] = (item.monthly_bill_group, item.billing_period)
+
 		late_quotes = []
 		late_lines = []
+		quotes = project_monthly_bill_late_surcharges_batch(late_debts, pay_dt)
 		for debt in sorted(late_debts):
 			closed_amount = zero
-			for charge in project_monthly_bill_late_surcharges(debt, pay_dt):
+			for charge in quotes.get(debt, []):
 				closed_amount += to_decimal(charge["amount"], quantum)
 			if closed_amount:
 				bill, period = late_debts[debt]
@@ -541,13 +999,12 @@ class PaymentReceipt(Document):
 		self.flags.late_charge_debts = sorted(late_debts)
 		self.flags.late_surcharge_lines = late_lines
 		self.late_surcharge_breakdown = json.dumps(late_lines) if late_lines else None
-		# Validate chronological order per concept
+
 		for concept, payments in selected_by_concept.items():
 			validate_chronological_settlement(
-				self.service_contract, concept, payments, quantum, for_update=cint(self.docstatus) == 1
+				self.service_contract, concept, payments, quantum, for_update=submitting
 			)
 
-		# Validate Reconnection Fee eligibility
 		self.validate_reconnection_fee_eligibility(quantum)
 
 		# 2. Validate Refinancing Operation (if selected)
@@ -559,7 +1016,7 @@ class PaymentReceipt(Document):
 			self.refinancing_operation_amount = 0.0
 			self.early_installments = []
 
-		# 3. Validate Advance Deposit
+		# 3. Validate Advance Deposit (A)
 		adv_deposit = to_decimal(self.advance_deposit_amount or 0, quantum)
 		if adv_deposit < zero:
 			frappe.throw(_("Advance Deposit Amount cannot be negative."))
@@ -571,6 +1028,7 @@ class PaymentReceipt(Document):
 				_("Add at least one obligation, advance deposit, or refinancing operation to the Payment Receipt.")
 			)
 
+		# 4. Economic quadrature: S = O + M + R; 0 <= C <= min(S, avail_credit); E = S - C + A
 		balances = get_contract_balance_breakdown(self.service_contract, lock=submitting)
 		avail_adv, avail_credit = balances[MONTHLY_ADVANCE], balances[AVAILABLE_CREDIT]
 		self.available_advance_balance = float(avail_adv)
@@ -579,14 +1037,14 @@ class PaymentReceipt(Document):
 		self.available_credit_application = cfg.available_credit_application
 		total_settled = (items_total + projected_surcharges_total + ref_op_amount).quantize(quantum)
 		credit = self._available_credit_to_apply(total_settled, avail_credit, quantum)
-		total_obligation_cash = (total_settled - credit).quantize(quantum)
-		if not allow_partial and total_obligation_cash > zero:
+		total_obligation_external = (total_settled - credit).quantize(quantum)
+		if not allow_partial and total_obligation_external > zero:
 			for item in self.payment_items or []:
 				if cint(item.is_partial_payment):
 					frappe.throw(
 						_(
-							"Partial cash payments are disabled in Collections Settings. "
-							"Obligation {0} requires full settlement ({1}) when paying with cash."
+							"Partial payments are disabled in Collections Settings. "
+							"Obligation {0} requires full settlement ({1}) when paying with external funds."
 						).format(item.debt_ledger_entry, item.original_outstanding)
 					)
 			for bill, paid_sum in selected_by_bill_group.items():
@@ -597,8 +1055,8 @@ class PaymentReceipt(Document):
 				if paid_sum < expected_sum:
 					frappe.throw(
 						_(
-							"Partial cash payments are disabled in Collections Settings. "
-							"Monthly Bill {0} requires full settlement ({1}) when paying with cash."
+							"Partial payments are disabled in Collections Settings. "
+							"Monthly Bill {0} requires full settlement ({1}) when paying with external funds."
 						).format(bill, expected_sum)
 					)
 			for reg, paid_sum in selected_by_reg_group.items():
@@ -609,23 +1067,26 @@ class PaymentReceipt(Document):
 				if paid_sum < expected_sum:
 					frappe.throw(
 						_(
-							"Partial cash payments are disabled in Collections Settings. "
-							"Billing Adjustment {0} requires full settlement ({1}) when paying with cash."
+							"Partial payments are disabled in Collections Settings. "
+							"Billing Adjustment {0} requires full settlement ({1}) when paying with external funds."
 						).format(reg, expected_sum)
 					)
 
-		credit_left = credit
-		for item in self.payment_items or []:
+		credit_alloc = allocate_receipt_available_credit(
+			applied_credit=credit,
+			item_amounts=[to_decimal(item.amount, quantum) for item in (self.payment_items or [])],
+			projected_surcharges_total=projected_surcharges_total,
+			quantum=quantum,
+		)
+		for item, (item_credit, item_external) in zip(
+			self.payment_items or [], credit_alloc["item_allocations"], strict=True
+		):
 			item.advance_portion = 0.0
-			amount = to_decimal(item.amount, quantum)
-			item_credit = min(amount, credit_left)
 			item.available_credit_portion = float(item_credit)
-			item.cash_portion = float(amount - item_credit)
-			credit_left -= item_credit
+			item.cash_portion = float(item_external)
 
-		surcharge_credit = min(projected_surcharges_total, credit_left)
-		self.surcharge_credit_applied = float(surcharge_credit)
-		self.refinancing_credit_applied = float(credit_left - surcharge_credit)
+		self.surcharge_credit_applied = float(credit_alloc["surcharge_credit"])
+		self.refinancing_credit_applied = float(credit_alloc["refinancing_credit"])
 		self.available_credit_applied = float(credit)
 		self.remaining_available_credit = float(avail_credit - credit)
 
@@ -633,37 +1094,54 @@ class PaymentReceipt(Document):
 		self.advance_applied_total = 0.0
 		self.selected_obligations_total = float(items_total)
 
-		total_required_cash = (total_settled - credit + adv_deposit).quantize(quantum)
+		external_required = (total_settled - credit + adv_deposit).quantize(quantum)
 		self.total_settled = float(total_settled)
-		self.total_to_pay = float(total_settled + adv_deposit)
+		self.total_to_pay = float((total_settled + adv_deposit).quantize(quantum))
 
-		cash_portion, non_cash_portion, custodial_portion = self._validate_and_normalize_payment_methods(
-			total_required_cash,
+		# Strict lock order on submit: acquire L10 (Cash Session / Collection Point) BEFORE L11a/L11b/L12a (Bank/POS/Deposit).
+		session_doc = None
+		if submitting and self.flags.treasury_active:
+			session_doc = get_and_lock_active_cash_session(require_current_day=True, current=True)
+			self.cash_session = session_doc.name
+			self.collection_point = session_doc.collection_point
+		elif submitting:
+			self.cash_session = None
+			self.collection_point = None
+
+		cash_portion, bd_portion, card_portion = self._validate_and_normalize_payment_methods(
+			external_required,
 			quantum,
 			preview=preview,
 			submitting=submitting,
 		)
+		non_cash_portion = (bd_portion + card_portion).quantize(quantum)
+
 		cash_confirmation_required = bool(
 			cint(cfg.get("enable_change_calculation")) and cash_portion > zero
 		)
 		self._validate_cash_confirmation(cash_portion, quantum, cash_confirmation_required)
 		self.net_cash_retained = float(cash_portion)
 		if submitting:
-			self.net_cash_retained = float(
-				to_decimal(self.cash_received_amount, quantum) - to_decimal(self.change_returned_amount, quantum)
-			)
+			if cash_portion > zero:
+				self.net_cash_retained = float(
+					to_decimal(self.cash_received_amount, quantum)
+					- to_decimal(self.change_returned_amount, quantum)
+				)
+			else:
+				self.net_cash_retained = 0.0
 
-		if submitting and self.flags.treasury_active:
-			points, accounts = self.get_custodial_containers(lock=True)
-			session_doc = get_and_lock_active_cash_session(
-				require_current_day=True, additional_points=points, treasury_accounts=accounts, current=True
+		if submitting and session_doc is not None and cash_portion > zero:
+			validate_movement_time(
+				assert_treasury_enabled(), "Collection Point", session_doc.collection_point, getdate(self.payment_date),
+				effective_at=self.payment_date, session=session_doc.name, label=_("Payment Date"),
 			)
-			self.cash_session = session_doc.name
-			self.collection_point = session_doc.collection_point
 			change_dec = to_decimal(self.change_returned_amount, quantum)
 			if change_dec > zero:
 				cp_balances = get_container_balances(
-					"Collection Point", session_doc.collection_point, session_doc.enablement_cycle, for_update=True
+					"Collection Point",
+					session_doc.collection_point,
+					session_doc.enablement_cycle,
+					for_update=True,
 				)
 				cash_available = cp_balances["available_balance"] + to_decimal(self.cash_received_amount, quantum)
 				if cash_available < change_dec:
@@ -672,15 +1150,8 @@ class PaymentReceipt(Document):
 							"Insufficient available cash in Collection Point {0} ({1}) to return change of {2}."
 						).format(session_doc.collection_point, cash_available, change_dec)
 					)
-		elif submitting:
-			self.cash_session = None
-			self.collection_point = None
 
 		self.registered_at = local_now() if submitting else None
-		self.verified_at = None
-		self.payment_verification = None
-		self.custodial_remaining_amount = 0
-
 		self.unallocated_amount = self.new_advance_total = float(adv_deposit)
 		self.remaining_advance_balance = float(avail_adv + adv_deposit)
 		self._validate_settlement_snapshot(
@@ -689,11 +1160,11 @@ class PaymentReceipt(Document):
 			charge_mode,
 			quantum,
 			cash_portion=cash_portion,
+			bd_portion=bd_portion,
+			card_portion=card_portion,
 			non_cash_portion=non_cash_portion,
-			custodial_portion=custodial_portion,
 		)
 
-		# Compute informational snapshot total_pending (bounded applications on current_debt)
 		applied_to_current_debt = zero
 		remaining_map = {k: to_decimal(v["amount"], quantum) for k, v in pending_by_id.items()}
 		for item in self.payment_items or []:
@@ -731,7 +1202,8 @@ class PaymentReceipt(Document):
 				frappe.throw(_("Every Payment Receipt Item must have an amount greater than zero."))
 			if row.monthly_bill_group:
 				components = sorted(
-					bill_groups.get(row.monthly_bill_group, []), key=lambda entry: entry.payment_concept != "Monthly Fee",
+					bill_groups.get(row.monthly_bill_group, []),
+					key=lambda entry: entry.payment_concept != "Monthly Fee",
 				)
 				for entry in components:
 					paid = min(remaining, to_decimal(entry.amount, quantum))
@@ -745,10 +1217,12 @@ class PaymentReceipt(Document):
 					item.description = entry.description
 					remaining -= paid
 				if remaining:
-					frappe.throw(_("The selected monthly bill balance changed. Review the amount before confirming."))
+					frappe.throw(
+						_("The selected monthly bill balance changed. Review the amount before confirming.")
+					)
 			else:
 				components = sorted(
-					reg_groups.get(row.regularization_group, []), key=_regularization_order_key,
+					reg_groups.get(row.regularization_group, []), key=_regularization_order_key
 				)
 				for entry in components:
 					paid = min(remaining, to_decimal(entry.amount, quantum))
@@ -762,240 +1236,181 @@ class PaymentReceipt(Document):
 					item.description = entry.description
 					remaining -= paid
 				if remaining:
-					frappe.throw(_("The selected regularization balance changed. Review the amount before confirming."))
+					frappe.throw(
+						_("The selected regularization balance changed. Review the amount before confirming.")
+					)
 		for index, row in enumerate(self.payment_items, 1):
 			row.idx = index
 
 	def _available_credit_to_apply(self, total: Decimal, available: Decimal, quantum: Decimal) -> Decimal:
-		maximum = min(total, available)
+		applied, normalized_requested = resolve_available_credit_application(
+			total_settled=total,
+			available_credit=available,
+			application_mode=self.available_credit_application,
+			requested_credit=self.requested_available_credit,
+			quantum=quantum,
+		)
 		if self.available_credit_application == "Automatic":
-			self.requested_available_credit = 0
-			return maximum
-		try:
-			requested = to_decimal(self.requested_available_credit, quantum)
-		except InvalidOperation:
-			requested = Decimal("NaN")
-		if not requested.is_finite() or requested < 0 or requested > maximum:
-			frappe.throw(_("Available credit to apply must be between zero and {0}.").format(maximum))
-		return requested
+			self.requested_available_credit = float(normalized_requested)
+		return applied
 
 	def _validate_and_normalize_payment_methods(
 		self,
-		total_required: Decimal,
+		external_required: Decimal,
 		quantum: Decimal,
 		*,
 		preview: bool = False,
 		submitting: bool = False,
 	) -> tuple[Decimal, Decimal, Decimal]:
 		zero = Decimal("0").quantize(quantum)
+
+		# Full credit application (zero external tender)
+		if external_required < quantum:
+			self.receipt_operation_type = "Credit Application"
+			self.mode_of_payment = ""
+			self.bank_deposit = None
+			self.bank_account = None
+			self.bank_deposit_amount = 0.0
+			self.pos_terminal = None
+			self.card_amount = 0.0
+			self.pos_reference = None
+			self.reference_no = None
+			self.supporting_attachment = None
+			self.cash_portion_total = 0.0
+			self.non_cash_portion_total = 0.0
+			return zero, zero, zero
+
+		self.receipt_operation_type = "Collection"
 		mode = (self.mode_of_payment or "Cash").strip()
 		if mode not in ALLOWED_MODES_OF_PAYMENT:
 			frappe.throw(
-				_("Invalid Mode of Payment '{0}'. Choose one of: {1}.").format(
+				_("Invalid Mode of Payment '{0}'. Allowed modes: {1}.").format(
 					mode, ", ".join(ALLOWED_MODES_OF_PAYMENT)
 				)
 			)
 		self.mode_of_payment = mode
 
-		if total_required < quantum:
-			self.payment_methods = []
-			self.cash_portion_total = 0.0
-			self.non_cash_portion_total = 0.0
-			self.custodial_portion_total = 0.0
-			if mode == "Cash":
-				self.reference_no = None
-				self.destination_account = None
-				self.check_bank = None
-				self.check_date = None
-				self.supporting_attachment = None
-			return zero, zero, zero
-
-		rows = list(self.payment_methods or [])
-		if mode in SINGLE_PAYMENT_METHODS:
-			if len(rows) > 1:
-				frappe.throw(_("Select Mode of Payment 'Combined' when specifying multiple payment methods."))
-			if len(rows) == 1 and rows[0].payment_method != mode:
+		# Reject cross-mode conflicting inputs explicitly
+		if mode not in BANK_DEPOSIT_MODES and (
+			(self.bank_deposit or "").strip() or to_decimal(self.bank_deposit_amount, quantum) >= quantum
+		):
+			if not preview:
 				frappe.throw(
-					_("Payment Method line '{0}' does not match Mode of Payment '{1}'.").format(
-						rows[0].payment_method, mode
-					)
+					_("Bank Deposit details cannot be combined with Mode of Payment '{0}'.").format(_(mode))
 				)
-			if not rows:
-				row = self.append(
-					"payment_methods",
-					{
-						"payment_method": mode,
-						"amount": float(total_required),
-						"reference_no": self.reference_no,
-						"destination_account": self.destination_account,
-						"check_bank": self.check_bank,
-						"check_date": self.check_date,
-						"supporting_attachment": self.supporting_attachment,
-					},
+			self.bank_deposit = None
+			self.bank_deposit_amount = 0.0
+		if mode not in CARD_MODES and (
+			(self.pos_terminal or "").strip()
+			or to_decimal(self.card_amount, quantum) >= quantum
+			or (self.pos_reference or "").strip()
+		):
+			if not preview:
+				frappe.throw(
+					_("Card / POS details cannot be combined with Mode of Payment '{0}'.").format(_(mode))
 				)
-				rows = [row]
-			else:
-				row = rows[0]
-				row.amount = float(total_required)
-				row.reference_no = row.reference_no or self.reference_no
-				row.destination_account = row.destination_account or self.destination_account
-				row.check_bank = row.check_bank or self.check_bank
-				row.check_date = row.check_date or self.check_date
-				row.supporting_attachment = row.supporting_attachment or self.supporting_attachment
-			if mode == "Cash":
-				self.reference_no = None
-				self.destination_account = None
-				self.check_bank = None
-				self.check_date = None
-				self.supporting_attachment = None
-			else:
-				self.reference_no = (row.reference_no or "").strip() or None
-				self.destination_account = row.destination_account or None
-				self.check_bank = (row.check_bank or "").strip() or None if mode == "Check" else None
-				self.check_date = row.check_date if mode == "Check" else None
-				self.supporting_attachment = row.supporting_attachment or None
-		else:
-			if not rows:
-				frappe.throw(_("Add at least one payment line in Payment Methods for a Combined payment."))
-			if len(rows) == 1 and rows[0].payment_method != "Custodial Reapplication":
+			self.pos_terminal = None
+			self.card_amount = 0.0
+			self.pos_reference = None
+
+		cash_dec = zero
+		bd_dec = zero
+		card_dec = zero
+
+		if mode == "Cash":
+			cash_dec = external_required
+			self.bank_deposit = None
+			self.bank_account = None
+			self.bank_deposit_amount = 0.0
+			self.pos_terminal = None
+			self.card_amount = 0.0
+			self.pos_reference = None
+			self.supporting_attachment = None
+		elif mode == "Bank Deposit":
+			bd_dec = external_required
+			self.bank_deposit_amount = float(bd_dec)
+			self.pos_terminal = None
+			self.card_amount = 0.0
+			self.pos_reference = None
+			self.supporting_attachment = None
+		elif mode == "Card":
+			card_dec = external_required
+			self.card_amount = float(card_dec)
+			self.bank_deposit = None
+			self.bank_deposit_amount = 0.0
+		elif mode == "Cash and Bank Deposit":
+			bd_dec = to_decimal(self.bank_deposit_amount, quantum)
+			if not preview and (bd_dec < quantum or bd_dec >= external_required):
 				frappe.throw(
 					_(
-						"Combined payments require at least two payment lines (or a Custodial Reapplication line)."
-					)
+						"For 'Cash and Bank Deposit', Bank Deposit Amount ({0}) must be greater than zero and less than total external payment ({1})."
+					).format(bd_dec, external_required)
+				)
+			bd_dec = min(max(bd_dec, zero), external_required).quantize(quantum)
+			cash_dec = (external_required - bd_dec).quantize(quantum)
+			self.bank_deposit_amount = float(bd_dec)
+			self.pos_terminal = None
+			self.card_amount = 0.0
+			self.pos_reference = None
+			self.supporting_attachment = None
+		elif mode == "Cash and Card":
+			card_dec = to_decimal(self.card_amount, quantum)
+			if not preview and (card_dec < quantum or card_dec >= external_required):
+				frappe.throw(
+					_(
+						"For 'Cash and Card', Card Amount ({0}) must be greater than zero and less than total external payment ({1})."
+					).format(card_dec, external_required)
+				)
+			card_dec = min(max(card_dec, zero), external_required).quantize(quantum)
+			cash_dec = (external_required - card_dec).quantize(quantum)
+			self.card_amount = float(card_dec)
+			self.bank_deposit = None
+			self.bank_deposit_amount = 0.0
+
+		# Validate Bank Deposit leg (L11a -> L12a on submit; drafts never reserve balance)
+		if mode in BANK_DEPOSIT_MODES:
+			bd_name = (self.bank_deposit or "").strip()
+			if not bd_name:
+				if not preview:
+					frappe.throw(_("Bank Deposit is required for Mode of Payment '{0}'.").format(_(mode)))
+				self.bank_account = None
+			else:
+				self.bank_account = validate_receipt_application(bd_name, bd_dec, quantum, submitting=submitting)
+
+
+		# Validate POS Card leg (L11a -> L11b on submit; zero Treasury Ledger Entry at sale)
+		if mode in CARD_MODES:
+			term_name = (self.pos_terminal or "").strip()
+			if not term_name:
+				if not preview:
+					frappe.throw(_("POS Terminal is required for Mode of Payment '{0}'.").format(_(mode)))
+				self.bank_account = None
+			else:
+				term = validate_active_terminal_for_payment(term_name, lock=submitting)
+				self.bank_account = term["bank_account"]
+			raw_pos_ref = (self.pos_reference or "").strip()
+			if not raw_pos_ref:
+				if not preview:
+					frappe.throw(_("POS Authorization Reference is required for Card payments."))
+				self.pos_reference = None
+			else:
+				self.pos_reference = clean_bank_statement_reference(raw_pos_ref)
+			if self.supporting_attachment:
+				self.supporting_attachment = validate_private_supporting_attachment(
+					self.supporting_attachment,
+					field_label=_("Supporting Attachment"),
 				)
 
-		cash_total = zero
-		non_cash_total = zero
-		custodial_total = zero
-		cash_rows = 0
-		custodial_by_source: dict[str, Decimal] = {}
-
-		for idx, row in enumerate(self.payment_methods or [], 1):
-			row.idx = idx
-			row.verified_reference_key = None
-			pm = (row.payment_method or "").strip()
-			if pm not in ALLOWED_LINE_PAYMENT_METHODS:
-				frappe.throw(_("Invalid Payment Method '{0}' on row {1}.").format(pm, idx))
-			row.payment_method = pm
-			row_amt = to_decimal(row.amount, quantum)
-			if row_amt < quantum:
-				frappe.throw(_("Payment Method amount on row {0} must be greater than zero.").format(idx))
-			row.amount = float(row_amt)
-
-			if pm == "Cash":
-				cash_rows += 1
-				if cash_rows > 1:
-					frappe.throw(_("Include at most one Cash line in Payment Methods."))
-				row.reference_no = None
-				row.destination_account = None
-				row.check_bank = None
-				row.check_date = None
-				row.custodial_source_receipt = None
-				row.supporting_attachment = None
-				cash_total = (cash_total + row_amt).quantize(quantum)
-			elif pm in NON_CASH_PAYMENT_METHODS:
-				row.custodial_source_receipt = None
-				clean_ref = (row.reference_no or "").strip()
-				if not preview and not clean_ref:
-					frappe.throw(_("Reference / Check No. is required for {0} on row {1}.").format(_(pm), idx))
-				row.reference_no = clean_ref or None
-				if pm == "Check":
-					clean_bank = (row.check_bank or "").strip()
-					if not preview and (not clean_bank or not row.check_date):
-						frappe.throw(_("Issuing Bank and Check Date are required for Check payments on row {0}.").format(idx))
-					row.check_bank = clean_bank or None
-				else:
-					row.check_bank = None
-					row.check_date = None
-				if row.supporting_attachment:
-					row.supporting_attachment = validate_private_supporting_attachment(
-						row.supporting_attachment,
-						field_label=_("Supporting Attachment"),
-					)
-				if row.destination_account:
-					acc = get_authorized_treasury_account(
-						row.destination_account,
-						ptype="read",
-						require_enabled=not preview,
-						for_update=False,
-					)
-					allowed_types = ("Bank", "Main Cash") if pm == "Check" else ("Bank",)
-					if acc.get("account_type") not in allowed_types:
-						frappe.throw(
-							_("Destination Account {0} must be of type {1} for {2}.").format(
-								row.destination_account,
-								" / ".join(allowed_types),
-								_(pm),
-							)
-						)
-				non_cash_total = (non_cash_total + row_amt).quantize(quantum)
-			elif pm == "Custodial Reapplication":
-				treasury_active = is_treasury_enabled() if preview else self.flags.treasury_active
-				if not treasury_active:
-					frappe.throw(_("Custodial Reapplication requires Treasury to be enabled."))
-				row.destination_account = None
-				row.check_bank = None
-				row.check_date = None
-				row.supporting_attachment = None
-				src_name = (row.custodial_source_receipt or "").strip()
-				if not preview and not src_name:
-					frappe.throw(_("Custodial Source Receipt is required on row {0}.").format(idx))
-				row.custodial_source_receipt = src_name or None
-				if src_name:
-					custodial_by_source[src_name] = (
-						custodial_by_source.get(src_name, zero) + row_amt
-					).quantize(quantum)
-				custodial_total = (custodial_total + row_amt).quantize(quantum)
-
-		lines_sum = (cash_total + non_cash_total + custodial_total).quantize(quantum)
-		if lines_sum != total_required:
+		if (cash_dec + bd_dec + card_dec).quantize(quantum) != external_required:
 			frappe.throw(
-				_("Total of Payment Methods ({0}) must equal the net payment amount due ({1}).").format(
-					lines_sum, total_required
+				_("External payment legs ({0}) must equal net external amount due ({1}).").format(
+					(cash_dec + bd_dec + card_dec).quantize(quantum), external_required
 				)
 			)
 
-		if not preview and custodial_by_source:
-			self._validate_custodial_sources(custodial_by_source, quantum, lock=submitting)
-
-		self.cash_portion_total = float(cash_total)
-		self.non_cash_portion_total = float(non_cash_total)
-		self.custodial_portion_total = float(custodial_total)
-		return cash_total, non_cash_total, custodial_total
-
-	def _validate_custodial_sources(
-		self,
-		custodial_by_source: dict[str, Decimal],
-		quantum: Decimal,
-		*,
-		lock: bool = False,
-	) -> None:
-		exclude_name = None if self.is_new() else self.name
-		for src_name in sorted(custodial_by_source):
-			req_amt = custodial_by_source[src_name]
-			if exclude_name and src_name == exclude_name:
-				frappe.throw(_("A Payment Receipt cannot reference itself as a custodial source."))
-			src = self._get_custodial_source(src_name, lock=lock)
-			if (
-				not src
-				or cint(src.docstatus) != 2
-				or src.status != "Cancelled"
-				or src.cancellation_fund_treatment != "Retain in Custody"
-			):
-				frappe.throw(
-					_("Payment Receipt {0} does not hold active custodial funds for reapplication.").format(src_name)
-				)
-			rem_dec = to_decimal(src.custodial_remaining_amount, quantum)
-			held_dec = _pending_custodial_allocations(src, quantum, lock=lock)
-			if lock and to_decimal(src.custodial_pending_amount, quantum) < 0:
-				src.db_set("custodial_pending_amount", held_dec, update_modified=False)
-			usable_dec = (rem_dec - held_dec).quantize(quantum)
-			if req_amt > usable_dec:
-				frappe.throw(
-					_(
-						"Requested custodial reapplication ({0}) exceeds available custodial balance ({1}) on {2}."
-					).format(req_amt, usable_dec, src_name)
-				)
+		self.cash_portion_total = float(cash_dec)
+		self.non_cash_portion_total = float((bd_dec + card_dec).quantize(quantum))
+		return cash_dec, bd_dec, card_dec
 
 	def _build_settlement_snapshot_payload(
 		self,
@@ -1005,8 +1420,9 @@ class PaymentReceipt(Document):
 		quantum: Decimal,
 		*,
 		cash_portion: Decimal,
+		bd_portion: Decimal,
+		card_portion: Decimal,
 		non_cash_portion: Decimal,
-		custodial_portion: Decimal,
 	) -> str:
 		selected_bills = {item.monthly_bill_group for item in self.payment_items or [] if item.monthly_bill_group}
 		selected_regs = {item.regularization_group for item in self.payment_items or [] if item.regularization_group}
@@ -1026,19 +1442,11 @@ class PaymentReceipt(Document):
 			(_obligation_key(item), str(to_decimal(item.amount, quantum)))
 			for item in self.payment_items or []
 		]
-		methods_payload = [
-			{
-				"payment_method": row.payment_method,
-				"amount": str(to_decimal(row.amount, quantum)),
-				"reference_no": row.reference_no or "",
-				"custodial_source_receipt": row.custodial_source_receipt or "",
-			}
-			for row in (self.payment_methods or [])
-		]
 		payload_obj = {
 			"service_contract": self.service_contract,
 			"effective_payment_date": str(get_datetime(self.payment_date)),
 			"charge_mode": charge_mode,
+			"receipt_operation_type": self.receipt_operation_type,
 			"items": items,
 			"touched_debts": touched_debts,
 			"late_quotes": late_quotes,
@@ -1053,13 +1461,15 @@ class PaymentReceipt(Document):
 			],
 			"available_credit_application": self.available_credit_application,
 			"available_credit_applied": str(to_decimal(self.available_credit_applied, quantum)),
-			# Preserve the existing draft snapshot format. This key stores total tender by all methods.
-			"net_cash_retained": str(cash_portion + non_cash_portion + custodial_portion),
+			"net_cash_retained": str((cash_portion + non_cash_portion).quantize(quantum)),
 			"cash_portion_total": str(cash_portion),
 			"non_cash_portion_total": str(non_cash_portion),
-			"custodial_portion_total": str(custodial_portion),
-			"mode_of_payment": self.mode_of_payment,
-			"payment_methods": methods_payload,
+			"bank_deposit": self.bank_deposit or "",
+			"bank_deposit_amount": str(bd_portion),
+			"pos_terminal": self.pos_terminal or "",
+			"card_amount": str(card_portion),
+			"pos_reference": self.pos_reference or "",
+			"mode_of_payment": self.mode_of_payment or "",
 		}
 		canonical_json = json.dumps(payload_obj, sort_keys=True, separators=(",", ":"))
 		digest = hashlib.sha256(canonical_json.encode()).hexdigest()
@@ -1074,8 +1484,9 @@ class PaymentReceipt(Document):
 		quantum: Decimal,
 		*,
 		cash_portion: Decimal,
+		bd_portion: Decimal,
+		card_portion: Decimal,
 		non_cash_portion: Decimal,
-		custodial_portion: Decimal,
 	) -> None:
 		snapshot_json = self._build_settlement_snapshot_payload(
 			pending_by_id,
@@ -1083,17 +1494,21 @@ class PaymentReceipt(Document):
 			charge_mode,
 			quantum,
 			cash_portion=cash_portion,
+			bd_portion=bd_portion,
+			card_portion=card_portion,
 			non_cash_portion=non_cash_portion,
-			custodial_portion=custodial_portion,
 		)
 		previous = self.get_doc_before_save()
-		if cint(self.docstatus) == 1 and previous and previous.settlement_snapshot and previous.settlement_snapshot != snapshot_json:
+		if (
+			cint(self.docstatus) == 1
+			and previous
+			and previous.settlement_snapshot
+			and previous.settlement_snapshot != snapshot_json
+		):
 			frappe.throw(_("The receipt changed. Save and review the draft before submitting it again."))
 		self.settlement_snapshot = snapshot_json
 
 	def _validate_cash_confirmation(self, required: Decimal, quantum: Decimal, enabled: bool) -> None:
-		# The Desk submits the confirmation with the native Submit request.
-		# It is transient, including when a draft is saved or an amendment is created.
 		confirmation = self.__dict__.pop("__cash_confirmation", None)
 		self.cash_received_amount = 0
 		self.change_returned_amount = 0
@@ -1123,25 +1538,27 @@ class PaymentReceipt(Document):
 		periods = self.advance_estimated_periods or []
 		if not periods and not deposit:
 			return
-		if not periods or deposit < quantum:
-			frappe.throw(_("Select future monthly periods to record an advance deposit."))
-		if self.advance_authorized_destination not in (None, "", "Monthly Fee Only") or self.advance_eligible_concepts:
-			frappe.throw(_("Estimated monthly advances must be authorized for monthly fees only."))
-
 		quotes = _monthly_advance_projection(self.service_contract, evaluation_date=pay_dt)["periods"]
-		expected = [(row["billing_period"], to_decimal(row["amount"], quantum)) for row in quotes[:len(periods)]]
-		selected = [(row.period, to_decimal(row.estimated_amount, quantum)) for row in periods]
-		if selected != expected or sum(amount for _, amount in expected) != deposit:
-			frappe.throw(_("Monthly advance estimates changed or are out of sequence. Select the months again."))
+		validate_advance_deposit_destination_and_periods(
+			advance_deposit=deposit,
+			authorized_destination=self.advance_authorized_destination,
+			eligible_concepts=self.advance_eligible_concepts,
+			selected_periods=[(row.period, to_decimal(row.estimated_amount, quantum)) for row in periods],
+			projected_periods=quotes,
+			quantum=quantum,
+		)
 
 	def _validate_refinancing_operation(self, quantum: Decimal, pay_dt: date) -> Decimal:
 		zero = Decimal("0").quantize(quantum)
 		op = self.refinancing_operation_type
-		status = "Pending Down Payment" if op == "Down Payment Formalization" else "Active"
+		purpose = "down_payment" if op == "Down Payment Formalization" else "active"
 		submitting = cint(self.docstatus) == 1
-		agreement = _find_receipt_refinancing(self.service_contract, status, ["name"], for_update=submitting)
+		agreement = get_receipt_refinancing(self.service_contract, purpose, ["name"], for_update=submitting)
 		if not agreement or (self.debt_refinancing and self.debt_refinancing != agreement.name):
-			frappe.throw(_("No matching {0} refinancing agreement is available for this operation.").format(_(status)))
+			status = _("Pending Down Payment") if purpose == "down_payment" else _("Active")
+			frappe.throw(
+				_("No matching {0} refinancing agreement is available for this operation.").format(status)
+			)
 		self.debt_refinancing = agreement.name
 		ref_doc = frappe.get_doc("Debt Refinancing", agreement.name, for_update=submitting)
 
@@ -1163,29 +1580,8 @@ class PaymentReceipt(Document):
 				_("Debt Refinancing {0} must be Active for operation '{1}'.").format(ref_doc.name, _(op))
 			)
 
-		# Priority guard: emitted pending Refinancing Installments must be settled before early operations
-		pending_emitted = frappe.get_all(
-			"Debt Ledger Entry",
-			filters={
-				"reference_doctype": "Debt Refinancing",
-				"reference_name": ref_doc.name,
-				"entry_type": "Refinancing Installment",
-				"outstanding_amount": [">", 0],
-				"docstatus": ["!=", 2],
-			},
-			fields=["name", "outstanding_amount"],
-		)
 		selected = {item.debt_ledger_entry: to_decimal(item.amount, quantum) for item in self.payment_items or []}
-		unpaid = next(
-			(row for row in pending_emitted if selected.get(row.name, zero) < to_decimal(row.outstanding_amount, quantum)),
-			None,
-		)
-		if unpaid:
-			frappe.throw(
-				_(
-					"Settle pending emitted Refinancing Installment ({0}) before executing '{1}' on {2}."
-				).format(unpaid.name, _(op), ref_doc.name)
-			)
+		assert_emitted_installments_covered(ref_doc.name, selected, _(op), quantum)
 
 		if op == "Early Installment Payment":
 			if not self.early_installments:
@@ -1214,15 +1610,17 @@ class PaymentReceipt(Document):
 			return cap
 
 		if op == "Early Full Settlement":
-			unissued_p = to_decimal(ref_doc.unissued_principal, quantum)
-			unissued_nc = to_decimal(ref_doc.unissued_non_capitalized_interest, quantum)
-			accrued_i = compute_proportional_accrued_interest(ref_doc, pay_dt, quantum)
-			total_settle = (unissued_p + unissued_nc + accrued_i).quantize(quantum)
+			settlement_quote = quote_early_full_settlement(ref_doc, pay_dt, quantum)
+			total_settle = settlement_quote["unissued_total_decimal"]
 			if total_settle < quantum:
-				frappe.throw(_("Debt Refinancing {0} has no remaining unissued balance to settle.").format(ref_doc.name))
+				frappe.throw(
+					_("Debt Refinancing {0} has no remaining unissued balance to settle.").format(ref_doc.name)
+				)
 			quoted_amount = to_decimal(self.refinancing_operation_amount, quantum)
 			if submitting and quoted_amount >= quantum and quoted_amount != total_settle:
-				frappe.throw(_("Refinancing settlement amount changed. Recalculate the settlement before confirming."))
+				frappe.throw(
+					_("Refinancing settlement amount changed. Recalculate the settlement before confirming.")
+				)
 			self.refinancing_operation_amount = float(total_settle)
 			return total_settle
 
@@ -1238,8 +1636,7 @@ class PaymentReceipt(Document):
 			if row.debt_ledger_entry:
 				key = _obligation_key(row)
 				allocations[key] = (
-					allocations.get(key, Decimal("0").quantize(quantum))
-					+ to_decimal(row.amount, quantum)
+					allocations.get(key, Decimal("0").quantize(quantum)) + to_decimal(row.amount, quantum)
 				).quantize(quantum)
 
 		for item in reconn_items:
@@ -1250,272 +1647,173 @@ class PaymentReceipt(Document):
 					for d in uncovered[:5]
 				)
 				frappe.throw(
-					_(
-						"Cannot pay the Reconnection Fee while captured obligations of {0} remain unpaid: {1}."
-					).format(cycle_name, frappe.bold(details))
+					_("Cannot pay the Reconnection Fee while captured obligations of {0} remain unpaid: {1}.").format(
+						cycle_name, frappe.bold(details)
+					)
 				)
 
 	def resolve_item_debt(self, item) -> None:
 		if not item.debt_ledger_entry and item.billing_period and item.payment_concept == "Monthly Fee":
-			item.debt_ledger_entry = frappe.db.get_value(
-				"Debt Ledger Entry",
-				{
-					"service_contract": self.service_contract,
-					"billing_period": item.billing_period,
-					"entry_type": "Monthly Fee",
-					"docstatus": ["!=", 2],
-					"outstanding_amount": [">", 0],
-				},
-				"name",
-			)
-
-	def requires_payment_verification(self) -> bool:
-		quantum, _prec = get_currency_quantum()
-		return bool(
-			to_decimal(self.non_cash_portion_total, quantum) >= quantum
-			and is_payment_verification_required(treasury_enabled=self.flags.treasury_active)
-		)
+			item.debt_ledger_entry = next((
+				row.name for row in get_collectible_obligations(self.service_contract)
+				if row.entry_type == "Monthly Fee" and row.billing_period == item.billing_period
+			), None)
 
 	def status_update(self) -> None:
 		if self.docstatus == 0:
 			self.status = "Draft"
 		elif self.docstatus == 1:
-			self.status = "Pending Verification" if self.requires_payment_verification() else "Paid"
+			self.status = "Paid"
 		elif self.docstatus == 2:
 			self.status = "Cancelled"
 
+	def _apply_bank_deposit_cas(self, bd_dec: Decimal) -> None:
+		"""Atomically claim Bank Deposit consumption via single-row CAS and single-use claim."""
+		app_key = f"PR-APPLY:{self.name}:{self.bank_deposit}"
+		lock_bank_accounts([self.bank_account])
+		lock_bank_deposits([self.bank_deposit])
+		claim = issue_deposit_mutation_claim(
+			owner=self,
+			source_doctype="Payment Receipt",
+			source_name=self.name,
+			action="APPLY",
+			mutation_key=app_key,
+			bank_account=self.bank_account,
+			bank_deposit=self.bank_deposit,
+			amount=bd_dec,
+		)
+		frappe.db.sql(
+			"""
+			UPDATE `tabPayment Receipt`
+			SET deposit_application_key = %s,
+				deposit_application_state = 'Applied'
+			WHERE name = %s
+			  AND docstatus = 1
+			  AND COALESCE(deposit_application_state, '') = ''
+			  AND deposit_application_key IS NULL
+			  AND deposit_reversal_key IS NULL
+			""",
+			(app_key, self.name),
+		)
+		affected = cint(frappe.db.sql("SELECT ROW_COUNT()")[0][0])
+		if affected != 1:
+			frappe.throw(
+				_("Bank Deposit application on Payment Receipt {0} could not be claimed atomically.").format(
+					self.name
+				)
+			)
+		consume_confirmed_balance(claim)
+		self.deposit_application_key = app_key
+		self.deposit_application_state = "Applied"
+
+	def _restore_bank_deposit_cas(self) -> None:
+		"""Atomically restore Bank Deposit balance once via single-row CAS and single-use claim."""
+		original = self.get_doc_before_save()
+		quantum, _precision = get_currency_quantum()
+		amount = to_decimal(original.bank_deposit_amount, quantum)
+		app_key = f"PR-APPLY:{original.name}:{original.bank_deposit}"
+		rev_key = f"PR-REV:{original.name}:{original.bank_deposit}"
+		lock_bank_accounts([original.bank_account])
+		lock_bank_deposits([original.bank_deposit])
+		claim = issue_deposit_mutation_claim(
+			owner=self,
+			source_doctype="Payment Receipt",
+			source_name=self.name,
+			action="RESTORE",
+			mutation_key=rev_key,
+			bank_account=original.bank_account,
+			bank_deposit=original.bank_deposit,
+			amount=amount,
+		)
+		frappe.db.sql(
+			"""
+			UPDATE `tabPayment Receipt`
+			SET deposit_reversal_key = %s,
+				deposit_application_state = 'Restored'
+			WHERE name = %s
+			  AND docstatus = 2
+			  AND deposit_application_state = 'Applied'
+			  AND deposit_application_key = %s
+			  AND bank_account = %s
+			  AND bank_deposit = %s
+			  AND bank_deposit_amount = %s
+			  AND deposit_reversal_key IS NULL
+			""",
+			(rev_key, self.name, app_key, original.bank_account, original.bank_deposit, amount),
+		)
+		affected = cint(frappe.db.sql("SELECT ROW_COUNT()")[0][0])
+		if affected != 1:
+			frappe.throw(
+				_("Bank Deposit balance for Payment Receipt {0} has already been restored or was never applied.").format(
+					self.name
+				)
+			)
+		restore_confirmed_balance(claim)
+		self.deposit_reversal_key = rev_key
+		self.deposit_application_state = "Restored"
+
 	def on_submit(self) -> None:
+		assert_execution_capability(
+			self, action="submit", operation="submit_payment_receipt", expected_to_docstatus=1,
+		)
 		quantum, _prec = get_currency_quantum()
 		cash_portion = to_decimal(self.cash_portion_total, quantum)
-		custodial_portion = to_decimal(self.custodial_portion_total, quantum)
+		bd_portion = to_decimal(self.bank_deposit_amount, quantum)
 		treasury_active = self.flags.treasury_active
 
-		if self.status == "Pending Verification":
-			self.update_custodial_commitments(quantum, reserve=True)
-			dle_names = [item.debt_ledger_entry for item in (self.payment_items or []) if item.debt_ledger_entry]
-			if dle_names:
-				reserve_dles_for_verification(dle_names, "Payment Receipt", self.name)
-			if treasury_active and cash_portion >= quantum:
-				record_treasury_movement(
-					container_type="Collection Point",
-					container_name=self.collection_point,
-					movement_category="Collection",
-					movement_type="Combined Payment Cash Reserve",
-					amount=cash_portion,
-					physical_delta=cash_portion,
-					verification_reserve_delta=cash_portion,
-					reference_doctype="Payment Receipt",
-					reference_name=self.name,
-					idempotency_key=f"PREC-CASH-RES:{self.name}",
-					cash_session=self.cash_session,
-					cash_received=to_decimal(self.cash_received_amount, quantum),
-					change_returned=to_decimal(self.change_returned_amount, quantum),
-					remarks=_("Cash portion reserved pending non-cash verification on {0}").format(self.name),
-				)
-			self.db_set("status", "Pending Verification")
-			return
+		# 1. Execute contractual debt, credit, surcharge, refinancing, and advance settlement
+		self._execute_financial_settlement()
 
-		self._execute_financial_settlement(verified_at=None)
+		# 2. Consume confirmed Bank Deposit balance atomically (zero Treasury Ledger Entry at application)
+		if bd_portion >= quantum:
+			self._apply_bank_deposit_cas(bd_portion)
 
-		if treasury_active:
-			if cash_portion >= quantum:
-				record_treasury_movement(
-					container_type="Collection Point",
-					container_name=self.collection_point,
-					movement_category="Collection",
-					movement_type="Payment Receipt Cash",
-					amount=cash_portion,
-					physical_delta=cash_portion,
-					reference_doctype="Payment Receipt",
-					reference_name=self.name,
-					idempotency_key=f"PREC-CASH:{self.name}",
-					cash_session=self.cash_session,
-					cash_received=to_decimal(self.cash_received_amount, quantum),
-					change_returned=to_decimal(self.change_returned_amount, quantum),
-					remarks=_("Cash payment on {0}").format(self.name),
-				)
-			if custodial_portion >= quantum:
-				self._consume_custodial_reapplications(quantum)
-
-		self.db_set("status", "Paid")
-		self._queue_payment_confirmed_event()
-
-	def execute_verified_settlement(self, *, treasury_active: bool, verified_at) -> None:
-		"""Finalize debt, credit, surcharge, refinancing, and custodial settlement upon Payment Verification approval."""
-		quantum, _prec = get_currency_quantum()
-		if cint(self.docstatus) != 1 or self.status != "Pending Verification":
-			frappe.throw(_("Payment Receipt {0} is not awaiting verification.").format(self.name))
-
-		# Release verification reservations on selected Debt Ledger Entries immediately before settling them.
-		release_dles_verification_reservation("Payment Receipt", self.name)
-		if self.payment_verification:
-			release_dles_verification_reservation("Payment Verification", self.payment_verification)
-
-		# Revalidate snapshot invariants against locked obligations and available credit.
-		self._revalidate_snapshot_before_verified_settlement(quantum)
-		self._execute_financial_settlement(verified_at=verified_at)
-
-		if treasury_active and to_decimal(self.custodial_portion_total, quantum) >= quantum:
-			self.update_custodial_commitments(quantum, reserve=False)
-			self._consume_custodial_reapplications(quantum)
-
-		self.db_set("status", "Paid")
-		self.db_set("verified_at", get_datetime(verified_at))
-		self._queue_payment_confirmed_event()
-
-	def _revalidate_snapshot_before_verified_settlement(self, quantum: Decimal) -> None:
-		if not self.settlement_snapshot:
-			return
-		try:
-			snap = json.loads(self.settlement_snapshot)
-		except (TypeError, ValueError):
-			snap = None
-		if not isinstance(snap, dict):
-			return
-
-		balances = get_contract_balance_breakdown(self.service_contract, lock=True)
-		req_credit = to_decimal(self.available_credit_applied, quantum)
-		if req_credit >= quantum and balances[AVAILABLE_CREDIT] < req_credit:
-			frappe.throw(
-				_(
-					"Available Credit on Service Contract {0} changed ({1} < {2}) while awaiting verification."
-				).format(self.service_contract, balances[AVAILABLE_CREDIT], req_credit)
-			)
-
-		expected_touched = {
-			row[0]: (Decimal(row[1]).quantize(quantum), Decimal(row[2]).quantize(quantum))
-			for row in (snap.get("touched_debts") or [])
-		}
-		for item in self.payment_items or []:
-			if not item.debt_ledger_entry:
-				continue
-			dle = frappe.db.get_value(
-				"Debt Ledger Entry",
-				item.debt_ledger_entry,
-				[
-					"name",
-					"docstatus",
-					"outstanding_amount",
-					"adjustment_credit_amount",
-					"waived_amount",
-					"is_reserved",
-				],
-				as_dict=True,
-				for_update=True,
-			)
-			if not dle or cint(dle.docstatus) == 2 or cint(dle.is_reserved):
-				frappe.throw(
-					_("Obligation {0} changed state while Payment Receipt {1} was awaiting verification.").format(
-						item.debt_ledger_entry, self.name
-					)
-				)
-			if to_decimal(dle.outstanding_amount, quantum) < to_decimal(item.amount, quantum):
-				frappe.throw(
-					_("Outstanding balance on obligation {0} changed while awaiting verification.").format(
-						item.debt_ledger_entry
-					)
-				)
-			if dle.name in expected_touched:
-				exp_adj, exp_waiv = expected_touched[dle.name]
-				if (
-					to_decimal(dle.adjustment_credit_amount, quantum) != exp_adj
-					or to_decimal(dle.waived_amount, quantum) != exp_waiv
-				):
-					frappe.throw(
-						_("Obligation {0} received adjustments or waivers while awaiting verification.").format(
-							dle.name
-						)
-					)
-
-	def _get_custodial_source(self, name: str, *, lock: bool = False):
-		source = frappe.get_doc("Payment Receipt", name, for_update=lock)
-		source.check_permission("read")
-		ctype, cname = source.custodial_container_type, source.custodial_container_name
-		if ctype not in ("Collection Point", "Treasury Account") or not cname:
-			frappe.throw(_("Invalid custodial container on Payment Receipt {0}.").format(name))
-		frappe.has_permission(ctype, "read", doc=cname, throw=True)
-		return source
-
-	def get_custodial_containers(self, *, lock: bool = False) -> tuple[set[str], set[str]]:
-		"""Authorize and identify the containers behind all custody sources."""
-		points, accounts = set(), set()
-		quantum, _prec = get_currency_quantum()
-		for name in sorted(self._custodial_amounts_by_source(quantum)):
-			source = self._get_custodial_source(name, lock=lock)
-			containers = points if source.custodial_container_type == "Collection Point" else accounts
-			containers.add(source.custodial_container_name)
-		return points, accounts
-
-	def _custodial_amounts_by_source(self, quantum: Decimal) -> dict[str, Decimal]:
-		amounts = {}
-		for row in self.payment_methods or []:
-			if row.payment_method == "Custodial Reapplication" and row.custodial_source_receipt:
-				name = row.custodial_source_receipt
-				amounts[name] = amounts.get(name, Decimal(0)) + to_decimal(row.amount, quantum)
-		return amounts
-
-	def update_custodial_commitments(self, quantum: Decimal, *, reserve: bool) -> None:
-		"""Adjust pending claims under the same source lock used for disbursements."""
-		amounts = self._custodial_amounts_by_source(quantum)
-		for name in sorted(amounts):
-			source = self._get_custodial_source(name, lock=True)
-			held = _pending_custodial_allocations(source, quantum, lock=True)
-			held += amounts[name] if reserve else -amounts[name]
-			if not 0 <= held <= to_decimal(source.custodial_remaining_amount, quantum):
-				frappe.throw(_("Invalid pending custodial balance on Payment Receipt {0}.").format(name))
-			source.db_set("custodial_pending_amount", held, update_modified=False)
-
-	def _consume_custodial_reapplications(self, quantum: Decimal) -> None:
-		by_source = self._custodial_amounts_by_source(quantum)
-		zero = Decimal("0").quantize(quantum)
-		sources = {}
-		for src_name in sorted(by_source):
-			src = self._get_custodial_source(src_name, lock=True)
-			usable = to_decimal(src.custodial_remaining_amount, quantum) - _pending_custodial_allocations(
-				src, quantum, lock=True
-			)
-			if usable < by_source[src_name]:
-				frappe.throw(
-					_("Insufficient custodial balance remaining on Payment Receipt {0}.").format(src_name)
-				)
-			sources[src_name] = src
-
-		for src_name in sorted(by_source):
-			amt = by_source[src_name]
-			src = sources[src_name]
-			record_treasury_movement(
-				container_type=src.custodial_container_type,
-				container_name=src.custodial_container_name,
-				movement_category="Custody",
-				movement_type="Custodial Reapplication Release",
-				amount=amt,
-				physical_delta=zero,
-				custodial_reserve_delta=-amt,
+		# 3. Record physical Cash movement only when Treasury is enabled and physical Cash > 0
+		if treasury_active and cash_portion >= quantum:
+			self._post_tender(
+				container_type="Collection Point",
+				container_name=self.collection_point,
+				movement_category="Collection",
+				movement_type="Payment Receipt Cash",
+				amount=cash_portion,
+				physical_delta=cash_portion,
 				reference_doctype="Payment Receipt",
 				reference_name=self.name,
-				line_key=f"REAPP:{src_name}",
-				idempotency_key=f"PREC-REAPP:{self.name}:{src_name}",
-				remarks=_("Custodial funds from {0} reapplied on {1}").format(src_name, self.name),
+				idempotency_key=f"PREC-CASH:{self.name}",
+				cash_session=self.cash_session,
+				cash_received=to_decimal(self.cash_received_amount, quantum),
+				change_returned=to_decimal(self.change_returned_amount, quantum),
+				remarks=_("Cash payment on {0}").format(self.name),
 			)
-			new_rem = (to_decimal(src.custodial_remaining_amount, quantum) - amt).quantize(quantum)
-			src.db_set("custodial_remaining_amount", new_rem, update_modified=False)
 
-	def _execute_financial_settlement(self, *, verified_at) -> None:
+		self._persist_owned_fields({"status": "Paid"}, update_modified=True)
+		if self.cash_session:
+			self._sync_session_projection(quantum)
+		assert_execution_capability(self, action="submit", consume=True)
+		self._queue_payment_confirmed_event()
+
+	def _execute_financial_settlement(self) -> None:
 		quantum, _prec = get_currency_quantum()
 		zero = Decimal("0").quantize(quantum)
 		pay_dt = getdate(self.payment_date or local_today())
 
+		# Determine exact Card portion funding S - C vs new advance A (delegated to Advance Ledger Entry)
+		adv_deposit = to_decimal(self.advance_deposit_amount or 0, quantum)
+		card_to_s, card_to_a = compute_receipt_card_and_advance_attribution(
+			total_settled=to_decimal(self.total_settled, quantum),
+			credit_applied=to_decimal(self.available_credit_applied, quantum),
+			advance_deposit=adv_deposit,
+			cash_amount=to_decimal(self.cash_portion_total, quantum),
+			bank_deposit_amount=to_decimal(self.bank_deposit_amount, quantum),
+			card_amount=to_decimal(self.card_amount, quantum),
+			quantum=quantum,
+		)
+		remaining_card_for_s = card_to_s
+
 		late_debts = list(self.flags.late_charge_debts or [])
 		if not late_debts:
-			seen_late: set[str] = set()
-			for item in self.payment_items or []:
-				if item.monthly_bill_group:
-					dle_type = frappe.db.get_value("Debt Ledger Entry", item.debt_ledger_entry, "entry_type")
-					ld = item.debt_ledger_entry if dle_type == "Monthly Fee" else _late_charge_debt(item.monthly_bill_group)
-					if ld and ld not in seen_late:
-						seen_late.add(ld)
-						late_debts.append(ld)
-			late_debts.sort()
+			bills = {row.monthly_bill_group for row in self.payment_items or [] if row.monthly_bill_group}
+			late_debts = sorted(get_monthly_fee_sources(bills).values())
 
 		charges = [
 			charge
@@ -1525,32 +1823,63 @@ class PaymentReceipt(Document):
 		]
 		materialized_surcharge_total = sum((to_decimal(charge["amount"], quantum) for charge in charges), zero)
 		if materialized_surcharge_total != to_decimal(self.projected_late_surcharges_total, quantum):
-			frappe.throw(_("Late payment charges changed. Reload the receipt and review the amount before confirming."))
+			frappe.throw(
+				_("Late payment charges changed. Reload the receipt and review the amount before confirming.")
+			)
 
 		for item in self.payment_items or []:
-			self._consume_available_credit(item.available_credit_portion, item.debt_ledger_entry, item.name)
+			consumptions = self._consume_available_credit(
+				item.available_credit_portion, item.debt_ledger_entry, item.name
+			)
+			credit_restricted = sum(
+				(c["amount"] for c in consumptions if cint(c.get("cash_refund_prohibited"))), zero
+			).quantize(quantum)
+			item_ext = to_decimal(item.cash_portion, quantum)
+			item_card = min(item_ext, remaining_card_for_s).quantize(quantum)
+			remaining_card_for_s = (remaining_card_for_s - item_card).quantize(quantum)
+			item_restricted = (credit_restricted + item_card).quantize(quantum)
+
 			apply_dle_settlement(
 				item.debt_ledger_entry,
 				paid_delta=to_decimal(item.amount, quantum),
+				restricted_delta=item_restricted,
 				trigger={"doctype": "Payment Receipt", "name": self.name},
+				effective_date=pay_dt,
 			)
-			item.db_set("balance", 0.0)
+			self._persist_child_fields(item, {
+				"balance": 0.0,
+				"restricted_settled_portion": float(item_restricted),
+			})
 
 		credit_left = to_decimal(self.surcharge_credit_applied, quantum)
 		for charge in charges:
 			amount = to_decimal(charge["amount"], quantum)
 			credit = min(amount, credit_left)
-			self._consume_available_credit(credit, charge["debt_ledger_entry"])
+			consumptions = self._consume_available_credit(credit, charge["debt_ledger_entry"])
+			credit_restricted = sum(
+				(c["amount"] for c in consumptions if cint(c.get("cash_refund_prohibited"))), zero
+			).quantize(quantum)
+			charge_ext = (amount - credit).quantize(quantum)
+			charge_card = min(charge_ext, remaining_card_for_s).quantize(quantum)
+			remaining_card_for_s = (remaining_card_for_s - charge_card).quantize(quantum)
+			charge_restricted = (credit_restricted + charge_card).quantize(quantum)
 			credit_left -= credit
 			apply_dle_settlement(
 				charge["debt_ledger_entry"],
 				paid_delta=amount,
+				restricted_delta=charge_restricted,
 				trigger={"doctype": "Payment Receipt", "name": self.name},
+				effective_date=pay_dt,
 			)
 
 		# 2. Execute Refinancing Operation (if selected)
 		ref_op = self.refinancing_operation_type or "None"
-		self._consume_available_credit(self.refinancing_credit_applied, origin_item=self.debt_refinancing)
+		refinancing_credit = self._consume_available_credit(
+			self.refinancing_credit_applied, origin_item=self.debt_refinancing,
+		)
+		restricted_refinancing = remaining_card_for_s + sum(
+			(move["amount"] for move in refinancing_credit if cint(move.get("cash_refund_prohibited"))), zero,
+		)
 		actual_refinancing_amount = zero
 		if ref_op == "Down Payment Formalization":
 			result = formalize_refinancing_from_receipt(
@@ -1558,11 +1887,14 @@ class PaymentReceipt(Document):
 				self.name,
 				to_decimal(self.refinancing_operation_amount, quantum),
 				pay_dt,
+				restricted_amount=restricted_refinancing,
 			)
 			actual_refinancing_amount = result["down_payment_paid"]
 		elif ref_op == "Early Installment Payment":
 			nums = [cint(r.installment_number) for r in (self.early_installments or [])]
-			result = execute_early_installments_from_receipt(self.debt_refinancing, nums, self.name, pay_dt)
+			result = execute_early_installments_from_receipt(
+				self.debt_refinancing, nums, self.name, pay_dt, restricted_amount=restricted_refinancing,
+			)
 			actual_refinancing_amount = result["total_charged"]
 		elif ref_op == "Capital Payment":
 			result = execute_capital_payment_from_receipt(
@@ -1571,30 +1903,29 @@ class PaymentReceipt(Document):
 				self.capital_recalculation_mode or "Reduce Term",
 				self.name,
 				pay_dt,
+				restricted_amount=restricted_refinancing,
 			)
 			actual_refinancing_amount = result["capital_paid"]
 		elif ref_op == "Early Full Settlement":
-			result = execute_early_settlement_from_receipt(self.debt_refinancing, self.name, pay_dt)
+			result = execute_early_settlement_from_receipt(
+				self.debt_refinancing, self.name, pay_dt, restricted_amount=restricted_refinancing,
+			)
 			actual_refinancing_amount = result["settlement_total"]
 		if to_decimal(actual_refinancing_amount, quantum) != to_decimal(self.refinancing_operation_amount, quantum):
 			frappe.throw(_("Refinancing amount changed. Reload the receipt and review the amount before confirming."))
 
-		# 3. Record explicitly selected advance deposits
-		adv_deposit = to_decimal(self.advance_deposit_amount or 0, quantum)
+		# 3. Record homogeneous advance deposit lots (delegated to Advance Ledger Entry)
 		estimated_periods = [r.period for r in (self.advance_estimated_periods or []) if r.period]
-
-		if adv_deposit >= quantum:
-			record_advance_credit(
-				self.service_contract,
-				adv_deposit,
-				movement_type="Receipt Deposit",
-				reference_doctype="Payment Receipt",
-				reference_name=self.name,
-				estimated_periods=estimated_periods,
-				origin_payment_receipt=self.name,
-				posting_datetime=self.payment_date,
-				reason=self.remarks or _("Advance deposit on Payment Receipt {0}").format(self.name),
-			)
+		record_receipt_advance_deposit_lots(
+			service_contract=self.service_contract,
+			receipt_name=self.name,
+			advance_deposit=adv_deposit,
+			card_to_advance=card_to_a,
+			estimated_periods=estimated_periods,
+			posting_datetime=self.payment_date,
+			reason=self.remarks,
+			quantum=quantum,
+		)
 
 	def _queue_payment_confirmed_event(self) -> None:
 		ref_op = self.refinancing_operation_type or "None"
@@ -1603,8 +1934,11 @@ class PaymentReceipt(Document):
 			{
 				"service_contract": self.service_contract,
 				"payment_receipt": self.name,
+				"receipt_operation_type": self.receipt_operation_type,
 				"total_to_pay": float(self.total_to_pay),
 				"net_cash_retained": float(self.net_cash_retained),
+				"bank_deposit_amount": float(self.bank_deposit_amount or 0),
+				"card_amount": float(self.card_amount or 0),
 				"advance_applied_total": float(self.advance_applied_total),
 				"available_credit_applied": float(self.available_credit_applied),
 				"refinancing_operation_type": ref_op,
@@ -1614,43 +1948,35 @@ class PaymentReceipt(Document):
 			verify_state={"docstatus": 1, "status": "Paid"},
 		)
 
-	def _consume_available_credit(self, amount, debt: str | None = None, origin_item: str | None = None) -> None:
+	def _consume_available_credit(self, amount, debt: str | None = None, origin_item: str | None = None) -> list[dict]:
 		if amount:
-			consume_advance_fifo(
-				self.service_contract, amount, "Credit Application", "Payment Receipt", self.name,
-				debt_ledger_entry=debt, origin_item=origin_item, posting_datetime=self.payment_date,
+			return consume_advance_fifo(
+				self.service_contract,
+				amount,
+				"Credit Application",
+				"Payment Receipt",
+				self.name,
+				debt_ledger_entry=debt,
+				origin_item=origin_item,
+				posting_datetime=self.payment_date,
 			)
+		return []
 
 	def before_cancel(self) -> None:
-		self.custodial_refund_entries = self.get_doc_before_save().custodial_refund_entries
+		assert_execution_capability(
+			self, action="cancel", operation="cancel_payment_receipt", expected_to_docstatus=2,
+		)
 		quantum, _prec = get_currency_quantum()
 
 		if not (self.cancellation_reason or "").strip():
 			frappe.throw(_("Cancellation Reason is required to cancel a Payment Receipt."))
 
-		if self.status == "Pending Verification":
-			if not self.flags.get("_verification_rejection_cancel"):
-				frappe.throw(
-					_(
-						"Payment Receipt {0} is pending verification and must be resolved via Payment Verification {1}."
-					).format(self.name, self.payment_verification or "")
-				)
-			return
-
-		sc_status = frappe.db.get_value("Service Contract", self.service_contract, "status", for_update=True)
-		if sc_status == "Closed":
+		if is_closed_contract(self.service_contract, lock=True):
 			frappe.throw(
 				_("Cannot cancel Payment Receipt {0} because Service Contract {1} is Closed.").format(
 					self.name, self.service_contract
 				)
 			)
-
-		assert_no_pending_contract_payment_verification(
-			self.service_contract,
-			exclude_receipt=self.name,
-			operation_label=_("Payment Receipt Cancellation"),
-			for_update=True,
-		)
 
 		# Block if an active Payment Receipt Adjustment exists
 		adj = frappe.db.get_value(
@@ -1666,236 +1992,267 @@ class PaymentReceipt(Document):
 				)
 			)
 
-		# Block if any advance credit originated by this receipt was consumed/transferred/refunded/renounced
-		consumed_credit = frappe.db.sql(
-			"""
-			SELECT name, amount, remaining_amount
-			FROM `tabAdvance Ledger Entry`
-			WHERE reference_doctype = 'Payment Receipt'
-			  AND reference_name = %s
-			  AND entry_kind = 'Credit'
-			  AND movement_type != 'Reversal'
-			  AND is_reversed = 0
-			  AND remaining_amount < amount
-			LIMIT 1
-			FOR UPDATE
-			""",
-			(self.name,),
-			as_dict=True,
-		)
+		consumed_credit = get_consumed_originating_credit(self.doctype, self.name)
 		if consumed_credit:
 			frappe.throw(
 				_(
 					"Cannot cancel Payment Receipt {0} because advance credit {1} has already been consumed or transferred."
-				).format(self.name, consumed_credit[0].name)
+				).format(self.name, consumed_credit)
 			)
-
-		from qota.billing.doctype.billing_regularization.billing_regularization import validate_receipt_reversal
 
 		debt_names = [item.debt_ledger_entry for item in self.payment_items or [] if item.debt_ledger_entry]
-		debt_names.extend(
-			frappe.db.sql(
-				"""
-				SELECT d.name
-				FROM `tabDebt Ledger Entry` d
-				INNER JOIN `tabService Charge` c ON d.reference_doctype = 'Service Charge' AND d.reference_name = c.name
-				WHERE c.trigger_doctype = 'Payment Receipt' AND c.trigger_name = %s AND c.docstatus = 1
-				AND c.is_automatic_late_surcharge = 1 AND d.docstatus != 2
-				""",
-				(self.name,), pluck=True,
+		triggered_scs = get_triggered_automatic_surcharge_names("Payment Receipt", self.name)
+		if triggered_scs:
+			debt_names.extend(
+				frappe.get_all(
+					"Debt Ledger Entry",
+					filters={
+						"reference_doctype": "Service Charge",
+						"reference_name": ["in", triggered_scs],
+						"docstatus": ["!=", 2],
+					},
+					pluck="name",
+				)
 			)
-		)
-		validate_receipt_reversal(debt_names)
+		self.run_method("validate_settlement_reversal", debt_names=debt_names)
 
-		# Block if any settled obligation was later refinanced/reserved or enabled an executed/scheduled reconnection
+		# Block if any settled obligation was later refinanced/reserved or enabled reconnection
 		for item in self.payment_items or []:
 			if not item.debt_ledger_entry:
 				continue
 			dle = frappe.db.get_value(
 				"Debt Ledger Entry",
 				item.debt_ledger_entry,
-				["name", "refinanced_amount", "is_reserved", "reserved_by_refinancing", "reference_doctype", "reference_name"],
+				[
+					"name",
+					"refinanced_amount",
+					"is_reserved",
+					"reserved_by_refinancing",
+					"reference_doctype",
+					"reference_name",
+				],
 				as_dict=True,
 				for_update=True,
 			)
 			if not dle:
 				continue
-			if to_decimal(dle.refinanced_amount, quantum) >= quantum or cint(dle.is_reserved):
+			if has_refinancing_exposure(dle, quantum):
 				frappe.throw(
 					_(
 						"Cannot cancel Payment Receipt {0} because settled obligation {1} is refinanced or reserved."
 					).format(self.name, dle.name)
 				)
-			if dle.reference_doctype == "Service Status Cycle":
-				ssc_status = frappe.db.get_value("Service Status Cycle", dle.reference_name, "status", for_update=True)
-				if ssc_status in ("Reconnection Scheduled", "Completed"):
-					frappe.throw(
-						_(
-							"Cannot cancel Payment Receipt {0} because Service Status Cycle {1} is already '{2}'."
-						).format(self.name, dle.reference_name, _(ssc_status))
-					)
-			captured_reconn = frappe.db.sql(
-				"""
-				SELECT ssc.name, ssc.status
-				FROM `tabService Status Cycle` ssc
-				INNER JOIN `tabService Status Cycle Obligation` ob ON ob.parent = ssc.name
-				INNER JOIN `tabDebt Ledger Entry` captured ON captured.name = ob.debt_ledger_entry
-				WHERE (
-					ob.debt_ledger_entry = %s
-					OR (%s IS NOT NULL AND (
-						(captured.entry_type = 'Monthly Fee' AND captured.reference_doctype = 'Monthly Bill' AND captured.reference_name = %s)
-						OR (captured.entry_type = 'Regularization Adjustment' AND COALESCE(captured.is_independent_charge, 0) = 0 AND captured.monthly_bill = %s)
-					))
-				)
-				  AND ssc.docstatus = 1
-				  AND ssc.status IN ('Reconnection Scheduled', 'Completed')
-				LIMIT 1
-				FOR UPDATE
-				""",
-				(dle.name, item.monthly_bill_group or None, item.monthly_bill_group, item.monthly_bill_group),
-				as_dict=True,
-			)
-			if captured_reconn:
+			validate_receipt_reconnection_reversal(self.name, dle, item.monthly_bill_group)
+
+		# Validate per-leg cancellation dispositions and acquire L10 -> L11a -> L12a -> L14 locks
+		self._validate_cancellation_dispositions(quantum)
+
+	def _validate_cancellation_dispositions(self, quantum: Decimal) -> None:
+		parts = get_tender_breakdown(self, quantum)
+		cash_dec: Decimal = parts["cash"]
+		bd_dec: Decimal = parts["bank_deposit"]
+		card_dec: Decimal = parts["card"]
+		legacy_bank_dec: Decimal = parts["legacy_non_cash"]
+		treasury_active = bool(self.flags.treasury_active)
+
+		# 1. Cash leg disposition (lock L10 before L11a/L14 if refunding from Collection Point)
+		if cash_dec >= quantum:
+			cash_disp = (self.cash_cancellation_disposition or "").strip() or "Cash Refund"
+			if cash_disp not in ("Cash Refund", "Convert to Available Credit"):
 				frappe.throw(
 					_(
-						"Cannot cancel Payment Receipt {0} because obligation {1} enabled reconnection on {2} ({3})."
-					).format(self.name, dle.name, captured_reconn[0].name, _(captured_reconn[0].status))
+						"Invalid Cash Cancellation Disposition '{0}'. Choose 'Cash Refund' or 'Convert to Available Credit'."
+					).format(cash_disp)
 				)
-
-		if self.flags.treasury_active:
-			self._validate_treasury_cancellation_treatment(quantum)
-
-	def _net_external_payment_amount(self, quantum: Decimal) -> Decimal:
-		parts = (
-			to_decimal(self.cash_portion_total, quantum)
-			+ to_decimal(self.non_cash_portion_total, quantum)
-			+ to_decimal(self.custodial_portion_total, quantum)
-		).quantize(quantum)
-		if parts >= quantum:
-			return parts
-		return to_decimal(self.net_cash_retained, quantum)
-
-	def _validate_treasury_cancellation_treatment(self, quantum: Decimal) -> None:
-		net_money = self._net_external_payment_amount(quantum)
-		if net_money < quantum:
-			self.cancellation_fund_treatment = None
+			self.cash_cancellation_disposition = cash_disp
+			if cash_disp == "Cash Refund" and treasury_active:
+				src_type = (self.refund_source_type or "").strip()
+				src_name = (self.refund_source_name or "").strip()
+				if src_type not in ("Collection Point", "Treasury Account") or not src_name:
+					frappe.throw(
+						_("Specify Refund Source Type and Refund Source to execute a Cash Refund on {0}.").format(
+							self.name
+						)
+					)
+				if src_type == "Collection Point":
+					frappe.has_permission("Collection Point", "read", doc=src_name, throw=True)
+					session_doc = get_and_lock_active_cash_session(require_current_day=True, current=True)
+					if session_doc.collection_point != src_name:
+						frappe.throw(
+							_("Your active Cash Session belongs to Collection Point {0}, not {1}.").format(
+								session_doc.collection_point, src_name
+							)
+						)
+					balances = get_container_balances(
+						"Collection Point", src_name, session_doc.enablement_cycle, for_update=True
+					)
+					if balances["available_balance"] < cash_dec:
+						frappe.throw(
+							_("Insufficient available cash in Collection Point {0} ({1} < {2}) for refund.").format(
+								src_name, balances["available_balance"], cash_dec
+							)
+						)
+					self.refund_collection_point = src_name
+					self.refund_cash_session = session_doc.name
+					self.refund_treasury_account = None
+				else:
+					# Defer Treasury Account (L14) validation until after L11a/L12a locks below
+					self.refund_treasury_account = src_name
+					self.refund_collection_point = None
+					self.refund_cash_session = None
+			else:
+				self.refund_source_type = None
+				self.refund_source_name = None
+				self.refund_treasury_account = None
+				self.refund_collection_point = None
+				self.refund_cash_session = None
+		else:
+			self.cash_cancellation_disposition = None
 			self.refund_source_type = None
 			self.refund_source_name = None
 			self.refund_treasury_account = None
 			self.refund_collection_point = None
 			self.refund_cash_session = None
-			self.custodial_container_type = None
-			self.custodial_container_name = None
-			return
 
-		treatment = (self.cancellation_fund_treatment or "").strip()
-		if treatment not in ("Effective Refund", "Retain in Custody"):
-			frappe.throw(
-				_(
-					"Select Cancellation Fund Treatment ('Effective Refund' or 'Retain in Custody') to cancel Payment Receipt {0} while Treasury is enabled."
-				).format(self.name)
-			)
-		self.cancellation_fund_treatment = treatment
-
-		if treatment == "Effective Refund":
-			src_type = (self.refund_source_type or "").strip()
-			src_name = (self.refund_source_name or "").strip()
-			if src_type not in ("Collection Point", "Treasury Account") or not src_name:
+		# 2. Card leg disposition (strictly forbids Cash Refund)
+		if card_dec >= quantum:
+			card_disp = (self.card_cancellation_disposition or "").strip()
+			if card_disp not in ("POS Reversal", "Convert to Available Credit"):
 				frappe.throw(
-					_("Specify Refund Source Type and Refund Source to execute an Effective Refund on {0}.").format(
+					_(
+						"Card payments cannot be refunded in cash. Select 'POS Reversal' or 'Convert to Available Credit' to cancel {0}."
+					).format(self.name)
+				)
+			self.card_cancellation_disposition = card_disp
+			if card_disp == "POS Reversal":
+				rev_ref = clean_bank_statement_reference(self.card_reversal_reference)
+				if self.pos_reference and rev_ref == clean_bank_statement_reference(self.pos_reference):
+					frappe.throw(_("POS Reversal Reference must differ from the original POS Authorization Reference."))
+				self.card_reversal_reference = rev_ref
+			else:
+				self.card_reversal_reference = None
+		else:
+			self.card_cancellation_disposition = None
+			self.card_reversal_reference = None
+
+		# 3. Bank Deposit leg (L11a -> L12a pre-validation)
+		if bd_dec >= quantum:
+			if not self.bank_deposit or not self.bank_account:
+				frappe.throw(_("Bank Deposit reference is missing on Payment Receipt {0}.").format(self.name))
+			lock_bank_accounts([self.bank_account])
+			lock_bank_deposits([self.bank_deposit])
+			if self.deposit_application_state != "Applied" or self.deposit_reversal_key:
+				frappe.throw(
+					_("Bank Deposit balance for Payment Receipt {0} has already been restored or was never applied.").format(
 						self.name
 					)
 				)
-			if src_type == "Treasury Account":
-				get_authorized_treasury_account(src_name, ptype="read", require_enabled=True, for_update=True)
-				cycle = assert_treasury_enabled()
-				balances = get_container_balances("Treasury Account", src_name, cycle["name"], for_update=True)
-				if balances["available_balance"] < net_money:
-					frappe.throw(
-						_("Insufficient available balance in Treasury Account {0} ({1} < {2}) for refund.").format(
-							src_name, balances["available_balance"], net_money
-						)
-					)
-				self.refund_treasury_account = src_name
-				self.refund_collection_point = None
-				self.refund_cash_session = None
-			else:
-				frappe.has_permission("Collection Point", "read", doc=src_name, throw=True)
-				session_doc = get_and_lock_active_cash_session(require_current_day=True, current=True)
-				if session_doc.collection_point != src_name:
-					frappe.throw(
-						_(
-							"Your active Cash Session belongs to Collection Point {0}, not {1}."
-						).format(session_doc.collection_point, src_name)
-					)
-				balances = get_container_balances(
-					"Collection Point", src_name, session_doc.enablement_cycle, for_update=True
-				)
-				if balances["available_balance"] < net_money:
-					frappe.throw(
-						_("Insufficient available cash in Collection Point {0} ({1} < {2}) for refund.").format(
-							src_name, balances["available_balance"], net_money
-						)
-					)
-				self.refund_collection_point = src_name
-				self.refund_cash_session = session_doc.name
-				self.refund_treasury_account = None
-			self.custodial_container_type = None
-			self.custodial_container_name = None
-		else:
-			ctype = (self.custodial_container_type or "").strip()
-			cname = (self.custodial_container_name or "").strip()
-			if ctype not in ("Collection Point", "Treasury Account") or not cname:
+
+		# 4. Historical Bank Receipt leg (conjunctive accreditation proof required)
+		if legacy_bank_dec >= quantum:
+			self._verify_historical_bank_accreditation(legacy_bank_dec, quantum)
+			hist_disp = (self.historical_bank_disposition or "").strip()
+			if hist_disp not in ("Bank Refund", "Convert to Available Credit"):
 				frappe.throw(
 					_(
-						"Specify Custodial Container Type and Custodial Container to retain funds in custody on {0}."
+						"Select Historical Bank Disposition ('Bank Refund' or 'Convert to Available Credit') to cancel historical receipt {0}."
 					).format(self.name)
 				)
-			if ctype == "Treasury Account":
-				get_authorized_treasury_account(cname, ptype="read", require_enabled=True, for_update=True)
-			else:
-				frappe.has_permission("Collection Point", "read", doc=cname, throw=True)
-				lock_collection_points([cname])
-			cycle = assert_treasury_enabled()
-			balances = get_container_balances(ctype, cname, cycle["name"], for_update=True)
-			if balances["available_balance"] < net_money:
-				frappe.throw(
-					_(
-						"Insufficient available balance in {0} {1} ({2} < {3}) to place funds in custody."
-					).format(_(ctype), cname, balances["available_balance"], net_money)
+			self.historical_bank_disposition = hist_disp
+			if hist_disp == "Bank Refund":
+				ba_name = (self.refund_bank_account or "").strip()
+				if not ba_name:
+					frappe.throw(_("Refund Bank Account is required for a Historical Bank Refund."))
+				lock_bank_accounts([ba_name])
+				get_authorized_bank_account(ba_name, ptype="read", require_enabled=True, for_update=True)
+				self.historical_refund_reference = clean_bank_statement_reference(self.historical_refund_reference)
+				if not self.historical_refund_date:
+					frappe.throw(_("Historical Refund Date is required for a Historical Bank Refund."))
+				ref_dt = getdate(self.historical_refund_date)
+				if ref_dt > local_today():
+					frappe.throw(_("Historical Refund Date cannot be in the future."))
+				if not (self.historical_refund_attachment or "").strip():
+					frappe.throw(_("Historical Refund Attachment is required for a Historical Bank Refund."))
+				self.historical_refund_attachment = validate_private_supporting_attachment(
+					self.historical_refund_attachment,
+					field_label=_("Historical Refund Attachment"),
 				)
-			self.refund_source_type = None
-			self.refund_source_name = None
-			self.refund_treasury_account = None
-			self.refund_collection_point = None
-			self.refund_cash_session = None
+				if treasury_active:
+					cycle = assert_treasury_enabled()
+					assert_period_open(ref_dt)
+					tob = get_confirmed_bank_opening_balance(ba_name, cycle["name"])
+					if not tob:
+						frappe.throw(
+							_(
+								"Bank Account {0} has no confirmed Treasury Opening Balance for active cycle {1}."
+							).format(ba_name, cycle["name"])
+						)
+					cutoff_dt = getdate(tob["cutoff_date"])
+					if ref_dt < cutoff_dt:
+						frappe.throw(
+							_("Historical Refund Date ({0}) cannot precede Bank Account opening cutoff date ({1}).").format(
+								ref_dt, cutoff_dt
+							)
+						)
+					if ref_dt == cutoff_dt:
+						if (self.historical_same_day_cutoff_classification or "").strip() != "After Cutoff":
+							frappe.throw(
+								_(
+									"Same-day historical bank refunds on cutoff date {0} require explicit 'After Cutoff' classification."
+								).format(cutoff_dt)
+							)
+						if not (self.historical_cutoff_determination_note or "").strip():
+							frappe.throw(_("Cutoff Determination Note is required for a same-day historical bank refund."))
+					balances = get_container_balances("Bank Account", ba_name, cycle["name"], for_update=True)
+					if balances["available_balance"] < legacy_bank_dec:
+						frappe.throw(
+							_("Insufficient available balance in Bank Account {0} ({1} < {2}) for historical bank refund.").format(
+								ba_name, balances["available_balance"], legacy_bank_dec
+							)
+						)
+			else:
+				self.refund_bank_account = None
+				self.historical_refund_reference = None
+				self.historical_refund_date = None
+				self.historical_refund_attachment = None
+				self.historical_same_day_cutoff_classification = None
+				self.historical_cutoff_determination_note = None
+		else:
+			self.historical_bank_disposition = None
+			self.refund_bank_account = None
+			self.historical_refund_reference = None
+			self.historical_refund_date = None
+			self.historical_refund_attachment = None
+			self.historical_same_day_cutoff_classification = None
+			self.historical_cutoff_determination_note = None
+
+		# 5. Acquire L14 (Treasury Account) last if Cash Refund draws from Main Cash
+		if (
+			cash_dec >= quantum
+			and self.cash_cancellation_disposition == "Cash Refund"
+			and treasury_active
+			and self.refund_source_type == "Treasury Account"
+		):
+			src_name = self.refund_treasury_account
+			get_authorized_treasury_account(src_name, ptype="read", require_enabled=True, for_update=True)
+			cycle = assert_treasury_enabled()
+			balances = get_container_balances("Treasury Account", src_name, cycle["name"], for_update=True)
+			if balances["available_balance"] < cash_dec:
+				frappe.throw(
+					_("Insufficient available balance in Treasury Account {0} ({1} < {2}) for refund.").format(
+						src_name, balances["available_balance"], cash_dec
+					)
+				)
 
 	def on_cancel(self) -> None:
+		assert_execution_capability(
+			self, action="cancel", operation="cancel_payment_receipt", expected_to_docstatus=2,
+		)
 		quantum, _prec = get_currency_quantum()
-		zero = Decimal("0").quantize(quantum)
 		frappe.db.sql(
 			"SELECT name FROM `tabService Contract` WHERE name = %s FOR UPDATE",
 			(self.service_contract,),
 		)
-
-		if self.flags.get("_verification_rejection_cancel"):
-			now_ts = local_now()
-			self.db_set("status", "Cancelled")
-			self.db_set("cancelled_by", frappe.session.user)
-			self.db_set("cancelled_at", now_ts)
-			queue_domain_event(
-				"payment_reversed",
-				{
-					"service_contract": self.service_contract,
-					"payment_receipt": self.name,
-					"cancelled_by": frappe.session.user,
-					"cancellation_reason": self.cancellation_reason,
-				},
-				source_doctype="Payment Receipt",
-				source_name=self.name,
-				verify_state={"docstatus": 2, "status": "Cancelled"},
-			)
-			return
 
 		# 1. Reverse refinancing operations first (validates no downstream installments/revisions)
 		ref_op = self.refinancing_operation_type or "None"
@@ -1904,14 +2261,14 @@ class PaymentReceipt(Document):
 		elif ref_op in ("Early Installment Payment", "Capital Payment", "Early Full Settlement") and self.debt_refinancing:
 			reverse_refinancing_operation_from_receipt(self.debt_refinancing, self.name, reason=self.cancellation_reason)
 
-		# 2. Reverse settlements on payment_items
+		# 2. Reverse settlements on payment_items (including restricted_settled_portion)
 		for item in self.payment_items or []:
 			if not item.debt_ledger_entry:
 				continue
 			cash_dec = to_decimal(item.cash_portion, quantum)
 			adv_dec = to_decimal(item.advance_portion, quantum)
 			credit_dec = to_decimal(item.available_credit_portion, quantum)
-			# Legacy compatibility if cash_portion/advance_portion were not populated on historical receipts
+			rest_dec = to_decimal(item.get("restricted_settled_portion"), quantum)
 			if not any((cash_dec, adv_dec, credit_dec)):
 				cash_dec = to_decimal(item.amount, quantum) - to_decimal(item.balance, quantum)
 			if any((cash_dec, adv_dec, credit_dec)):
@@ -1919,31 +2276,29 @@ class PaymentReceipt(Document):
 					item.debt_ledger_entry,
 					paid_delta=-(cash_dec + credit_dec),
 					advance_delta=-adv_dec,
+					restricted_delta=-rest_dec,
+					trigger={"doctype": "Payment Receipt", "name": self.name},
 				)
 
 		# 3. Reverse materialized late surcharges triggered by this receipt
-		triggered_scs = frappe.get_all(
-			"Service Charge",
-			filters={
-				"docstatus": 1,
-				"is_automatic_late_surcharge": 1,
-				"trigger_doctype": "Payment Receipt",
-				"trigger_name": self.name,
-			},
-			pluck="name",
-		)
+		triggered_scs = get_triggered_automatic_surcharge_names("Payment Receipt", self.name)
 		for sc_name in triggered_scs:
 			s_dle = frappe.db.get_value(
 				"Debt Ledger Entry",
 				{"reference_doctype": "Service Charge", "reference_name": sc_name, "docstatus": ["!=", 2]},
-				["name", "paid_amount"],
+				["name", "paid_amount", "restricted_settled_amount"],
 				as_dict=True,
 			)
 			if s_dle and to_decimal(s_dle.paid_amount, quantum) > 0:
-				apply_dle_settlement(s_dle.name, paid_delta=-to_decimal(s_dle.paid_amount, quantum))
+				apply_dle_settlement(
+					s_dle.name,
+					paid_delta=-to_decimal(s_dle.paid_amount, quantum),
+					restricted_delta=-to_decimal(s_dle.get("restricted_settled_amount"), quantum),
+					trigger={"doctype": "Payment Receipt", "name": self.name},
+				)
 		reverse_triggered_late_surcharges("Payment Receipt", self.name)
 
-		# 4. Reverse all Advance Ledger Entry movements for this receipt
+		# 4. Reverse all prior Advance Ledger Entry movements for this receipt BEFORE recording any new cancellation credit
 		reverse_advance_movements_for_reference(
 			"Payment Receipt",
 			self.name,
@@ -1951,62 +2306,111 @@ class PaymentReceipt(Document):
 			reason=self.cancellation_reason,
 		)
 
-		# 5. Record compensatory Treasury movement in current effective date when Treasury is enabled
-		if self.flags.treasury_active:
-			net_money = self._net_external_payment_amount(quantum)
-			if net_money >= quantum:
-				if self.cancellation_fund_treatment == "Effective Refund":
-					record_treasury_movement(
-						container_type=self.refund_source_type,
-						container_name=self.refund_source_name,
-						movement_category="Refund",
-						movement_type="Receipt Cancellation Refund",
-						amount=net_money,
-						physical_delta=-net_money,
-						reference_doctype="Payment Receipt",
-						reference_name=self.name,
-						idempotency_key=f"PREC-CANCEL-REF:{self.name}",
-						cash_session=self.refund_cash_session if self.refund_source_type == "Collection Point" else None,
-						is_reversal=1,
-						remarks=self.cancellation_reason,
-					)
-					self.db_set("cancellation_fund_treatment", "Effective Refund")
-					self.db_set("refund_source_type", self.refund_source_type)
-					self.db_set("refund_source_name", self.refund_source_name)
-					self.db_set("refund_treasury_account", self.refund_treasury_account)
-					self.db_set("refund_collection_point", self.refund_collection_point)
-					self.db_set("refund_cash_session", self.refund_cash_session)
-				elif self.cancellation_fund_treatment == "Retain in Custody":
-					record_treasury_movement(
-						container_type=self.custodial_container_type,
-						container_name=self.custodial_container_name,
-						movement_category="Custody",
-						movement_type="Receipt Cancellation Custodial Hold",
-						amount=net_money,
-						physical_delta=zero,
-						custodial_reserve_delta=net_money,
-						reference_doctype="Payment Receipt",
-						reference_name=self.name,
-						idempotency_key=f"PREC-CANCEL-HOLD:{self.name}",
-						remarks=self.cancellation_reason,
-					)
-					self.db_set("cancellation_fund_treatment", "Retain in Custody")
-					self.db_set("custodial_container_type", self.custodial_container_type)
-					self.db_set("custodial_container_name", self.custodial_container_name)
-					self.db_set({
-						"custodial_remaining_amount": net_money,
-						"custodial_pending_amount": 0,
-						"custodial_refund_entries": "{}",
-					})
+		# 5. Execute per-leg fund dispositions
+		parts = get_tender_breakdown(self, quantum)
+		cash_dec: Decimal = parts["cash"]
+		bd_dec: Decimal = parts["bank_deposit"]
+		card_dec: Decimal = parts["card"]
+		legacy_bank_dec: Decimal = parts["legacy_non_cash"]
+		treasury_active = bool(self.flags.treasury_active)
+
+		# 5a. Bank Deposit leg: exact one-time restoration via CAS
+		if bd_dec >= quantum:
+			self._restore_bank_deposit_cas()
+
+		# 5b. Cash leg
+		if cash_dec >= quantum:
+			if self.cash_cancellation_disposition == "Convert to Available Credit":
+				record_receipt_cancellation_credit(
+					service_contract=self.service_contract,
+					receipt_name=self.name,
+					amount=cash_dec,
+					reason=self.cancellation_reason,
+					cash_refund_prohibited=0,
+					quantum=quantum,
+				)
+			elif self.cash_cancellation_disposition == "Cash Refund" and treasury_active:
+				self._post_tender(
+					container_type=self.refund_source_type,
+					container_name=self.refund_source_name,
+					movement_category="Refund",
+					movement_type="Receipt Cancellation Refund",
+					amount=cash_dec,
+					physical_delta=-cash_dec,
+					reference_doctype="Payment Receipt",
+					reference_name=self.name,
+					idempotency_key=f"PREC-CANCEL-REF:{self.name}",
+					cash_session=self.refund_cash_session if self.refund_source_type == "Collection Point" else None,
+					is_reversal=1,
+					remarks=self.cancellation_reason,
+				)
+
+		# 5c. Card leg (POS Reversal = 0 TLE; Convert to Available Credit = restricted lot!)
+		if card_dec >= quantum and self.card_cancellation_disposition == "Convert to Available Credit":
+			record_receipt_cancellation_credit(
+				service_contract=self.service_contract,
+				receipt_name=self.name,
+				amount=card_dec,
+				reason=self.cancellation_reason,
+				cash_refund_prohibited=1,
+				quantum=quantum,
+			)
+
+		# 5d. Historical Bank leg (Option A: Bank Refund; Option B: Convert to Available Credit)
+		if legacy_bank_dec >= quantum:
+			if self.historical_bank_disposition == "Convert to Available Credit":
+				record_receipt_cancellation_credit(
+					service_contract=self.service_contract,
+					receipt_name=self.name,
+					amount=legacy_bank_dec,
+					reason=self.cancellation_reason,
+					cash_refund_prohibited=0,
+					quantum=quantum,
+				)
+			elif self.historical_bank_disposition == "Bank Refund" and treasury_active:
+				self._post_tender(
+					container_type="Bank Account",
+					container_name=self.refund_bank_account,
+					movement_category="Refund",
+					movement_type="Historical Bank Receipt Refund",
+					amount=legacy_bank_dec,
+					physical_delta=-legacy_bank_dec,
+					posting_date=getdate(self.historical_refund_date),
+					reference_doctype="Payment Receipt",
+					reference_name=self.name,
+					idempotency_key=f"PREC-HIST-BANK-REF:{self.name}",
+					is_reversal=1,
+					remarks=self.cancellation_reason,
+				)
 
 		now_ts = local_now()
-		for row in self.payment_methods or []:
-			if row.verified_reference_key:
-				# Release the paid-reference claim inside the authorized cancellation.
-				row.db_set("verified_reference_key", None, update_modified=False)
-		self.db_set("status", "Cancelled")
-		self.db_set("cancelled_by", frappe.session.user)
-		self.db_set("cancelled_at", now_ts)
+		self._persist_owned_fields(
+			{
+				"status": "Cancelled",
+				"cancelled_by": frappe.session.user,
+				"cancelled_at": now_ts,
+				"cancellation_reason": self.cancellation_reason,
+				"cash_cancellation_disposition": self.cash_cancellation_disposition,
+				"refund_source_type": self.refund_source_type,
+				"refund_source_name": self.refund_source_name,
+				"refund_treasury_account": self.refund_treasury_account,
+				"refund_collection_point": self.refund_collection_point,
+				"refund_cash_session": self.refund_cash_session,
+				"card_cancellation_disposition": self.card_cancellation_disposition,
+				"card_reversal_reference": self.card_reversal_reference,
+				"historical_bank_disposition": self.historical_bank_disposition,
+				"refund_bank_account": self.refund_bank_account,
+				"historical_refund_reference": self.historical_refund_reference,
+				"historical_refund_date": self.historical_refund_date,
+				"historical_refund_attachment": self.historical_refund_attachment,
+				"historical_same_day_cutoff_classification": self.historical_same_day_cutoff_classification,
+				"historical_cutoff_determination_note": self.historical_cutoff_determination_note,
+			},
+			update_modified=False,
+		)
+		if self.cash_session:
+			self._sync_session_projection(quantum)
+		assert_execution_capability(self, action="cancel", consume=True)
 
 		queue_domain_event(
 			"payment_reversed",
@@ -2030,90 +2434,18 @@ class PaymentReceipt(Document):
 			contract_name, qty=qty, ignore_existing=bool(cint(ignore_existing)), evaluation_date=evaluation_date
 		)["periods"]
 
+	def on_trash(self):
+		block_finalized_document_trash(self)
+
 
 def _monthly_advance_projection(contract_name, *, qty=12, ignore_existing=False, evaluation_date=None):
-	"""Use the established cycles and project additional periods within open billing years."""
-	contract = frappe.get_doc("Service Contract", contract_name)
-	as_of = getdate(evaluation_date or local_today())
-	dated_years = frappe.get_all(
-		"Billing Year", filters={"is_closed": 0}, fields=["name", "year_name", "start_date", "end_date"],
-		order_by="year_name asc",
+	"""Delegate future billing period advance projection to Billing Cycle."""
+	return project_contract_advance_billing_periods(
+		contract_name,
+		qty=qty,
+		ignore_existing=ignore_existing,
+		evaluation_date=evaluation_date,
 	)
-	if not dated_years:
-		return {"periods": [], "status": "no_periods"}
-
-	cycles = {
-		(row.fiscal_year, row.fiscal_month): row
-		for row in frappe.get_all(
-			"Billing Cycle",
-			filters={"fiscal_year": ["in", [year.name for year in dated_years]], "docstatus": ["!=", 2]},
-			fields=["name", "start_date", "end_date", "fiscal_year", "fiscal_month"],
-			order_by="start_date asc, name asc",
-		)
-	}
-	if not ignore_existing and (cint(contract.docstatus) != 1 or contract.status in ("Closed", "Cancelled")):
-		return {"periods": [], "status": "no_periods"}
-
-	start_day = cint(frappe.db.get_single_value("Billing Settings", "cycle_start_day")) or 1
-	contract_start = getdate(contract.start_date)
-	contract_end = getdate(contract.end_date) if contract.end_date else None
-	candidates = []
-	for year in dated_years:
-		year_number = int(year.year_name)
-		for number in range(1, 13):
-			month = month_name[number]
-			period = f"{number:02d}-{year_number:04d}"
-			cycle = cycles.get((year.name, month))
-			start = getdate(cycle.start_date) if cycle else date(year_number, number, start_day)
-			end = getdate(cycle.end_date) if cycle else add_days(add_months(start, 1), -1)
-			if not ignore_existing and (
-				start <= as_of or end < contract_start or (contract_end and start > contract_end)
-				or (year.start_date and start < getdate(year.start_date))
-				or (year.end_date and start > getdate(year.end_date))
-			):
-				continue
-			candidates.append((start, end, month, period, year.name, cycle.name if cycle else None))
-
-	if candidates and not ignore_existing:
-		pending = get_pending_billing_periods(contract_name, candidates)
-		candidates = [period for period in candidates if period[3] in pending]
-	if not candidates:
-		return {"periods": [], "status": "no_periods"}
-	if not ignore_existing and not frappe.db.exists("Contract Service", {"service_contract": contract_name}):
-		return {"periods": [], "status": "no_services"}
-
-	quantum, precision = get_currency_quantum()
-	advances = []
-	incomplete = False
-	for start, end, month, period, year_name, cycle_name in sorted(candidates):
-		if len(advances) >= min(max(cint(qty), 0), 36):
-			break
-		breakdown = project_monthly_billing_breakdown(
-			contract_name, month, year_name, start, end, billing_cycle=cycle_name
-		)
-		issue = breakdown.get("projection_issue")
-		if not ignore_existing and issue and issue != "NO_BILLABLE_DAYS":
-			incomplete = True
-			break
-		amount = to_decimal(breakdown.get("total_to_bill"), quantum)
-		if not ignore_existing and amount < quantum:
-			continue
-		number, year_number = (int(part) for part in period.split("-"))
-		advances.append({
-			"billing_period": period,
-			"month_num": number,
-			"month_label": f"{_(month)} {year_number}",
-			"year": year_number,
-			"due_date": as_of,
-			"amount": float(amount),
-			"discount_amount": flt(breakdown.get("discount_amount")),
-			"description": _("Estimated Future Period: {0}").format(f"{_(month)} {year_number}"),
-			"billing_details": list(breakdown.get("detailed_items") or []),
-			"currency_precision": precision,
-			"is_rate_adjustment": False,
-		})
-	status = "incomplete" if incomplete else "available" if advances else "no_periods"
-	return {"periods": advances, "status": status}
 
 
 @frappe.whitelist(methods=["GET", "POST"])
@@ -2144,27 +2476,15 @@ def get_pending_balances(contract: str, evaluation_date: str | None = None) -> d
 	return _read_pending_balances(contract, evaluation_date)
 
 
-def _read_pending_balances(contract: str, evaluation_date=None, *, lock: bool = False, project_late: bool = True) -> dict:
+def _read_pending_balances(
+	contract: str, evaluation_date=None, *, lock: bool = False, project_late: bool = True
+) -> dict:
 	eval_dt = getdate(evaluation_date or local_today())
-	now_ts = local_now()
 	quantum, _prec = get_currency_quantum()
 
-	index_hint = "FORCE INDEX (debt_contract_chronology)" if lock else ""
-	lock_clause = "FOR UPDATE" if lock else ""
-	debts = frappe.db.sql(
-		f"""
-		SELECT name AS debt_id, entry_type AS payment_concept, entry_type, outstanding_amount,
-			due_date, creation, description, billing_period, reference_doctype, reference_name, monthly_bill,
-			is_independent_charge, adjustment_credit_amount, waived_amount
-		FROM `tabDebt Ledger Entry` {index_hint}
-		WHERE service_contract = %s AND outstanding_amount > 0 AND docstatus != 2
-		  AND (COALESCE(is_reserved, 0) = 0 OR reserved_until < %s)
-		ORDER BY due_date ASC, creation ASC, name ASC
-		{lock_clause}
-		""",
-		(contract, now_ts), as_dict=True,
-	)
-
+	debts = get_collectible_obligations(contract, lock=lock)
+	for debt in debts:
+		debt.debt_id, debt.payment_concept = debt.name, debt.entry_type
 	debts.sort(
 		key=lambda debt: (
 			getdate(debt.due_date) if debt.due_date else date.max,
@@ -2174,6 +2494,9 @@ def _read_pending_balances(contract: str, evaluation_date=None, *, lock: bool = 
 		)
 	)
 	surcharges_by_dle: dict[str, float] = {}
+	by_source = {}
+	bills = {bill for debt in debts if (bill := get_operative_monthly_bill(debt))} if project_late else set()
+	sources = get_monthly_fee_sources(bills)
 	for debt in debts:
 		debt.amount = debt.outstanding_amount
 		bill = get_operative_monthly_bill(debt)
@@ -2190,23 +2513,24 @@ def _read_pending_balances(contract: str, evaluation_date=None, *, lock: bool = 
 		debt["projected_late_surcharge"] = 0.0
 		if not bill or not project_late:
 			continue
-		source = debt.debt_id if debt.payment_concept == "Monthly Fee" else _late_charge_debt(bill)
-		if not source or source in surcharges_by_dle:
-			continue
-		projections = project_monthly_bill_late_surcharges(source, eval_dt)
+		if source := sources.get(bill):
+			by_source.setdefault(source, debt)
+	quotes = project_monthly_bill_late_surcharges_batch(by_source, eval_dt)
+	for source, debt in by_source.items():
+		projections = quotes.get(source, [])
 		amount = sum((to_decimal(part["amount"], quantum) for part in projections), Decimal(0))
 		debt.projected_late_surcharge = float(amount)
 		surcharges_by_dle[source] = float(amount)
 	surcharges_by_dle = {name: amount for name, amount in surcharges_by_dle.items() if amount}
 
-	pending_ref = _find_receipt_refinancing(
+	pending_ref = get_receipt_refinancing(
 		contract,
-		"Pending Down Payment",
+		"down_payment",
 		["name", "down_payment", "down_payment_expires_at"],
 	)
-	active_ref = _find_receipt_refinancing(
+	active_ref = get_receipt_refinancing(
 		contract,
-		"Active",
+		"active",
 		["name", "unissued_principal", "interest_modality", "annual_interest_rate"],
 	)
 
@@ -2223,7 +2547,6 @@ def _read_pending_balances(contract: str, evaluation_date=None, *, lock: bool = 
 		"pending_down_payment_refinancing": pending_ref,
 		"active_refinancing": active_ref,
 	}
-
 
 
 @frappe.whitelist(methods=["GET", "POST"])
@@ -2257,54 +2580,17 @@ def get_receipt_context(contract: str, evaluation_date: str | None = None) -> di
 	settings = get_collections_settings()
 	data["allow_partial_payments"] = cint(settings.allow_partial_payments)
 	data["available_credit_application"] = settings.available_credit_application
-	data["future_installments"] = []
-	data["settlement_quote"] = None
 	active = data["active_refinancing"]
-	if not active:
-		return data
-	agreement = frappe.get_doc("Debt Refinancing", active.name)
-	active["reserved_by_restructuring"] = agreement.reserved_by_restructuring
-	if agreement.reserved_by_restructuring:
-		return data
-	pay_dt = getdate(evaluation_date or local_today())
-	pending = sorted(
-		(row for row in agreement.amortization_schedule or [] if row.status == "Pending Generation"),
-		key=lambda row: cint(row.installment_number),
+	ref_ctx = get_receipt_active_refinancing_context(
+		active,
+		data["debts"],
+		evaluation_date or local_today(),
+		quantum,
 	)
-	if not pending:
-		return data
-	quote = quote_early_installments(agreement, [row.installment_number for row in pending], pay_dt, quantum)
-	for item in quote:
-		row = item["row"]
-		data["future_installments"].append({
-			"installment_number": row.installment_number,
-			"scheduled_date": row.scheduled_generation_date,
-			"due_date": row.due_date,
-			"principal": float(item["principal"]),
-			"interest": float(item["ordinary_interest"] + item["non_capitalized"]),
-			"amount": float(item["amount"]),
-		})
-	emitted = frappe.get_all(
-		"Debt Ledger Entry",
-		filters={
-			"reference_doctype": "Debt Refinancing", "reference_name": active.name,
-			"entry_type": "Refinancing Installment", "docstatus": ["!=", 2], "outstanding_amount": [">", 0],
-		},
-		pluck="name",
-	)
-	data["refinancing_installment_debts"] = [row for row in data["debts"] if row.debt_id in emitted]
-	ordinary_interest = compute_proportional_accrued_interest(agreement, pay_dt, quantum)
-	principal = to_decimal(agreement.unissued_principal, quantum)
-	non_capitalized = to_decimal(agreement.unissued_non_capitalized_interest, quantum)
-	data["settlement_quote"] = {
-		"unissued_principal": float(principal),
-		"accrued_interest": float(ordinary_interest),
-		"non_capitalized_interest": float(non_capitalized),
-		"excluded_future_interest": float(max(
-			sum(to_decimal(row.interest_amount, quantum) for row in pending) - ordinary_interest, Decimal("0")
-		)),
-		"unissued_total": float(principal + ordinary_interest + non_capitalized),
-	}
+	data["future_installments"] = ref_ctx["future_installments"]
+	if ref_ctx["refinancing_installment_debts"] or active:
+		data["refinancing_installment_debts"] = ref_ctx["refinancing_installment_debts"]
+	data["settlement_quote"] = ref_ctx["settlement_quote"]
 	return data
 
 
@@ -2319,7 +2605,7 @@ def preview_receipt_capital_payment(
 	frappe.has_permission("Service Contract", "read", doc=contract, throw=True)
 	if not (frappe.has_permission("Payment Receipt", "create") or frappe.has_permission("Payment Receipt", "write")):
 		frappe.throw(_("Not permitted to prepare a Payment Receipt."), frappe.PermissionError)
-	agreement = _find_receipt_refinancing(contract, "Active", ["name"])
+	agreement = get_receipt_refinancing(contract, "active", ["name"])
 	if not agreement:
 		frappe.throw(_("No matching {0} refinancing agreement is available for this operation.").format(_("Active")))
 	quantum, _precision = get_currency_quantum()
@@ -2354,7 +2640,7 @@ def preview_payment_receipt(receipt: str | dict, for_submission: bool = False) -
 		if cint(for_submission):
 			frappe.has_permission("Payment Receipt", "submit", throw=True)
 	if cint(for_submission) and (
-		values.get("mode_of_payment") not in ("Cash", "Combined")
+		values.get("mode_of_payment") not in CASH_MODES
 		or not cint(get_collections_settings().get("enable_change_calculation"))
 	):
 		return {}
@@ -2363,12 +2649,12 @@ def preview_payment_receipt(receipt: str | dict, for_submission: bool = False) -
 		"service_contract",
 		"payment_date",
 		"mode_of_payment",
-		"reference_no",
-		"destination_account",
-		"check_bank",
-		"check_date",
+		"bank_deposit",
+		"bank_deposit_amount",
+		"pos_terminal",
+		"card_amount",
+		"pos_reference",
 		"supporting_attachment",
-		"payment_methods",
 		"payment_items",
 		"advance_deposit_amount",
 		"advance_authorized_destination",
@@ -2390,194 +2676,669 @@ def preview_payment_receipt(receipt: str | dict, for_submission: bool = False) -
 	requires_confirmation = doc._validate_and_compute_all(preview=True)
 	if cint(for_submission):
 		quantum, precision = get_currency_quantum()
-		return {
-			"required": format(to_decimal(doc.cash_portion_total, quantum), "f"),
-			"precision": precision,
-		} if requires_confirmation else {}
+		return (
+			{
+				"required": format(to_decimal(doc.cash_portion_total, quantum), "f"),
+				"precision": precision,
+			}
+			if requires_confirmation
+			else {}
+		)
 	keys = (
-		"total_to_pay", "current_debt", "total_pending", "net_cash_retained", "advance_applied_total",
+		"receipt_operation_type",
+		"mode_of_payment",
+		"bank_account",
+		"bank_deposit_amount",
+		"card_amount",
+		"total_to_pay",
+		"current_debt",
+		"total_pending",
+		"net_cash_retained",
+		"advance_applied_total",
 		"projected_late_surcharges_total",
-		"new_advance_total", "remaining_advance_balance", "refinancing_operation_amount",
-		"selected_obligations_total", "available_credit_balance", "available_credit_applied",
-		"remaining_available_credit", "total_settled", "requested_available_credit", "unclassified_balance",
-		"cash_portion_total", "non_cash_portion_total", "custodial_portion_total",
+		"new_advance_total",
+		"remaining_advance_balance",
+		"refinancing_operation_amount",
+		"selected_obligations_total",
+		"available_credit_balance",
+		"available_credit_applied",
+		"remaining_available_credit",
+		"total_settled",
+		"requested_available_credit",
+		"unclassified_balance",
+		"cash_portion_total",
+		"non_cash_portion_total",
 	)
 	return {
 		**{key: doc.get(key) for key in keys},
 		"late_surcharge_lines": doc.flags.late_surcharge_lines or [],
 		"quoted_installments": [
-			{"installment_number": row.installment_number, "scheduled_generation_date": row.scheduled_generation_date,
-			 "early_payable_amount": row.early_payable_amount}
+			{
+				"installment_number": row.installment_number,
+				"scheduled_generation_date": row.scheduled_generation_date,
+				"early_payable_amount": row.early_payable_amount,
+			}
 			for row in doc.early_installments or []
 		],
 	}
 
 
 @frappe.whitelist(methods=["POST"])
-def cancel_payment_receipt_with_reason(
-	receipt_name: str,
-	cancellation_reason: str,
-	cancellation_fund_treatment: str | None = None,
-	container_type: str | None = None,
-	container_name: str | None = None,
+def create_payment_receipt(
+	receipt: str | dict,
+	request_id: str | None = None,
 ) -> dict:
-	"""Controlled Desk cancellation helper recording mandatory cancellation_reason and Treasury fund treatment before cancel."""
+	"""Create a Payment Receipt draft idempotently."""
 	if frappe.session.user == "Guest":
 		frappe.throw(_("Authentication required."), frappe.PermissionError)
-	doc = frappe.get_doc("Payment Receipt", receipt_name)
-	doc.check_permission("cancel")
-	clean_reason = (cancellation_reason or "").strip()
-	if not clean_reason:
-		frappe.throw(_("Cancellation Reason is required."))
-	frappe.db.get_value("Service Contract", doc.service_contract, "name", for_update=True)
-	doc = frappe.get_doc("Payment Receipt", receipt_name, for_update=True)
-	doc.check_permission("cancel")
-	doc.cancellation_reason = clean_reason
-	if cancellation_fund_treatment:
-		doc.cancellation_fund_treatment = cancellation_fund_treatment
-		if cancellation_fund_treatment == "Effective Refund":
-			doc.refund_source_type = container_type
-			doc.refund_source_name = container_name
-		elif cancellation_fund_treatment == "Retain in Custody":
-			doc.custodial_container_type = container_type
-			doc.custodial_container_name = container_name
-	doc.cancel()
-	return {
-		"name": doc.name,
-		"status": doc.status,
-		"cancellation_fund_treatment": doc.cancellation_fund_treatment,
-		"custodial_remaining_amount": flt(doc.custodial_remaining_amount),
-	}
+	frappe.has_permission("Payment Receipt", "create", throw=True)
+	import copy
+
+	values = frappe.parse_json(receipt) if isinstance(receipt, str) else copy.deepcopy(dict(receipt or {}))
+	if not isinstance(values, dict):
+		frappe.throw(_("Invalid Payment Receipt payload."))
+	req_id = _require_receipt_request_id(request_id)
+	payload_hash = canonical_payload_digest({"actor": frappe.session.user, "action": "create", "values": values})
+	sc_name = (values.get("service_contract") or "").strip()
+	is_treasury_enabled(for_financial_operation=True)
+	if sc_name:
+		frappe.db.sql(
+			"SELECT name FROM `tabService Contract` WHERE name = %s FOR UPDATE",
+			(sc_name,),
+		)
+	if req_id:
+		replay = _check_action_idempotency(None, "create", req_id, payload_hash)
+		if replay is not None:
+			return replay
+	doc = frappe.new_doc("Payment Receipt")
+	for key, val in values.items():
+		if key != "status" and doc.meta.has_field(key):
+			doc.set(key, val)
+
+	try:
+		with isolated_savepoint("pr_create_req_id"):
+			doc.insert()
+			result = {"name": doc.name, "status": doc.status, "modified": str(doc.modified)}
+			_persist_request_slot(doc, "create", req_id, payload_hash, result)
+	except Exception as exc:
+		return _recover_receipt_collision(exc, "create", req_id, payload_hash)
+	return result
 
 
 @frappe.whitelist(methods=["POST"])
-def refund_custodial_receipt_balance(
+def submit_payment_receipt(
 	receipt_name: str,
-	amount: float | str,
-	refund_reason: str,
-	operation_id: str,
+	cash_confirmation: str | dict | None = None,
+	expected_modified: str | None = None,
+	request_id: str | None = None,
 ) -> dict:
-	"""Disburse remaining custodial funds held on a cancelled Payment Receipt."""
+	"""Submit a draft Payment Receipt under canonical locks with request_id idempotency."""
 	if frappe.session.user == "Guest":
 		frappe.throw(_("Authentication required."), frappe.PermissionError)
+	req_id = _require_receipt_request_id(request_id)
+	conf = frappe.parse_json(cash_confirmation) if isinstance(cash_confirmation, str) else cash_confirmation
+	payload_hash = canonical_payload_digest(
+		{"actor": frappe.session.user, "action": "submit", "name": receipt_name,
+		 "expected_modified": str(expected_modified or ""), "cash_confirmation": conf}
+	)
+	frappe.has_permission("Payment Receipt", "submit", doc=receipt_name, throw=True)
+	probe = frappe.db.get_value("Payment Receipt", receipt_name, ["name", "service_contract"], as_dict=True)
+	if not probe:
+		frappe.throw(_("Payment Receipt {0} does not exist.").format(receipt_name), frappe.DoesNotExistError)
+	is_treasury_enabled(for_financial_operation=True)
+	lock_contract_obligations_and_sources(probe.service_contract)
+	doc = frappe.get_doc("Payment Receipt", receipt_name, for_update=True)
+	doc.check_permission("submit")
+	if doc.service_contract != probe.service_contract:
+		frappe.throw(_("Payment Receipt {0} was modified concurrently. Reload and retry.").format(doc.name))
+	if req_id:
+		replay = _check_action_idempotency(doc, "submit", req_id, payload_hash)
+		if replay is not None:
+			return replay
+	if expected_modified and str(doc.modified) != str(expected_modified):
+		frappe.throw(_("Payment Receipt {0} was modified concurrently. Reload and retry.").format(doc.name))
+	if isinstance(conf, dict):
+		doc.__dict__["__cash_confirmation"] = conf
+	token = _receipt_command.set((doc, req_id, payload_hash))
 	try:
-		operation = UUID(operation_id)
-		if operation.version != 4:
-			raise ValueError
-	except (TypeError, ValueError, AttributeError):
-		frappe.throw(_("A valid custodial refund operation ID is required."))
-	key = f"PREC-CUST-REF:{operation.hex}"
+		with isolated_savepoint("pr_submit_req_id"):
+			with authorized_execution_plan(
+				doc,
+				issuer=PaymentReceipt._execution_issuer,
+				operation="submit_payment_receipt",
+				action="submit",
+				from_docstatus=0,
+				to_docstatus=1,
+				from_status="Draft",
+				expected_modified=str(doc.modified),
+				payload=(req_id, payload_hash),
+			):
+				doc.submit()
+			result = {
+				"name": doc.name,
+				"status": doc.status,
+				"receipt_operation_type": doc.receipt_operation_type,
+				"total_to_pay": flt(doc.total_to_pay),
+				"modified": str(doc.modified),
+			}
+			_persist_request_slot(doc, "submit", req_id, payload_hash, result)
+	except Exception as exc:
+		return _recover_receipt_collision(exc, "submit", req_id, payload_hash, doc)
+	finally:
+		_receipt_command.reset(token)
+	return result
 
-	clean_reason = (refund_reason or "").strip()
+
+def desk_savedocs_submit(parsed: dict, action: str):
+	from frappe.desk.form.save import run_onload, send_updated_docs
+
+	name = parsed.get("name")
+	modified = parsed.get("modified")
+	submit_payment_receipt(
+		name,
+		cash_confirmation=parsed.get("__cash_confirmation"),
+		expected_modified=modified,
+		request_id=f"DESK-SUBMIT:{name}:{modified}",
+	)
+	doc = frappe.get_doc("Payment Receipt", name)
+	run_onload(doc)
+	send_updated_docs(doc)
+	frappe.msgprint(_("Submitted"), indicator="green", alert=True)
+	return doc
+
+
+def _historical_accreditation_file_digest(attachment: str) -> str:
+	path = Path(frappe.get_site_path("private", "files", Path(attachment).name))
+	return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@frappe.whitelist(methods=["POST"])
+def accredit_historical_bank_receipt(
+	receipt_name: str,
+	bank_account: str,
+	accreditation_date: str,
+	bank_reference: str,
+	amount,
+	attachment: str,
+	verification_note: str,
+	expected_modified: str,
+	request_id: str,
+) -> dict:
+	"""Record authorized review of bank evidence for an eligible cutover receipt."""
+	frappe.only_for(("Collections Manager", "System Manager"))
+	doc = frappe.get_doc("Payment Receipt", receipt_name, for_update=True)
+	doc.check_permission("write")
+	quantum, _precision = get_currency_quantum()
+	recorded_amount = get_tender_breakdown(doc, quantum)["legacy_non_cash"]
+	origin = doc._historical_bank_origin(recorded_amount, quantum)
+	req_id = _require_receipt_request_id(request_id)
+	if cint(doc.docstatus) != 1 or to_decimal(amount, quantum) != recorded_amount:
+		frappe.throw(_("Accreditation must match the original amount of a submitted historical bank receipt."))
+	note = (verification_note or "").strip()
+	if not accreditation_date or not note or not attachment:
+		frappe.throw(_("Accreditation date, private attachment and verification note are required."))
+	date_verified = getdate(accreditation_date)
+	if date_verified > local_today():
+		frappe.throw(_("The accreditation date cannot be in the future."))
+	get_authorized_bank_account(bank_account, ptype="read", require_enabled=False)
+	file_url = validate_private_supporting_attachment(
+		attachment, field_label=_("Historical Accreditation Attachment")
+	)
+	evidence = {
+		"origin_digest": canonical_payload_digest(origin),
+		"bank_account": bank_account,
+		"reference": clean_bank_statement_reference(bank_reference),
+		"date": str(date_verified),
+		"amount": str(recorded_amount),
+		"attachment": file_url,
+		"file_digest": _historical_accreditation_file_digest(file_url),
+		"verification_note": note,
+		"verified_by": frappe.session.user,
+		"request_id": req_id,
+		"expected_modified": str(expected_modified),
+	}
+	digest = canonical_payload_digest(evidence)
+	existing = frappe.parse_json(doc.legacy_accreditation_evidence or "{}")
+	if cint(doc.legacy_accreditation_verified):
+		if isinstance(existing, dict) and existing.get("request_digest") == digest:
+			return {"name": receipt_name, "verified": True, "modified": existing["modified"]}
+		frappe.throw(_("Accreditation has already been recorded for this Payment Receipt."))
+	if str(doc.modified) != str(expected_modified):
+		frappe.throw(_("Payment Receipt {0} was modified concurrently. Reload and retry.").format(doc.name))
+	verified_at = local_now()
+	evidence.update(request_digest=digest, verified_at=str(verified_at), modified=str(verified_at))
+	# The receipt is already finalized. Write only the authenticated evidence and its audit version.
+	frappe.db.set_value(doc.doctype, doc.name, {
+		"legacy_accreditation_verified": 1,
+		"legacy_accreditation_evidence": json.dumps(evidence, sort_keys=True),
+	}, modified=verified_at)
+	return {"name": receipt_name, "verified": True, "modified": str(verified_at)}
+
+
+@frappe.whitelist(methods=["POST"])
+def cancel_payment_receipt_with_reason(
+	receipt_name: str,
+	cancellation_reason: str,
+	cash_cancellation_disposition: str | None = None,
+	refund_source_type: str | None = None,
+	refund_source_name: str | None = None,
+	card_cancellation_disposition: str | None = None,
+	card_reversal_reference: str | None = None,
+	historical_bank_disposition: str | None = None,
+	refund_bank_account: str | None = None,
+	historical_refund_reference: str | None = None,
+	historical_refund_date: str | None = None,
+	historical_refund_attachment: str | None = None,
+	historical_same_day_cutoff_classification: str | None = None,
+	historical_cutoff_determination_note: str | None = None,
+	container_type: str | None = None,
+	container_name: str | None = None,
+	expected_modified: str | None = None,
+	request_id: str | None = None,
+) -> dict:
+	"""Controlled cancellation helper recording mandatory reason and per-leg dispositions before cancel."""
+	if frappe.session.user == "Guest":
+		frappe.throw(_("Authentication required."), frappe.PermissionError)
+	clean_reason = (cancellation_reason or "").strip()
 	if not clean_reason:
-		frappe.throw(_("Refund reason is required."))
+		frappe.throw(_("Cancellation Reason is required."))
 
-	quantum, _prec = get_currency_quantum()
-	preview = frappe.get_doc("Payment Receipt", receipt_name)
-	preview.check_permission("cancel")
+	eff_source_type = (refund_source_type or container_type or "").strip() or None
+	eff_source_name = (refund_source_name or container_name or "").strip() or None
+	req_id = _require_receipt_request_id(request_id)
+	payload_hash = canonical_payload_digest({
+		"actor": frappe.session.user,
+		"action": "cancel",
+		"name": receipt_name,
+		"expected_modified": str(expected_modified or ""),
+		"cancellation_reason": clean_reason,
+		"cash_cancellation_disposition": (cash_cancellation_disposition or "").strip(),
+		"refund_source_type": eff_source_type or "",
+		"refund_source_name": eff_source_name or "",
+		"card_cancellation_disposition": (card_cancellation_disposition or "").strip(),
+		"card_reversal_reference": (card_reversal_reference or "").strip(),
+		"historical_bank_disposition": (historical_bank_disposition or "").strip(),
+		"refund_bank_account": (refund_bank_account or "").strip(),
+		"historical_refund_reference": (historical_refund_reference or "").strip(),
+		"historical_refund_date": str(historical_refund_date or ""),
+		"historical_refund_attachment": (historical_refund_attachment or "").strip(),
+		"historical_same_day_cutoff_classification": (historical_same_day_cutoff_classification or "").strip(),
+		"historical_cutoff_determination_note": (historical_cutoff_determination_note or "").strip(),
+	})
 
-	frappe.db.get_value("Service Contract", preview.service_contract, "name", for_update=True)
+	frappe.has_permission("Payment Receipt", "cancel", doc=receipt_name, throw=True)
+	probe = frappe.db.get_value("Payment Receipt", receipt_name, ["name", "service_contract"], as_dict=True)
+	if not probe:
+		frappe.throw(_("Payment Receipt {0} does not exist.").format(receipt_name), frappe.DoesNotExistError)
+	treasury_active = is_treasury_enabled(for_financial_operation=True)
+	lock_contract_obligations_and_sources(probe.service_contract)
 	doc = frappe.get_doc("Payment Receipt", receipt_name, for_update=True)
 	doc.check_permission("cancel")
+	if doc.service_contract != probe.service_contract:
+		frappe.throw(_("Payment Receipt {0} was modified concurrently. Reload and retry.").format(doc.name))
+	if req_id:
+		replay = _check_action_idempotency(doc, "cancel", req_id, payload_hash)
+		if replay is not None:
+			return replay
+	if expected_modified and str(doc.modified) != str(expected_modified):
+		frappe.throw(_("Payment Receipt {0} was modified concurrently. Reload and retry.").format(doc.name))
 
-	if cint(doc.docstatus) != 2 or doc.status != "Cancelled" or doc.cancellation_fund_treatment != "Retain in Custody":
-		frappe.throw(_("Payment Receipt {0} does not hold active custodial funds.").format(doc.name))
+	doc.flags.treasury_active = treasury_active
+	doc.cancellation_reason = clean_reason
+	if cash_cancellation_disposition:
+		doc.cash_cancellation_disposition = cash_cancellation_disposition
+	if eff_source_type:
+		doc.refund_source_type = eff_source_type
+	if eff_source_name:
+		doc.refund_source_name = eff_source_name
+	if card_cancellation_disposition:
+		doc.card_cancellation_disposition = card_cancellation_disposition
+	if card_reversal_reference is not None:
+		doc.card_reversal_reference = card_reversal_reference
+	if historical_bank_disposition:
+		doc.historical_bank_disposition = historical_bank_disposition
+	if refund_bank_account:
+		doc.refund_bank_account = refund_bank_account
+	if historical_refund_reference is not None:
+		doc.historical_refund_reference = historical_refund_reference
+	if historical_refund_date:
+		doc.historical_refund_date = historical_refund_date
+	if historical_refund_attachment:
+		doc.historical_refund_attachment = historical_refund_attachment
+	if historical_same_day_cutoff_classification:
+		doc.historical_same_day_cutoff_classification = historical_same_day_cutoff_classification
+	if historical_cutoff_determination_note is not None:
+		doc.historical_cutoff_determination_note = historical_cutoff_determination_note
 
-	ctype = doc.custodial_container_type
-	cname = doc.custodial_container_name
-	if ctype not in ("Treasury Account", "Collection Point") or not cname:
-		frappe.throw(_("Invalid custodial container on Payment Receipt {0}.").format(doc.name))
-	frappe.has_permission(ctype, "read", doc=cname, throw=True)
+	token = _receipt_command.set((doc, req_id, payload_hash))
+	try:
+		with isolated_savepoint("pr_cancel_req_id"):
+			with authorized_execution_plan(
+				doc,
+				issuer=PaymentReceipt._execution_issuer,
+				operation="cancel_payment_receipt",
+				action="cancel",
+				from_docstatus=1,
+				to_docstatus=2,
+				from_status="Paid",
+				expected_modified=str(doc.modified),
+				payload=(req_id, payload_hash),
+			):
+				doc.cancel()
+			result = {
+				"name": doc.name,
+				"status": doc.status,
+				"cash_cancellation_disposition": doc.cash_cancellation_disposition,
+				"card_cancellation_disposition": doc.card_cancellation_disposition,
+				"historical_bank_disposition": doc.historical_bank_disposition,
+				"deposit_application_state": doc.deposit_application_state,
+			}
+			_persist_request_slot(doc, "cancel", req_id, payload_hash, result)
+	except Exception as exc:
+		return _recover_receipt_collision(exc, "cancel", req_id, payload_hash, doc)
+	finally:
+		_receipt_command.reset(token)
+	return result
 
-	treasury_active = is_treasury_enabled(for_financial_operation=True)
-	# Resolve committed replays by an existing ledger primary key. Looking up an
-	# absent unique index key FOR UPDATE locks its gap across unrelated refunds.
-	refund_entries = json.loads(doc.custodial_refund_entries or "{}")
-	entry_name = refund_entries.get(operation.hex)
-	raw_amount = format(Decimal(str(amount)), "f") if isinstance(amount, float) else str(amount)
-	if entry_name:
-		existing = frappe.get_doc("Treasury Ledger Entry", entry_name, for_update=True)
-		original_quantum = Decimal(1).scaleb(-cint(existing.currency_precision))
-		if (
-			existing.idempotency_key != key
-			or existing.reference_doctype != doc.doctype
-			or existing.reference_name != doc.name
-			or existing.movement_type != "Custodial Refund"
-			or existing.amount != _parse_cash_amount(raw_amount, original_quantum)
-			or existing.remarks != clean_reason
-		):
-			frappe.throw(_("Custodial refund operation ID was already used with different parameters."))
-		return {
-			"payment_receipt": doc.name,
-			"treasury_ledger_entry": existing.name,
-			"refunded_amount": float(existing.amount),
-			"custodial_remaining_amount": float(existing.line_key.removeprefix("CUST_REF:")),
+
+def _receipt_list_scope(filters, fields):
+	return frappe.get_list(
+		_RECEIPT_DOCTYPE,
+		filters=filters,
+		fields=["name", *fields],
+		distinct=True,
+		order_by="name",
+		run=False,
+	).as_("receipts")
+
+
+def _count_receipts_when(condition, alias):
+	return Count(Case().when(condition, 1)).as_(alias)
+
+
+def _receipt_quick_filter_counts(filters, start, end, permitted):
+	scope = _receipt_list_scope(filters, [])
+	rows = frappe.qb.DocType(_RECEIPT_DOCTYPE)
+	query = frappe.qb.from_(scope).join(rows).on(rows.name == scope.name).select(Count(rows.name).as_("count"))
+	if "creation" in permitted:
+		query = query.select(_count_receipts_when((rows.creation >= start) & (rows.creation < end), "today"))
+	if "docstatus" in permitted:
+		query = query.select(_count_receipts_when(rows.docstatus == 0, "drafts"))
+	if {"docstatus", "status"} <= permitted:
+		paid = (rows.docstatus == 1) & (rows.status == "Paid")
+		query = query.select(_count_receipts_when(paid, "paid"))
+	if {"docstatus", "status", "receipt_operation_type"} <= permitted:
+		credit_app = (
+			(rows.docstatus == 1)
+			& (rows.status == "Paid")
+			& (rows.receipt_operation_type == "Credit Application")
+		)
+		query = query.select(_count_receipts_when(credit_app, "credit_applications"))
+	return query.run(as_dict=True)[0]
+
+
+def _receipt_list_daily(start, end, quantum, permitted):
+	daily: dict = {}
+	if "creation" in permitted:
+		registered = _receipt_list_scope([["creation", ">=", start], ["creation", "<", end]], [])
+		daily["registered_count"] = frappe.qb.from_(registered).select(Count(registered.name)).run()[0][0]
+	if {"docstatus", "status", "payment_date", *_TENDER_BREAKDOWN_FIELDS} <= permitted:
+		receipts = frappe.get_list(
+			_RECEIPT_DOCTYPE,
+			filters=[
+				["docstatus", "=", 1],
+				["status", "=", "Paid"],
+				["payment_date", ">=", start],
+				["payment_date", "<", end],
+			],
+			fields=list(_TENDER_BREAKDOWN_FIELDS),
+			order_by=None,
+		)
+		confirmed = {
+			key: {"amount": Decimal(0), "count": 0}
+			for key in ("total", "cash", "bank", "card", "credit_application")
 		}
+		for receipt in receipts:
+			parts = get_tender_breakdown(receipt, quantum)
+			if parts["operation_type"] == "Credit Application":
+				if parts["credit_applied"] > 0:
+					confirmed["credit_application"]["amount"] += parts["credit_applied"]
+					confirmed["credit_application"]["count"] += 1
+				continue
+			bank_val = (parts["bank_deposit"] + parts["legacy_non_cash"]).quantize(quantum)
+			for key, amount in (
+				("total", parts["external_total"]),
+				("cash", parts["cash"]),
+				("bank", bank_val),
+				("card", parts["card"]),
+			):
+				if amount > 0:
+					confirmed[key]["amount"] += amount
+					confirmed[key]["count"] += 1
+		daily.update(confirmed)
+	return daily
 
-	if not treasury_active:
-		frappe.throw(_("Treasury must be enabled to disburse custodial receipt funds."))
 
-	rem_dec = to_decimal(doc.custodial_remaining_amount, quantum)
-	held_dec = _pending_custodial_allocations(doc, quantum, lock=True)
-	if to_decimal(doc.custodial_pending_amount, quantum) < 0:
-		doc.db_set("custodial_pending_amount", held_dec, update_modified=False)
-	usable_dec = (rem_dec - held_dec).quantize(quantum)
-	if usable_dec < quantum:
-		frappe.throw(_("No unallocated custodial balance remains on Payment Receipt {0}.").format(doc.name))
+@frappe.whitelist(methods=["POST"])
+@frappe.read_only()
+def get_payment_receipt_list_summary(filters=None, include_daily=False):
+	"""Read the List View population and institutional daily amounts under native permissions."""
+	frappe.has_permission(_RECEIPT_DOCTYPE, "read", throw=True)
+	filters = frappe.parse_json(filters) if filters else []
+	permitted = set(get_permitted_fields(_RECEIPT_DOCTYPE, permission_type="read", ignore_virtual=True))
+	today = str(local_today())
+	start, end = f"{today} 00:00:00", f"{add_days(today, 1)} 00:00:00"
+	currency = get_institutional_currency()
+	quantum, precision = get_currency_quantum(currency)
+	result = {
+		"today": today,
+		"currency": currency,
+		"precision": precision,
+		"quick_counts": _receipt_quick_filter_counts(filters, start, end, permitted),
+	}
+	if cint(include_daily):
+		result["daily"] = _receipt_list_daily(start, end, quantum, permitted)
+	return result
 
-	disburse_dec = _parse_cash_amount(raw_amount, quantum)
-	if disburse_dec < quantum or disburse_dec > usable_dec:
+
+def on_pos_terminal_identity_change(doc, method=None) -> None:
+	"""Veto changing Bank Account or Terminal Identifier on a POS Terminal used by any Payment Receipt."""
+	rows = frappe.db.sql(
+		"""
+		SELECT name
+		FROM `tabPayment Receipt`
+		WHERE pos_terminal = %s
+		LIMIT 1 LOCK IN SHARE MODE
+		""",
+		(doc.name,),
+	)
+	if rows:
 		frappe.throw(
-			_("Custodial refund amount must be between {0} and {1}.").format(quantum, usable_dec)
+			_("Cannot modify Bank Account or Terminal Identifier on POS Terminal {0} because it is referenced by Payment Receipt {1}.").format(
+				doc.name, rows[0][0]
+			)
 		)
 
-	session_name = None
-	if ctype == "Treasury Account":
-		get_authorized_treasury_account(cname, ptype="read", require_enabled=True, for_update=True)
-	elif ctype == "Collection Point":
-		session_doc = get_and_lock_active_cash_session(require_current_day=True, current=True)
-		if session_doc.collection_point != cname:
+
+def on_pos_terminal_trash(doc, method=None) -> None:
+	"""Veto deleting a POS Terminal referenced by any Payment Receipt."""
+	rows = frappe.db.sql(
+		"""
+		SELECT name
+		FROM `tabPayment Receipt`
+		WHERE pos_terminal = %s
+		LIMIT 1 LOCK IN SHARE MODE
+		""",
+		(doc.name,),
+	)
+	if rows:
+		frappe.throw(
+			_("Cannot delete POS Terminal {0} because it is referenced by Payment Receipt {1}.").format(
+				doc.name, rows[0][0]
+			)
+		)
+
+
+def get_legacy_unmigrated_advance_balances(contract_names: list[str]) -> dict[str, Decimal]:
+	"""Return remaining legacy Payment Receipt Item advance balances grouped by Service Contract."""
+	contracts = sorted({c for c in (contract_names or []) if c})
+	if not contracts:
+		return {}
+	quantum, _prec = get_currency_quantum()
+	zero = Decimal("0").quantize(quantum)
+	rows = frappe.db.sql(
+		"""
+		SELECT pr.service_contract, COALESCE(SUM(pri.balance), 0) AS bal
+		FROM `tabPayment Receipt Item` pri
+		INNER JOIN `tabPayment Receipt` pr ON pr.name = pri.parent
+		WHERE pr.service_contract IN %(contracts)s
+		  AND pr.docstatus = 1
+		  AND pri.balance > 0
+		GROUP BY pr.service_contract
+		""",
+		{"contracts": tuple(contracts)},
+		as_dict=True,
+	)
+	result = {c: zero for c in contracts}
+	for row in rows:
+		result[row.service_contract] = to_decimal(row.bal, quantum)
+	return result
+
+
+def on_regularization_dependency_validation(
+	doc,
+	method=None,
+	*,
+	seal=None,
+	check_mode: str = "bill_replacement",
+	debt_names=(),
+	monthly_bill: str | None = None,
+	lock: bool = False,
+) -> None:
+	"""Owner dependency gate blocking Bill Replacement when any obligation is referenced by a submitted receipt."""
+	message = regularization_blocker(debt_names, monthly_bill, check_mode=check_mode, lock=lock)
+	seal.record("Payment Receipt", ok=not message, reason=message or "")
+
+
+def regularization_blocker(debt_names, monthly_bill, *, check_mode="bill_replacement", lock=False):
+	names = tuple(sorted({str(d).strip() for d in (debt_names or ()) if d and str(d).strip()}))
+	if check_mode == "bill_replacement" and names:
+		lock_clause = " LOCK IN SHARE MODE" if lock else ""
+		referenced = bool(
+			frappe.db.sql(
+				f"""
+				SELECT name
+				FROM `tabPayment Receipt Item`
+				WHERE debt_ledger_entry IN %(debts)s
+				  AND docstatus = 1
+				LIMIT 1{lock_clause}
+				""",
+				{"debts": names},
+			)
+		)
+		if referenced:
+			msg = _("Monthly Bill {0} is referenced by a submitted receipt.").format(
+				monthly_bill or names[0]
+			)
+			return msg
+	return None
+
+
+
+def evaluate_closure_gate_receipt_advances(
+	contract_doc,
+	method=None,
+	*,
+	seal,
+	contract,
+	closing_dt,
+	quantum,
+	lock: bool = False,
+) -> None:
+	"""Closure Gate (receipt_advances, L7): verify zero legacy unmigrated advance balances on submitted Payment Receipts."""
+	for_update = " FOR UPDATE" if lock else ""
+	submitted = frappe.db.sql(
+		f"""
+		SELECT name
+		FROM `tabPayment Receipt`
+		WHERE service_contract = %s
+		  AND docstatus = 1
+		ORDER BY name ASC
+		{for_update}
+		""",
+		(contract.name,),
+		as_dict=True,
+	)
+	reasons: list[str] = []
+	indeterminate = False
+	submitted_names = tuple(r.name for r in submitted)
+	if submitted_names:
+		items = frappe.db.sql(
+			f"""
+			SELECT parent, name, amount, balance
+			FROM `tabPayment Receipt Item`
+			WHERE parent IN %s
+			ORDER BY parent ASC, idx ASC
+			{for_update}
+			""",
+			(submitted_names,),
+			as_dict=True,
+		)
+		for item in items:
+			amt = to_decimal(item.amount, quantum)
+			bal = to_decimal(item.balance, quantum)
+			if bal < Decimal("0") or bal > amt:
+				indeterminate = True
+				reasons.append(
+					_("Payment Receipt {0} has inconsistent advance item balance ({1}).").format(
+						item.parent, bal
+					)
+				)
+			elif bal >= quantum:
+				reasons.append(
+					_("Unused advance balance of {0} remains on Payment Receipt {1}.").format(
+						bal, item.parent
+					)
+				)
+	if not reasons:
+		seal.record("receipt_advances", ok=True, summary={"status": "passed", "reasons": [], "details": {}})
+	else:
+		status = "indeterminate" if indeterminate else "impediment"
+		seal.record(
+			"receipt_advances",
+			ok=False,
+			reason="; ".join(reasons),
+			summary={"status": status, "reasons": reasons, "details": {}},
+		)
+
+
+def validate_debt_void(debt, method=None):
+	if frappe.db.exists("DocType", "Payment Receipt Item"):
+		active_receipt = frappe.db.sql(
+			"""
+			SELECT pr.name
+			FROM `tabPayment Receipt Item` pri
+			INNER JOIN `tabPayment Receipt` pr ON pr.name = pri.parent
+			WHERE pri.debt_ledger_entry = %s
+			  AND pr.docstatus = 1
+			  AND pr.status != 'Cancelled'
+			LIMIT 1 LOCK IN SHARE MODE
+			""",
+			(debt.name,),
+		)
+		if active_receipt:
 			frappe.throw(
-				_("Your active Cash Session belongs to Collection Point {0}, not {1}.").format(
-					session_doc.collection_point, cname
+				_("Cannot void obligation {0} because submitted Payment Receipt {1} references it.").format(
+					debt.name, active_receipt[0][0]
 				)
 			)
-		session_name = session_doc.name
 
-	active_cycle = assert_treasury_enabled()
-	balances = get_container_balances(ctype, cname, active_cycle["name"], for_update=True)
-	if balances["physical_balance"] < disburse_dec or balances["custodial_reserved"] < disburse_dec:
-		frappe.throw(
-			_("Insufficient physical or custodial balance on {0} {1} to complete refund.").format(_(ctype), cname)
-		)
 
-	new_rem = (rem_dec - disburse_dec).quantize(quantum)
-	try:
-		tle = record_treasury_movement(
-			container_type=ctype,
-			container_name=cname,
-			movement_category="Refund",
-			movement_type="Custodial Refund",
-			amount=disburse_dec,
-			physical_delta=-disburse_dec,
-			custodial_reserve_delta=-disburse_dec,
-			reference_doctype="Payment Receipt",
-			reference_name=doc.name,
-			line_key=f"CUST_REF:{new_rem}",
-			idempotency_key=key,
-			cash_session=session_name,
-			remarks=clean_reason,
-		)
-	except frappe.UniqueValidationError:
-		frappe.throw(_("Custodial refund operation ID was already used with different parameters."))
-	refund_entries[operation.hex] = tle.name
-	doc.db_set({
-		"custodial_remaining_amount": new_rem,
-		"custodial_refund_entries": json.dumps(refund_entries, sort_keys=True),
-	}, update_modified=False)
-	return {
-		"payment_receipt": doc.name,
-		"treasury_ledger_entry": tle.name,
-		"refunded_amount": float(disburse_dec),
-		"custodial_remaining_amount": float(new_rem),
-	}
+def on_treasury_transition_validation(doc, method=None, *, active_cycle_name=None, seal):
+	count = frappe.db.sql(
+		"""SELECT COUNT(*) FROM `tabPayment Receipt`
+		WHERE docstatus = 0 AND cash_portion_total > 0
+		LOCK IN SHARE MODE""",
+	)[0][0]
+	reason = _("Pending cash receipts ({0})").format(count)
+	seal.record("Payment Receipt", ok=not count, reason=reason)

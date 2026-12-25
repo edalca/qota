@@ -1,3 +1,4 @@
+<style>@media print { .action-banner.print-hide { display: none !important; } tr { page-break-inside: avoid; } }</style>
 {% set snap = frappe.utils.parse_json(doc.opening_snapshot_json) if doc.opening_snapshot_json else {} %}
 {% set currency = snap.get("currency") or doc.currency %}
 {% set precision = snap.get("currency_precision", doc.currency_precision) %}
@@ -26,7 +27,7 @@
 		<div class="col-xs-5 text-right">
 			<div style="font-size: 16px; font-weight: 700; color: #006266;">{{ _("CASH SESSION OPENING VOUCHER") }}</div>
 			<div style="font-size: 13px; font-weight: 600;"># {{ doc.name | e }}</div>
-			<div style="font-size: 11px; color: #636e72;">{{ _(doc.status) | e }}</div>
+			<div style="font-size: 11px; color: #636e72;">{{ _(doc.status or "Draft") | e }}</div>
 		</div>
 	</div>
 
@@ -34,9 +35,9 @@
 		<tbody>
 			<tr>
 				<td style="width: 24%; background-color: #fbfbfb; font-weight: 600;">{{ _("Collection Point") }}</td>
-				<td style="width: 26%;">{{ point_label | e }} ({{ doc.collection_point | e }})</td>
+				<td style="width: 26%;">{{ (point_label or "—") | e }}{% if doc.collection_point and doc.collection_point != point_label %} ({{ doc.collection_point | e }}){% endif %}</td>
 				<td style="width: 24%; background-color: #fbfbfb; font-weight: 600;">{{ _("Responsible Operator") }}</td>
-				<td style="width: 26%;">{{ operator_label | e }} ({{ doc.collection_user | e }})</td>
+				<td style="width: 26%;">{{ (operator_label or "—") | e }}{% if doc.collection_user and doc.collection_user != operator_label %} ({{ doc.collection_user | e }}){% endif %}</td>
 			</tr>
 			<tr>
 				<td style="background-color: #fbfbfb; font-weight: 600;">{{ _("Enablement Cycle") }}</td>
@@ -46,7 +47,7 @@
 			</tr>
 			<tr>
 				<td style="background-color: #fbfbfb; font-weight: 600;">{{ _("Currency") }}</td>
-				<td>{{ currency | e }}</td>
+				<td>{{ (currency or "—") | e }}</td>
 				<td style="background-color: #fbfbfb; font-weight: 600;">{{ _("Count Mode") }}</td>
 				<td>{{ _(count_mode or "Total Amount") | e }}</td>
 			</tr>
@@ -135,7 +136,7 @@
 		<div class="col-xs-6 text-center">
 			<div style="border-top: 1.5px solid #2d3436; margin: 0 20px; padding-top: 6px;">
 				<div style="font-size: 12px; font-weight: 600;">{{ _("Responsible Operator") }}</div>
-				<div style="font-size: 10px; color: #636e72;">{{ operator_label | e }}</div>
+				<div style="font-size: 10px; color: #636e72;">{{ (operator_label or "—") | e }}</div>
 			</div>
 		</div>
 		<div class="col-xs-6 text-center">

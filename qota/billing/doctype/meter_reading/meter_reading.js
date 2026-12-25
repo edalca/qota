@@ -21,44 +21,25 @@ frappe.ui.form.on("Meter Reading", {
 
 	contract_service: function (frm) {
 		if (!frm.doc.contract_service) return;
-		frappe.db
-			.get_value("Contract Service", frm.doc.contract_service, [
-				"service_contract",
-				"service_type",
-				"meter_id",
-				"initial_reading",
-				"meter_max_reading",
-			])
-			.then((res) => {
-				const cs = res.message;
-				if (!cs) return;
-				if (cs.service_contract && frm.doc.service_contract !== cs.service_contract) {
-					frm.set_value("service_contract", cs.service_contract);
+		frappe.call({
+			type: "GET",
+			method: "qota.billing.doctype.meter_reading.meter_reading.get_meter_reading_defaults",
+			args: { contract_service: frm.doc.contract_service },
+			callback: function (r) {
+				const defaults = r.message;
+				if (!defaults) return;
+				if (defaults.service_contract && frm.doc.service_contract !== defaults.service_contract) {
+					frm.set_value("service_contract", defaults.service_contract);
 				}
-				frm.set_value("service_type", cs.service_type || "");
+				frm.set_value("service_type", defaults.service_type || "");
 				if (!frm.doc.meter_id) {
-					frm.set_value("meter_id", cs.meter_id || "");
+					frm.set_value("meter_id", defaults.meter_id || "");
 				}
-				frm.set_value("meter_max_reading", flt(cs.meter_max_reading || 0));
-
-				frappe.call({
-					method: "frappe.client.get_value",
-					args: {
-						doctype: "Meter Reading",
-						filters: { contract_service: frm.doc.contract_service, docstatus: 1 },
-						fieldname: "current_reading",
-						order_by: "reading_date desc, creation desc",
-					},
-					callback: function (r) {
-						if (r.message && r.message.current_reading !== undefined) {
-							frm.set_value("previous_reading", flt(r.message.current_reading));
-						} else {
-							frm.set_value("previous_reading", flt(cs.initial_reading || 0));
-						}
-						calculate_consumption(frm);
-					},
-				});
-			});
+				frm.set_value("meter_max_reading", flt(defaults.meter_max_reading || 0));
+				frm.set_value("previous_reading", flt(defaults.previous_reading || 0));
+				calculate_consumption(frm);
+			},
+		});
 	},
 
 	current_reading: function (frm) {
@@ -73,6 +54,8 @@ frappe.ui.form.on("Meter Reading", {
 		calculate_consumption(frm);
 	},
 
+	exception_reason: calculate_consumption,
+
 	reading_type: function (frm) {
 		calculate_consumption(frm);
 	},
@@ -84,29 +67,19 @@ frappe.ui.form.on("Meter Reading", {
 	},
 });
 
-function calculate_consumption(frm) {
-	if (frm.doc.current_reading == null || frm.doc.previous_reading == null) return;
-	if (["Initial", "Meter Replacement Initial"].includes(frm.doc.reading_type)) {
-		frm.set_value("consumption", 0);
-		frm.set_df_property("consumption", "description", "");
-		return;
-	}
-	const curr = flt(frm.doc.current_reading);
-	const prev = flt(frm.doc.previous_reading);
-	const max_val = flt(frm.doc.meter_max_reading || 0);
-
-	if (curr >= prev) {
-		frm.set_value("consumption", curr - prev);
-		frm.set_df_property("consumption", "description", "");
-	} else if (frm.doc.is_rollover && max_val > 0 && curr >= 0 && prev <= max_val) {
-		frm.set_value("consumption", max_val - prev + curr);
-		frm.set_df_property("consumption", "description", __("Calculated via odometer rollover."));
-	} else {
-		frm.set_value("consumption", curr - prev);
-		frm.set_df_property(
-			"consumption",
-			"description",
-			__("Decreasing reading requires Odometer Rollover with Reason or Meter Replacement."),
-		);
-	}
+async function calculate_consumption(frm) {
+	const {
+		current_reading, previous_reading, meter_max_reading, reading_type, is_rollover, exception_reason,
+	} = frm.doc;
+	if (current_reading == null || previous_reading == null) return;
+	const doc = frm.doc;
+	const revision = frm.meter_preview_revision = (frm.meter_preview_revision || 0) + 1;
+	const { message } = await frappe.call({
+		method: "qota.billing.doctype.meter_reading.meter_reading.preview_meter_consumption",
+		args: { current_reading, previous_reading, meter_max_reading, reading_type, is_rollover, exception_reason },
+		type: "GET",
+	});
+	if (frm.doc !== doc || frm.meter_preview_revision !== revision || !message) return;
+	await frm.set_value("consumption", message.consumption);
+	frm.set_df_property("consumption", "description", message.description);
 }

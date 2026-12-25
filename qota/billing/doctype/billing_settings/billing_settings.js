@@ -119,7 +119,7 @@ function open_cycle_change_dialog(frm) {
 		primary_action_label: __("Apply Change"),
 		primary_action(values) {
 			frappe.call({
-				method: "qota.billing.doctype.billing_settings.billing_settings.change_cycle_start_day",
+				method: "qota.billing.doctype.billing_cycle.billing_cycle.change_cycle_start_day",
 				args: {
 					new_cycle_start_day: values.new_cycle_start_day,
 					effective_date: values.effective_date || null,
@@ -148,7 +148,7 @@ function open_cycle_change_dialog(frm) {
 			return;
 		}
 		frappe.call({
-			method: "qota.billing.doctype.billing_settings.billing_settings.preview_cycle_start_day_change",
+			method: "qota.billing.doctype.billing_cycle.billing_cycle.preview_cycle_start_day_change",
 			args: {
 				new_cycle_start_day: values.new_cycle_start_day,
 				effective_date: values.effective_date || null,

@@ -8,7 +8,12 @@ frappe.query_reports["Treasury Account Statement"] = {
 			label: __("Treasury Account"),
 			fieldtype: "Link",
 			options: "Treasury Account",
-			reqd: 1,
+		},
+		{
+			fieldname: "bank_account",
+			label: __("Bank Account"),
+			fieldtype: "Link",
+			options: "Bank Account",
 		},
 		{
 			fieldname: "enablement_cycle",

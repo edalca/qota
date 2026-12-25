@@ -10,6 +10,8 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint
 
+from qota.common.transactions import block_document_rename
+
 
 _LOCATION_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9\-\/]*$")
 
@@ -112,6 +114,9 @@ class Premises(Document):
 						self.name, occupied_by
 					)
 				)
+
+	def before_rename(self, old, new, merge=False):
+		block_document_rename(self, old, new, merge=merge)
 
 	def on_trash(self):
 		if frappe.db.exists("Service Contract", {"premises": self.name}):

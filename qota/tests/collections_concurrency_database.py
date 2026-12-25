@@ -28,10 +28,15 @@ from qota.collections.doctype.debt_refinancing.debt_refinancing import (
 	expire_overdue_proposals,
 	generate_due_installments,
 )
-from qota.service_management.doctype.service_contract.service_contract import close_contract, terminate_service
+from qota.service_management.doctype.contract_service.contract_service import terminate_service
+from qota.service_management.doctype.service_contract.service_contract import close_contract
 from qota.service_management.doctype.service_status_cycle.service_status_cycle import execute_suspension
 from qota.service_management.service_policy_weekdays import WEEKDAY_NAMES
-from qota.collections.doctype.payment_receipt.payment_receipt import get_monthly_advance_periods
+from qota.collections.doctype.payment_receipt.payment_receipt import (
+	cancel_payment_receipt_with_reason,
+	get_monthly_advance_periods,
+)
+from qota.billing.doctype.billing_settings.billing_settings import get_currency_quantum
 from qota.common.money import to_decimal
 from qota.tests.payments_advances_refinancing_database import PaymentsAdvancesRefinancingDatabaseTests
 
@@ -91,7 +96,7 @@ class CollectionsConcurrencyDatabaseTests(unittest.TestCase):
 		cs.save(ignore_permissions=True)
 		frappe.db.commit()
 
-	def _make_contract_with_service(self, price=100, *, late_surcharge=False, commit=True, label="ConcSub"):
+	def _make_contract_with_service(self, price=100, *, late_surcharge=False, commit=True, label="ConcSub", allow_discounts=False, administrative_reason=None):
 		sub = frappe.get_doc(
 			{
 				"doctype": "Subscriber",
@@ -110,6 +115,7 @@ class CollectionsConcurrencyDatabaseTests(unittest.TestCase):
 		).insert(ignore_permissions=True)
 		st_payload = {
 			"doctype": "Service Type",
+			"allow_discounts": int(allow_discounts),
 			"service_name": f"CST-{self.tag}-{uuid.uuid4().hex[:4]}",
 			"policy_effective_from": "2026-01-01",
 			"allowed_billing_modalities": "Both",
@@ -125,8 +131,9 @@ class CollectionsConcurrencyDatabaseTests(unittest.TestCase):
 			"requires_technical_cut": 0,
 			"requires_technical_reconnection": 0,
 			"allows_fines": 1,
-			"reconnection_charge_on_arrears": 0,
 		}
+		if administrative_reason:
+			st_payload["allowed_reasons"] = [{"administrative_reason": administrative_reason}]
 		if late_surcharge:
 			late_ct = frappe.db.get_value("Service Charge Type", {"surcharge_mode": "Automatic Late Payment"}, "name")
 			st_payload.update(
@@ -271,6 +278,79 @@ class CollectionsConcurrencyDatabaseTests(unittest.TestCase):
 		return debt
 
 	# 1. Double simultaneous payment of the same obligation
+	def test_concurrent_reconnection_request_creates_one_obligation(self):
+		from qota.service_management.doctype.service_charge_type.service_charge_type import get_native_charge_type
+		from qota.service_management.doctype.service_status_cycle.service_status_cycle import (
+			execute_suspension, issue_reconnection_order,
+		)
+
+		reason = frappe.get_doc({"doctype": "Suspension Reason", "reason_name": f"Request {self.tag}"}).insert()
+		contract, service, st = self._make_contract_with_service(administrative_reason=reason.name)
+		frappe.get_doc({
+			"doctype": "Service Charge Rate", "charge_type": get_native_charge_type("Reconnection"),
+			"scope": "Service Type", "service_type": st.name, "effective_from": "2026-01-01",
+			"suspension_reason": "Administrative", "administrative_reason": reason.name, "amount": 40,
+		}).insert().submit()
+		doc = frappe.get_doc({
+			"doctype": "Service Status Cycle", "service_contract": contract.name, "contract_service": service.name,
+			"suspension_reason": "Administrative", "administrative_reason": reason.name, "suspension_notes": "Requested",
+			"suspension_order_date": "2026-04-06", "scheduled_suspension_date": "2026-04-06",
+		}).insert().submit()
+		execute_suspension(doc.name, "2026-04-06")
+		frappe.db.commit()
+
+		def request():
+			return issue_reconnection_order(doc.name, "2026-04-07")["reconnection_dle"]
+
+		results = _run_two_threads_isolated(self.site, request, request)
+		frappe.db.rollback()  # End the observer snapshot before reading committed worker results.
+		self.assertEqual(sorted(state for state, _result in results), ["err", "ok"])
+		self.assertTrue(next(msg for state, msg in results if state == "err").startswith("ValidationError:"))
+		obligations = frappe.get_all("Debt Ledger Entry", filters={"reference_name": doc.name}, pluck="name")
+		self.assertEqual(obligations, [doc.reload().reconnection_dle])
+		self.assertEqual(doc.reconnection_final_amount, 40)
+
+	def test_locked_receipt_reads_take_contract_before_receipt(self):
+		contract, _, _ = self._make_contract_with_service(40)
+		_, debt = self._make_monthly_dle(contract.name)
+		for iteration in range(3):
+			receipt = frappe.get_doc({
+				"doctype": "Payment Receipt", "service_contract": contract.name, "payment_date": "2026-02-08",
+				"mode_of_payment": "Cash", "payment_items": [{"debt_ledger_entry": debt, "amount": 40}],
+			}).insert().submit()
+			frappe.db.commit()
+			contract_ready = threading.Event()
+			receipt_waiting_for_contract = threading.Event()
+
+			def inspect_contract_and_receipt():
+				frappe.db.get_value("Service Contract", contract.name, "name", for_update=True)
+				contract_ready.set()
+				self.assertTrue(receipt_waiting_for_contract.wait(10))
+				return frappe.db.get_value("Payment Receipt", receipt.name, "name", for_update=True, wait=False)
+
+			def read_and_cancel_receipt():
+				self.assertTrue(contract_ready.wait(10))
+				get_value = frappe.db.get_value
+
+				def observe_lock(doctype, *args, **kwargs):
+					if doctype == "Service Contract" and kwargs.get("for_update"):
+						receipt_waiting_for_contract.set()
+					return get_value(doctype, *args, **kwargs)
+
+				with patch.object(frappe.db, "get_value", side_effect=observe_lock):
+					locked = frappe.get_doc("Payment Receipt", receipt.name, for_update=True)
+				cancel_payment_receipt_with_reason(
+					locked.name, "Reopen the obligation", expected_modified=str(locked.modified),
+					request_id=f"lock-order-{self.tag}-{iteration}",
+				)
+				return locked.name
+
+			outcomes = _run_two_threads_isolated(self.site, inspect_contract_and_receipt, read_and_cancel_receipt)
+			self.assertEqual(outcomes, (("ok", receipt.name), ("ok", receipt.name)))
+			frappe.db.rollback()
+			self.assertEqual(frappe.db.get_value("Debt Ledger Entry", debt, "outstanding_amount"), 40)
+			self.assertEqual(frappe.db.get_value("Payment Receipt", receipt.name, "docstatus"), 2)
+
 	def test_01_concurrent_double_payment_same_obligation(self):
 		c, _cs, _st = self._make_contract_with_service(100)
 		_mb, dle = self._make_monthly_dle(c.name)
@@ -816,7 +896,7 @@ class CollectionsConcurrencyDatabaseTests(unittest.TestCase):
 				frappe.db.commit()
 				winner_locked = threading.Event()
 				competitor_ready = threading.Event()
-				lock_contracts = advance_operation._lock_contracts
+				lock_contracts = advance_operation.lock_service_contracts
 
 				def ordered_lock(names):
 					if frappe.local.withdrawal_test_index == first_to_lock:
@@ -832,7 +912,7 @@ class CollectionsConcurrencyDatabaseTests(unittest.TestCase):
 					frappe.local.withdrawal_test_index = index
 					return frappe.get_doc("Advance Operation", name).submit().name
 
-				with patch.object(advance_operation, "_lock_contracts", ordered_lock):
+				with patch.object(advance_operation, "lock_service_contracts", ordered_lock):
 					results = _run_two_threads_isolated(
 						self.site, lambda: submit_operation(first.name, 0), lambda: submit_operation(second.name, 1),
 					)
@@ -849,9 +929,10 @@ class CollectionsConcurrencyDatabaseTests(unittest.TestCase):
 				}, fields=["reference_name", "amount"])
 				self.assertEqual(len(withdrawals), 1)
 				self.assertEqual(withdrawals[0].reference_name, winner.name)
-				self.assertEqual(to_decimal(withdrawals[0].amount), Decimal("100"))
+				quantum, _precision = get_currency_quantum()
+				self.assertEqual(to_decimal(withdrawals[0].amount, quantum), Decimal("100"))
 				destination_balances = [get_contract_available_credit_balance(dest.name) for dest in destinations]
-				outflow = to_decimal(frappe.db.get_value("Advance Operation", winner.name, "cash_outflow"))
+				outflow = to_decimal(frappe.db.get_value("Advance Operation", winner.name, "cash_outflow"), quantum)
 				expected_first_destination = Decimal("100") if first_to_lock == 0 else Decimal("0")
 				self.assertEqual(destination_balances, [expected_first_destination, Decimal("0")])
 				self.assertEqual(sum(destination_balances) + outflow, Decimal("100"))
@@ -875,25 +956,101 @@ class CollectionsConcurrencyDatabaseTests(unittest.TestCase):
 		self.assertEqual(frappe.db.get_value("Debt Ledger Entry", debt, "outstanding_amount"),
 			100 if reversal[0] == "ok" else 0)
 
-	def test_receipt_deposit_and_monthly_consumption_remain_consistent(self):
-		for _ in range(3):
-			contract, _, _ = self._make_contract_with_service(100)
-			draft = self._draft_advance(contract.name, 100)
-			frappe.db.commit()
-			billed, received = _run_two_threads_isolated(
+	def test_independent_receipt_deposits_can_open_adjacent_fifo_ranges(self):
+		from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import AdvanceLedgerEntry
+
+		contracts = [self._make_contract_with_service(100)[0].name for _ in range(2)]
+		drafts = [self._draft_advance(name, 100).name for name in contracts]
+		frappe.db.commit()
+		ready = threading.Barrier(2, timeout=15)
+		autoname = AdvanceLedgerEntry.autoname
+
+		def synchronized_name(entry):
+			# Both balances have been checked. Neither writer owns the series yet.
+			ready.wait()
+			autoname(entry)
+
+		with patch.object(AdvanceLedgerEntry, "autoname", synchronized_name):
+			results = _run_two_threads_isolated(
 				self.site,
-				lambda: self._make_monthly_dle(contract.name, commit=False)[1],
-				lambda: frappe.get_doc("Payment Receipt", draft.name).submit().name,
+				lambda: frappe.get_doc("Payment Receipt", drafts[0]).submit().name,
+				lambda: frappe.get_doc("Payment Receipt", drafts[1]).submit().name,
 			)
+		frappe.db.rollback()
+		self.assertEqual(results, (("ok", drafts[0]), ("ok", drafts[1])))
+		for name, receipt in zip(contracts, drafts, strict=True):
+			self.assertEqual(get_contract_advance_balance(name), 100)
+			self.assertEqual(frappe.db.count("Advance Ledger Entry", {"service_contract": name}), 1)
+			self.assertEqual(frappe.db.get_value("Advance Ledger Entry", {"service_contract": name},
+				["origin_payment_receipt", "amount", "remaining_amount", "pool_balance_after"]),
+				(receipt, 100, 100, 100))
+
+	def test_receipt_deposit_and_monthly_consumption_remain_consistent(self):
+		for order in ("receipt_first", "bill_first", "stale_receipt"):
+			with self.subTest(order=order):
+				self._check_monthly_consumption_order(order)
+
+	def _check_monthly_consumption_order(self, order):
+		contract, _, _ = self._make_contract_with_service(100)
+		draft = self._draft_advance(contract.name, 100)
+		frappe.db.commit()
+		snapshot_ready = threading.Event()
+		bill_committed = threading.Event()
+		receipt_posted = threading.Event()
+
+		def bill():
+			if order == "receipt_first":
+				self.assertEqual(get_contract_advance_balance(contract.name), 0)
+				snapshot_ready.set()
+				self.assertTrue(receipt_posted.wait(timeout=15))
+			elif order == "stale_receipt":
+				self.assertTrue(snapshot_ready.wait(timeout=15))
+			debt = self._make_monthly_dle(contract.name, commit=False)[1]
+			frappe.db.after_commit.add(bill_committed.set)
+			return debt
+
+		def receive():
+			if order == "receipt_first":
+				self.assertTrue(snapshot_ready.wait(timeout=15))
+			elif order == "bill_first":
+				self.assertTrue(bill_committed.wait(timeout=15))
+				# Discard any consistent read established during connection setup.
+				frappe.db.rollback()
+			receipt = frappe.get_doc("Payment Receipt", draft.name)
+			if order == "stale_receipt":
+				self.assertFalse(frappe.db.exists("Debt Ledger Entry", {"service_contract": contract.name}))
+				snapshot_ready.set()
+				self.assertTrue(bill_committed.wait(timeout=15))
+			receipt.submit()
+			receipt_posted.set()
+			return receipt.name
+
+		billed, received = _run_two_threads_isolated(self.site, bill, receive)
+		frappe.db.commit()
+		self.assertEqual(billed[0], "ok", (billed, received))
+		ledger = {"service_contract": contract.name}
+		if order == "stale_receipt":
+			# A new obligation between the snapshot and the locked read must abort submission.
+			self.assertEqual(received, ("err", "ValidationError: Execution capability source state has changed."))
+			self.assertEqual(frappe.db.get_value("Payment Receipt", draft.name, "docstatus"), 0)
+			self.assertEqual(frappe.db.count("Advance Ledger Entry", ledger), 0)
+			self.assertEqual(frappe.db.get_value("Debt Ledger Entry", billed[1], "outstanding_amount"), 100)
+			# The same persisted draft can be reviewed and submitted in a fresh transaction.
+			frappe.db.rollback()
+			frappe.get_doc("Payment Receipt", draft.name).submit()
 			frappe.db.commit()
-			self.assertEqual((billed[0], received[0]), ("ok", "ok"), (billed, received))
-			advance, outstanding = frappe.db.get_value("Debt Ledger Entry", billed[1],
-				["advance_applied_amount", "outstanding_amount"])
-			balance = get_contract_advance_balance(contract.name)
-			self.assertIn((advance, outstanding, balance), ((100, 0, 0), (0, 100, 100)))
-			self.assertEqual(frappe.db.count("Advance Ledger Entry", {
-				"service_contract": contract.name, "entry_kind": "Debit",
-			}), 1 if advance else 0)
+		else:
+			self.assertEqual(received, ("ok", draft.name), (billed, received))
+
+		self.assertEqual(frappe.db.get_value("Payment Receipt", draft.name, "docstatus"), 1)
+		self.assertEqual(frappe.db.count("Debt Ledger Entry", ledger), 1)
+		advance, outstanding = frappe.db.get_value("Debt Ledger Entry", billed[1],
+			["advance_applied_amount", "outstanding_amount"])
+		balance = get_contract_advance_balance(contract.name)
+		expected = (100, 0, 0) if order == "receipt_first" else (0, 100, 100)
+		self.assertEqual((advance, outstanding, balance), expected)
+		self.assertEqual(frappe.db.count("Advance Ledger Entry", {**ledger, "entry_kind": "Credit"}), 1)
+		self.assertEqual(frappe.db.count("Advance Ledger Entry", {**ledger, "entry_kind": "Debit"}), 1 if advance else 0)
 
 	def test_automatic_application_and_contract_closure_share_contract_lock(self):
 		for _ in range(3):

@@ -5,12 +5,13 @@
 
 import frappe
 from frappe import _
-from frappe.model.document import Document
 from frappe.utils import cint
+from qota.common.transactions import DocumentWithProtectedChildren, validate_child_row_provenance
 
 
-class ServiceCategory(Document):
+class ServiceCategory(DocumentWithProtectedChildren):
 	def validate(self):
+		validate_child_row_provenance(self, 'members', 'Service Category Member', frozen=False)
 		self.service_name = " ".join((self.service_name or "").split())
 		if not self.service_name:
 			frappe.throw(_("Category Name is required."))

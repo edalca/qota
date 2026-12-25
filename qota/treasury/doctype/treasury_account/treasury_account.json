@@ -12,8 +12,6 @@
   "account_type",
   "column_break_account",
   "enabled",
-  "bank_name",
-  "account_reference",
   "section_description",
   "description",
   "fund_advance_section",
@@ -45,12 +43,13 @@
    "unique": 1
   },
   {
+   "default": "Main Cash",
    "fieldname": "account_type",
    "fieldtype": "Select",
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Account Type",
-   "options": "Main Cash\nBank",
+   "options": "Main Cash",
    "reqd": 1
   },
   {
@@ -64,19 +63,6 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Enabled"
-  },
-  {
-   "depends_on": "eval:doc.account_type=='Bank'",
-   "fieldname": "bank_name",
-   "fieldtype": "Data",
-   "label": "Bank Name",
-   "mandatory_depends_on": "eval:doc.account_type=='Bank'"
-  },
-  {
-   "depends_on": "eval:doc.account_type=='Bank'",
-   "fieldname": "account_reference",
-   "fieldtype": "Data",
-   "label": "Account Reference"
   },
   {
    "fieldname": "section_description",

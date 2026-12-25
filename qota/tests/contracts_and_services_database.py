@@ -18,7 +18,9 @@ from frappe.utils import add_days, today
 from qota.setup import DOMAIN_ROLES
 from qota.service_management.doctype.service_charge_type.service_charge_type import get_native_charge_type
 
-from qota.service_management.contract_closure import evaluate_contract_closure
+from qota.service_management.doctype.service_contract.service_contract import (
+	evaluate_contract_closure,
+)
 from qota.service_management.doctype.contract_service.contract_service import (
 	activate_service,
 	change_service_plan,
@@ -28,12 +30,14 @@ from qota.service_management.doctype.contract_service.contract_service import (
 )
 from qota.service_management.doctype.premises.premises import premises_search
 from qota.service_management.doctype.service_contract import service_contract as sc_module
-from qota.service_management.doctype.service_contract.service_contract import (
+from qota.service_management.doctype.contract_service.contract_service import (
 	terminate_service,
 	change_contract_category,
+	get_contract_services_overview,
+)
+from qota.service_management.doctype.service_contract.service_contract import (
 	check_contract_closure_eligibility,
 	close_contract,
-	get_contract_services_overview,
 	service_contract_data,
 	service_contract_query,
 )
@@ -63,6 +67,9 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 		self.addCleanup(self.stack.close)
 		self.addCleanup(self._cleanup)
 		self.tag = uuid.uuid4().hex[:8].upper()
+		self.reason = frappe.get_doc({
+			"doctype": "Suspension Reason", "reason_name": f"Request {self.tag}", "enabled": 1,
+		}).insert().name
 		self.counter = 0
 
 	def _cleanup(self):
@@ -131,8 +138,7 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 			"incomplete_period_threshold_days": 0,
 			"is_suspendable": 1,
 			"allow_suspension_for_arrears": 1,
-			"allow_suspension_on_request": 1,
-			"allow_suspension_for_infraction": 1,
+			"allowed_reasons": [{"administrative_reason": self.reason}],
 			"requires_technical_cut": 1,
 			"requires_technical_reconnection": 1,
 			"allows_fines": 1,
@@ -518,7 +524,9 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 				"name": f"SSC-CL-{self.tag}",
 				"service_contract": c1.name,
 				"contract_service": cs.name,
-				"suspension_reason": "Subscriber Request",
+				"suspension_reason": "Administrative",
+				"administrative_reason": self.reason,
+				"suspension_notes": "Requested",
 				"suspension_order_date": "2026-01-20",
 				"scheduled_suspension_date": "2026-02-02",
 				"status": "Draft",
@@ -914,7 +922,9 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 			"doctype": "Service Status Cycle",
 			"service_contract": contract.name,
 			"contract_service": cs.name,
-			"suspension_reason": "Subscriber Request",
+			"suspension_reason": "Administrative",
+			"administrative_reason": self.reason,
+			"suspension_notes": "Requested",
 			"suspension_order_date": "2026-01-20",
 			"scheduled_suspension_date": "2026-02-02",
 		}).insert()
@@ -924,7 +934,7 @@ class ContractsAndServicesDatabaseTests(unittest.TestCase):
 		frappe.set_user("Administrator")
 		order.delete()
 		frappe.set_user(manager)
-		suspend_service(cs.name, "2026-02-01", "Subscriber Request")
+		suspend_service(cs.name, "2026-02-01", "Administrative", administrative_reason=self.reason)
 		frappe.set_user("Administrator")
 		self._make_submitted_bill(contract.name, 2026, "January", "2026-01-01", "2026-01-31")
 		frappe.set_user(manager)

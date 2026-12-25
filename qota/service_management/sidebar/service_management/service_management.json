@@ -188,6 +188,22 @@
    "indent": 0,
    "is_default_module": 0,
    "keep_closed": 0,
+   "label": "Suspension Reason",
+   "link_to": "Suspension Reason",
+   "link_type": "DocType",
+   "open_in_new_tab": 1,
+   "show_arrow": 0,
+   "type": "Link"
+  },
+  {
+   "added": 0,
+   "child": 1,
+   "collapsible": 1,
+   "hidden": 0,
+   "icon": "tag",
+   "indent": 0,
+   "is_default_module": 0,
+   "keep_closed": 0,
    "label": "Service Charge Type",
    "link_to": "Service Charge Type",
    "link_type": "DocType",
@@ -314,7 +330,7 @@
    "open_in_new_tab": 1
   }
  ],
- "modified": "2026-11-26 19:11:37",
+ "modified": "2026-12-20 01:41:00",
  "modified_by": "Administrator",
  "module": "Service Management",
  "name": "Service Management",

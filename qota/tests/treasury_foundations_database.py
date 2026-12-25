@@ -18,7 +18,7 @@ from frappe.client import set_value
 from frappe.core.doctype.data_import.importer import Importer
 from frappe.utils import get_system_timezone, today
 
-from qota.common.money import (
+from qota.billing.doctype.billing_settings.billing_settings import (
 	get_currency_quantum,
 	get_global_currency_current,
 	get_institutional_currency,
@@ -26,11 +26,13 @@ from qota.common.money import (
 )
 from qota.treasury.doctype.cash_session.cash_session import (
 	close_session,
-	close_session_exceptionally,
 	get_and_lock_active_cash_session,
 	get_cash_session_closing_context,
 	get_cash_session_opening_context,
 	open_cash_session,
+)
+from qota.treasury.doctype.cash_session_exceptional_closure.cash_session_exceptional_closure import (
+	close_session_exceptionally,
 )
 from qota.treasury.doctype.currency_denomination.currency_denomination import get_active_denominations
 from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import (
@@ -188,6 +190,17 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 		settings.save()
 		return settings
 
+	def _create_bank_account(self, label: str, bank_name: str = "National Bank", enabled: int = 1):
+		return frappe.get_doc(
+			{
+				"doctype": "Bank Account",
+				"account_name": f"Bank {label} {self.tag}",
+				"bank_name": bank_name,
+				"account_number": f"ACC-{label}-{self.tag[:6]}",
+				"enabled": enabled,
+			}
+		).insert()
+
 	def _confirm_opening_balance(
 		self,
 		target_type: str,
@@ -196,17 +209,19 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 		justification: str = "Initial cycle opening balance",
 		denominations: list[dict] | None = None,
 	):
-		doc = frappe.get_doc(
-			{
-				"doctype": "Treasury Opening Balance",
-				"posting_date": today(),
-				"target_type": target_type,
-				"target_name": target_name,
-				"opening_amount": amount,
-				"justification": justification,
-				"denominations": denominations or [],
-			}
-		)
+		payload = {
+			"doctype": "Treasury Opening Balance",
+			"posting_date": today(),
+			"target_type": target_type,
+			"target_name": target_name,
+			"opening_amount": amount,
+			"justification": justification,
+			"denominations": denominations or [],
+		}
+		if target_type == "Bank Account":
+			payload["cutoff_date"] = today()
+			payload["cutoff_reference"] = f"CUTOFF-{self.tag[:6]}"
+		doc = frappe.get_doc(payload)
 		doc.insert()
 		doc.submit()
 		doc.reload()
@@ -231,11 +246,7 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 			"Main Cash",
 			permissions=[{"user": manager, "can_view": 1, "can_initialize_balance": 1}],
 		)
-		bank = self._create_treasury_account(
-			"OperatingBank",
-			"Bank",
-			permissions=[{"user": manager, "can_view": 1, "can_initialize_balance": 1}],
-		)
+		bank = self._create_bank_account("OperatingBank")
 
 		frappe.set_user(manager)
 		with self.assertRaises(frappe.ValidationError):
@@ -251,9 +262,9 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 		self.assertEqual(cycle1_doc.cycle_number, 1)
 		self.assertEqual(cycle1_doc.currency, self.currency)
 
-		# Confirm opening balances (> 0 on Main Cash & Collection Point, 0.00 on Bank).
+		# Confirm opening balances (> 0 on Main Cash & Collection Point, 0.00 on Bank Account).
 		ob_mc = self._confirm_opening_balance("Treasury Account", main_cash.name, 1000)
-		ob_bank = self._confirm_opening_balance("Treasury Account", bank.name, 0)
+		ob_bank = self._confirm_opening_balance("Bank Account", bank.name, 0)
 		ob_cp = self._confirm_opening_balance("Collection Point", cp.name, 250)
 		self.assertEqual(ob_mc.status, "Confirmed")
 		self.assertEqual(ob_bank.status, "Confirmed")
@@ -420,35 +431,33 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 		self.assertEqual(frappe.db.count("Treasury Ledger Entry"), 1)
 
 	def test_account_type_is_immutable_without_financial_references(self):
-		for original, requested in (("Main Cash", "Bank"), ("Bank", "Main Cash")):
-			with self.subTest(original=original):
-				account = self._create_treasury_account(original, account_type=original)
-				for write in (
-					lambda: account.save(),
-					lambda: account.db_update(),
-					lambda: account.db_set("account_type", requested),
-					lambda: set_value(account.doctype, account.name, {"account_type": requested, "bank_name": "Fixture"}),
-				):
-					account.account_type = requested
-					account.bank_name = "Fixture"
-					with self.assertRaisesRegex(frappe.ValidationError, "Account Type cannot be changed"):
-						write()
-					account.reload()
-					self.assertEqual(account.account_type, original)
-				# Exercise the native persistence step that applies an imported row.
-				importer = Importer.__new__(Importer)
-				importer.doctype = account.doctype
-				importer.data_import = frappe.new_doc("Data Import")
-				importer._uses_tree_aliases = False
-				with self.assertRaisesRegex(frappe.ValidationError, "Account Type cannot be changed"):
-					importer.update_record({"name": account.name, "account_type": requested, "bank_name": "Fixture"})
-				self.assertEqual(frappe.db.get_value(account.doctype, account.name, "account_type"), original)
-				with self.assertRaises(frappe.PermissionError):
-					account.db_set("ledger_head", "another movement")
-				account.description = "Ordinary maintenance"
-				account.save()
-				frappe.delete_doc(account.doctype, account.name)
-				self.assertFalse(frappe.db.exists(account.doctype, account.name))
+		original, requested = "Main Cash", "Bank"
+		account = self._create_treasury_account(original, account_type=original)
+		for write in (
+			lambda: account.save(),
+			lambda: account.db_update(),
+			lambda: account.db_set("account_type", requested),
+			lambda: set_value(account.doctype, account.name, {"account_type": requested}),
+		):
+			account.account_type = requested
+			with self.assertRaisesRegex(frappe.ValidationError, "Account Type|Main Cash"):
+				write()
+			account.reload()
+			self.assertEqual(account.account_type, original)
+		# Exercise the native persistence step that applies an imported row.
+		importer = Importer.__new__(Importer)
+		importer.doctype = account.doctype
+		importer.data_import = frappe.new_doc("Data Import")
+		importer._uses_tree_aliases = False
+		with self.assertRaisesRegex(frappe.ValidationError, "Account Type|Main Cash"):
+			importer.update_record({"name": account.name, "account_type": requested})
+		self.assertEqual(frappe.db.get_value(account.doctype, account.name, "account_type"), original)
+		with self.assertRaises(frappe.PermissionError):
+			account.db_set("ledger_head", "another movement")
+		account.description = "Ordinary maintenance"
+		account.save()
+		frappe.delete_doc(account.doctype, account.name)
+		self.assertFalse(frappe.db.exists(account.doctype, account.name))
 		self.assertEqual(frappe.db.count("Treasury Ledger Entry"), 0)
 
 	def test_persisted_opening_cycle_cannot_be_cleared_or_reassigned(self):
@@ -639,7 +648,7 @@ class TreasuryFoundationsDatabaseTests(unittest.TestCase):
 			self._create_treasury_account("BadType", "Cash")
 
 		acc_a = self._create_treasury_account("AccA", "Main Cash")
-		acc_b = self._create_treasury_account("AccB", "Bank")
+		acc_b = self._create_treasury_account("AccB", "Main Cash")
 		self._restrict_user_to_record(mgr, "Treasury Account", acc_a.name)
 		self._restrict_user_to_record(tuser, "Treasury Account", acc_a.name)
 		self._restrict_user_to_record(cuser2, "Collection Point", cp_open.name)

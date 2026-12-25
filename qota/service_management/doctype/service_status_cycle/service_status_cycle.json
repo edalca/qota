@@ -19,6 +19,8 @@
   "policy_revision",
   "suspension_section",
   "suspension_reason",
+  "administrative_reason",
+  "requires_unpaid_fine",
   "source_service_charge",
   "suspension_order_date",
   "scheduled_suspension_date",
@@ -52,6 +54,8 @@
   "cancellation_reason",
   "reconnection_section",
   "reconnection_order_date",
+  "valuation_currency",
+  "valuation_precision",
   "reconnection_order_by",
   "reconnection_order_at",
   "reconnection_charge_applies",
@@ -144,7 +148,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Status",
-   "options": "Draft\nSuspension Scheduled\nSuspension Executed\nPending Reconnection Payment\nReconnection Scheduled\nCompleted\nCancelled\nClosed by Termination",
+   "options": "Draft\nSuspension Scheduled\nSuspension Executed\nReconnection Requested\nPending Reconnection Payment\nReconnection Scheduled\nCompleted\nCancelled\nClosed by Termination",
    "read_only": 1
   },
   {
@@ -185,16 +189,35 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "in_standard_filter": 1,
-   "label": "Suspension Reason",
-   "options": "Arrears\nSubscriber Request\nInfraction",
+   "label": "Suspension Class",
+   "options": "Arrears\nAdministrative",
    "reqd": 1
   },
   {
-   "depends_on": "eval:doc.suspension_reason=='Infraction'",
+   "fieldname": "administrative_reason",
+   "fieldtype": "Link",
+   "label": "Administrative Reason",
+   "options": "Suspension Reason",
+   "depends_on": "eval:doc.suspension_reason=='Administrative'",
+   "mandatory_depends_on": "eval:doc.suspension_reason=='Administrative'",
+   "in_standard_filter": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "requires_unpaid_fine",
+   "fieldtype": "Check",
+   "label": "Requires Unpaid Fine",
+   "hidden": 1,
+   "read_only": 1,
+   "fetch_from": "administrative_reason.requires_unpaid_fine",
+   "is_virtual": 1
+  },
+  {
+   "depends_on": "eval:doc.source_service_charge || (doc.administrative_reason && doc.requires_unpaid_fine)",
    "fieldname": "source_service_charge",
    "fieldtype": "Link",
    "label": "Source Service Charge",
-   "mandatory_depends_on": "eval:doc.suspension_reason=='Infraction'",
+   "mandatory_depends_on": "eval:doc.requires_unpaid_fine && doc.docstatus==0",
    "options": "Service Charge"
   },
   {
@@ -248,7 +271,8 @@
   {
    "fieldname": "suspension_notes",
    "fieldtype": "Small Text",
-   "label": "Suspension Notes"
+   "label": "Suspension Notes",
+   "mandatory_depends_on": "eval:doc.suspension_reason=='Administrative' && doc.docstatus==0"
   },
   {
    "fieldname": "obligations_section",
@@ -399,7 +423,7 @@
    "read_only": 1
   },
   {
-   "depends_on": "eval:doc.reconnection_order_date || doc.status=='Pending Reconnection Payment' || doc.status=='Reconnection Scheduled' || doc.status=='Completed'",
+   "depends_on": "eval:doc.reconnection_order_date",
    "fieldname": "reconnection_section",
    "fieldtype": "Section Break",
    "label": "Reconnection Order & Charge"
@@ -408,7 +432,20 @@
    "allow_on_submit": 1,
    "fieldname": "reconnection_order_date",
    "fieldtype": "Date",
-   "label": "Reconnection Order Date",
+   "label": "Reconnection Request Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "valuation_currency",
+   "fieldtype": "Link",
+   "label": "Valuation Currency",
+   "read_only": 1,
+   "options": "Currency"
+  },
+  {
+   "fieldname": "valuation_precision",
+   "fieldtype": "Int",
+   "label": "Valuation Precision",
    "read_only": 1
   },
   {
@@ -672,7 +709,7 @@
  "index_web_pages_for_search": 1,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-11-25 22:00:00",
+ "modified": "2026-12-20 01:41:00",
  "modified_by": "Administrator",
  "module": "Service Management",
  "name": "Service Status Cycle",
@@ -797,6 +834,10 @@
   {
    "color": "Purple",
    "title": "Closed by Termination"
+  },
+  {
+   "title": "Reconnection Requested",
+   "color": "Blue"
   }
  ],
  "title_field": "full_name",

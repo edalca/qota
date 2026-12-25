@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import closing
 from decimal import Decimal
 
 import frappe
@@ -14,9 +15,12 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, get_datetime, getdate
 
-from qota.collections.naming import next_advance_document_name
+from qota.common.home import read_rows
+from qota.common.naming import next_document_name
 from qota.common.dates import format_period_mm_yyyy, local_now
-from qota.common.money import get_currency_quantum, to_decimal
+from qota.billing.doctype.billing_settings.billing_settings import get_currency_quantum
+from qota.common.money import to_decimal
+from qota.service_management.doctype.service_contract.service_contract import lock_service_contracts
 
 
 ALLOWED_ADVANCE_CONCEPTS = (
@@ -28,6 +32,7 @@ ALLOWED_ADVANCE_CONCEPTS = (
 	"Refinancing Installment",
 	"Payment Difference",
 	"Regularization Adjustment",
+	"Historical Debt",
 )
 MONTHLY_ADVANCE = "Monthly Advance"
 AVAILABLE_CREDIT = "Available Credit"
@@ -37,20 +42,20 @@ AVAILABLE_CREDIT_ORIGINS = {
 	"Billing Regularization Credit": "Billing Regularization",
 	"Late Fee Credit": "Billing Regularization",
 	"Receipt Overpayment Adjustment": "Payment Receipt Adjustment",
+	"Receipt Cancellation Credit": "Payment Receipt",
 	"Conversion In": "Advance Operation",
 	"Transfer In": "Advance Operation",
-	"Combined Payment Rejection Credit": "Payment Verification",
 }
 
 CREDIT_MOVEMENT_TYPES: tuple[str, ...] = (
 	"Receipt Deposit",
 	"Surplus Retained",
 	"Receipt Overpayment Adjustment",
+	"Receipt Cancellation Credit",
 	"Transfer In",
 	"Conversion In",
 	"Billing Regularization Credit",
 	"Late Fee Credit",
-	"Combined Payment Rejection Credit",
 )
 
 DEBIT_MOVEMENT_TYPES: tuple[str, ...] = (
@@ -96,6 +101,7 @@ _IMMUTABLE_ADVANCE_FIELDS: tuple[str, ...] = (
 	"reference_name",
 	"actor_user",
 	"reason",
+	"cash_refund_prohibited",
 )
 
 
@@ -167,34 +173,29 @@ def _parse_lot_concepts(lot: dict) -> set[str]:
 	return {c for c in parsed if c in ALLOWED_ADVANCE_CONCEPTS}
 
 
-def _lock_contracts(contract_names: list[str] | tuple[str, ...] | set[str]) -> None:
-	"""Acquire Service Contract row locks in canonical ascending name order."""
-	ordered = sorted({c for c in contract_names if c})
-	for contract_name in ordered:
-		row = frappe.db.sql(
-			"SELECT name FROM `tabService Contract` WHERE name = %s FOR UPDATE",
-			(contract_name,),
-		)
-		if not row:
-			frappe.throw(_("Service Contract {0} does not exist.").format(contract_name))
+def _current_credit_names(service_contract: str) -> list[str]:
+	"""Discover committed and transaction-local lots under the contract mutex.
+
+	A locking range scan can lock the same empty FIFO gap for unrelated contracts.
+	An ordinary scan alone may predate the contract lock under REPEATABLE READ.
+	Use a fresh read on the same server for identities only, including commits
+	made while we waited. The caller locks and prices the rows on its own connection.
+	"""
+	lock_service_contracts([service_contract])
+	query = """
+		SELECT name FROM `tabAdvance Ledger Entry` FORCE INDEX (advance_contract_fifo)
+		WHERE service_contract = %s AND entry_kind = 'Credit'
+		  AND is_reversed = 0 AND remaining_amount > 0
+	"""
+	names = set(frappe.db.sql(query, (service_contract,), pluck=True))
+	with closing(frappe.db.get_connection()) as reader, closing(reader.cursor()) as cursor:
+		cursor.execute(query, (service_contract,))
+		names.update(row[0] for row in cursor.fetchall())
+	return sorted(names)
 
 
 def _query_pool_balance_locked(service_contract: str, quantum: Decimal) -> Decimal:
-	"""Compute current contract advance pool balance from active Credit lots under lock."""
-	rows = frappe.db.sql(
-		"""
-		SELECT remaining_amount
-		FROM `tabAdvance Ledger Entry` FORCE INDEX (advance_contract_fifo)
-		WHERE service_contract = %s
-		  AND entry_kind = 'Credit'
-		  AND is_reversed = 0
-		  AND remaining_amount > 0
-		ORDER BY posting_datetime ASC, name ASC
-		FOR UPDATE
-		""",
-		(service_contract,),
-		as_dict=True,
-	)
+	rows = get_eligible_credit_lots(service_contract, balance_type=None, lock=True)
 	zero = Decimal("0").quantize(quantum)
 	return sum((to_decimal(r.remaining_amount, quantum) for r in rows), zero).quantize(quantum)
 
@@ -249,7 +250,7 @@ class AdvanceLedgerEntry(Document):
 	# end: auto-generated types
 
 	def autoname(self) -> None:
-		self.name = next_advance_document_name(self)
+		self.name = next_document_name(self)
 
 	def validate(self) -> None:
 		if not self.flags.get("_authorized_advance_write"):
@@ -378,6 +379,7 @@ def record_advance_credit(
 	actor_user: str | None = None,
 	reason: str | None = None,
 	remaining_amount: Decimal | float | int | str | None = None,
+	cash_refund_prohibited: int | bool = 0,
 ) -> AdvanceLedgerEntry:
 	"""Create an immutable Credit lot in Advance Ledger Entry under Service Contract lock."""
 	if movement_type not in CREDIT_MOVEMENT_TYPES:
@@ -406,7 +408,7 @@ def record_advance_credit(
 	concepts_json, concepts_summary = _normalize_concepts(authorized_destination, eligible_concepts)
 	periods_summary = _normalize_estimated_periods(estimated_periods)
 
-	_lock_contracts([service_contract])
+	lock_service_contracts([service_contract])
 	current_balance = _query_pool_balance_locked(service_contract, quantum)
 	pool_after = (current_balance + rem_dec).quantize(quantum)
 
@@ -442,6 +444,7 @@ def record_advance_credit(
 			"actor_user": actor_user or frappe.session.user,
 			"reason": reason,
 			"is_reversed": 0,
+			"cash_refund_prohibited": cint(cash_refund_prohibited),
 		}
 	)
 	doc.flags._authorized_advance_write = True
@@ -465,6 +468,7 @@ def get_eligible_credit_lots(
 	lock: bool = True,
 	*,
 	balance_type: str | None = MONTHLY_ADVANCE,
+	exclude_cash_refund_prohibited: bool = False,
 ) -> list[dict]:
 	"""Return active Credit lots in strict FIFO order (posting_datetime ASC, name ASC)."""
 	if not service_contract:
@@ -472,9 +476,15 @@ def get_eligible_credit_lots(
 	if concept is not None and concept not in ALLOWED_ADVANCE_CONCEPTS:
 		return []
 
-	# Prefix the credit range with the contract so the last contract's credit
-	# scan cannot lock the global gap before the first debit of another contract.
-	index_hint = "FORCE INDEX (advance_contract_fifo)" if lock else ""
+	params = (service_contract,)
+	index_hint = name_filter = ""
+	if lock:
+		names = _current_credit_names(service_contract)
+		if not names:
+			return []
+		index_hint = "FORCE INDEX (PRIMARY)"
+		name_filter = "AND name IN %s"
+		params = (service_contract, tuple(names))
 	for_update = " FOR UPDATE" if lock else ""
 	lots = frappe.db.sql(
 		f"""
@@ -482,9 +492,9 @@ def get_eligible_credit_lots(
 			name, service_contract, subscriber, posting_datetime, posting_date, balance_type, movement_type,
 			amount, remaining_amount, authorized_destination, eligible_concepts_json,
 			eligible_concepts_summary, estimated_periods_summary, origin_payment_receipt,
-			reference_doctype, reference_name
+			reference_doctype, reference_name, COALESCE(cash_refund_prohibited, 0) AS cash_refund_prohibited
 		FROM `tabAdvance Ledger Entry` {index_hint}
-		WHERE service_contract = %s
+		WHERE service_contract = %s {name_filter}
 		  AND entry_kind = 'Credit'
 		  AND movement_type != 'Reversal'
 		  AND is_reversed = 0
@@ -492,7 +502,7 @@ def get_eligible_credit_lots(
 		ORDER BY posting_datetime ASC, name ASC
 		{for_update}
 		""",
-		(service_contract,),
+		params,
 		as_dict=True,
 	)
 
@@ -500,6 +510,7 @@ def get_eligible_credit_lots(
 		lot for lot in lots
 		if (balance_type is None or get_ledger_balance_type(lot) == balance_type)
 		and (concept is None or concept in _parse_lot_concepts(lot))
+		and (not exclude_cash_refund_prohibited or not cint(lot.cash_refund_prohibited))
 	]
 
 
@@ -535,6 +546,21 @@ def get_contract_balance_breakdown(service_contract: str, *, lock: bool = False)
 	return balances
 
 
+def get_contract_cash_refundable_breakdown(service_contract: str, *, lock: bool = False) -> dict:
+	"""Return contract balance breakdown restricted strictly to lots eligible for physical cash refund."""
+	quantum, _precision = get_currency_quantum()
+	zero = Decimal("0").quantize(quantum)
+	balances = dict.fromkeys((*BALANCE_TYPES, None), zero)
+	for lot in get_eligible_credit_lots(
+		service_contract,
+		balance_type=None,
+		lock=lock,
+		exclude_cash_refund_prohibited=True,
+	):
+		balances[get_ledger_balance_type(lot)] += to_decimal(lot.remaining_amount, quantum)
+	return balances
+
+
 def _get_balance(service_contract, balance_type, *, concept=None, lock=False):
 	quantum, _prec = get_currency_quantum()
 	zero = Decimal("0").quantize(quantum)
@@ -560,6 +586,8 @@ def consume_advance_fifo(
 	actor_user: str | None = None,
 	reason: str | None = None,
 	allow_partial: bool = False,
+	fifo_lot_limits: dict[str, Decimal] | None = None,
+	exclude_cash_refund_prohibited: bool = False,
 ) -> list[dict]:
 	"""Consume available contract advances in strict FIFO order under row locks.
 
@@ -569,6 +597,11 @@ def consume_advance_fifo(
 	"""
 	if movement_type not in DEBIT_MOVEMENT_TYPES or movement_type == "Manual Application":
 		frappe.throw(_("Invalid advance debit movement type '{0}'.").format(movement_type))
+	if fifo_lot_limits is not None and not frappe.flags.get("in_patch"):
+		frappe.throw(
+			_("Bounded FIFO lot limits are only permitted during migration patches."),
+			frappe.PermissionError,
+		)
 
 	quantum, _prec = get_currency_quantum()
 	zero = Decimal("0").quantize(quantum)
@@ -576,7 +609,7 @@ def consume_advance_fifo(
 	if requested < quantum:
 		return []
 
-	_lock_contracts([service_contract])
+	lock_service_contracts([service_contract])
 	if movement_type == "Automatic Application":
 		balance_type = MONTHLY_ADVANCE
 		debt = frappe.db.get_value(
@@ -607,11 +640,34 @@ def consume_advance_fifo(
 
 	current_pool = _query_pool_balance_locked(service_contract, quantum)
 	lots = get_eligible_credit_lots(
-		service_contract, concept=concept, lock=True, balance_type=balance_type
+		service_contract,
+		concept=concept,
+		lock=True,
+		balance_type=balance_type,
+		exclude_cash_refund_prohibited=exclude_cash_refund_prohibited,
 	)
 	if balance_type is None:
 		lots = [lot for lot in lots if get_ledger_balance_type(lot) in BALANCE_TYPES]
-	eligible_available = sum((to_decimal(l.remaining_amount, quantum) for l in lots), zero).quantize(quantum)
+
+	effective_lot_caps: dict[str, Decimal] | None = None
+	if fifo_lot_limits is not None:
+		# Respect strict FIFO order: stop at the first lot whose un-released balance blocks later lots.
+		effective_lot_caps = {}
+		fifo_prefix: list = []
+		for lot in lots:
+			lot_rem = to_decimal(lot.remaining_amount, quantum)
+			if lot_rem < quantum:
+				continue
+			cap = min(lot_rem, to_decimal(fifo_lot_limits.get(lot.name, zero), quantum)).quantize(quantum)
+			if cap >= quantum:
+				effective_lot_caps[lot.name] = cap
+				fifo_prefix.append(lot)
+			if cap < lot_rem:
+				break
+		lots = fifo_prefix
+		eligible_available = sum(effective_lot_caps.values(), zero).quantize(quantum)
+	else:
+		eligible_available = sum((to_decimal(l.remaining_amount, quantum) for l in lots), zero).quantize(quantum)
 
 	if not allow_partial and eligible_available < requested:
 		frappe.throw(
@@ -636,7 +692,10 @@ def consume_advance_fifo(
 		lot_rem = to_decimal(lot.remaining_amount, quantum)
 		if lot_rem < quantum:
 			continue
-		take = min(lot_rem, remaining_needed).quantize(quantum)
+		lot_cap = effective_lot_caps[lot.name] if effective_lot_caps is not None else lot_rem
+		take = min(lot_rem, lot_cap, remaining_needed).quantize(quantum)
+		if take < quantum:
+			continue
 		new_lot_rem = (lot_rem - take).quantize(quantum)
 		running_pool = (running_pool - take).quantize(quantum)
 
@@ -672,6 +731,7 @@ def consume_advance_fifo(
 				"actor_user": actor_user or frappe.session.user,
 				"reason": reason,
 				"is_reversed": 0,
+				"cash_refund_prohibited": cint(lot.cash_refund_prohibited),
 			}
 		)
 		debit_doc.flags._authorized_advance_write = True
@@ -689,6 +749,7 @@ def consume_advance_fifo(
 				"authorized_destination": lot.authorized_destination,
 				"eligible_concepts_json": lot.eligible_concepts_json,
 				"estimated_periods_summary": lot.estimated_periods_summary,
+				"cash_refund_prohibited": cint(lot.cash_refund_prohibited),
 			}
 		)
 		remaining_needed = (remaining_needed - take).quantize(quantum)
@@ -731,7 +792,7 @@ def reverse_advance_movements_for_reference(
 		return []
 
 	affected_contracts = sorted({r.service_contract for r in initial_rows})
-	_lock_contracts(affected_contracts)
+	lock_service_contracts(affected_contracts)
 
 	entries = frappe.db.sql(
 		"""
@@ -897,3 +958,374 @@ def reverse_advance_movements_for_reference(
 		reversal_names.append(rev_doc.name)
 
 	return reversal_names
+
+
+def evaluate_closure_gate_advances(
+	contract_doc,
+	method=None,
+	*,
+	seal,
+	contract,
+	closing_dt,
+	quantum,
+	lock: bool = False,
+) -> None:
+	"""Closure Gate (advances, L5): verify zero remaining Advance Ledger Entry credit lots."""
+	for_update = " FOR UPDATE" if lock else ""
+	reasons: list[str] = []
+	indeterminate = False
+
+	ale_rows = frappe.db.sql(
+		f"""
+		SELECT name, remaining_amount, balance_type
+		FROM `tabAdvance Ledger Entry`
+		WHERE service_contract = %s
+		  AND entry_kind = 'Credit'
+		ORDER BY posting_datetime ASC, name ASC
+		{for_update}
+		""",
+		(contract.name,),
+		as_dict=True,
+	)
+	for row in ale_rows:
+		rem = to_decimal(row.remaining_amount, quantum)
+		if rem < Decimal("0"):
+			indeterminate = True
+			reasons.append(_("Negative advance balance detected in {0}.").format(row.name))
+		elif rem >= quantum:
+			label = _("Available credit") if row.balance_type == "Available Credit" else _("Unused advance")
+			reasons.append(_("{0} balance of {1} remains in {2}.").format(label, rem, row.name))
+
+	if not reasons:
+		seal.record("advances", ok=True, summary={"status": "passed", "reasons": [], "details": {}})
+	else:
+		status = "indeterminate" if indeterminate else "impediment"
+		seal.record(
+			"advances",
+			ok=False,
+			reason="; ".join(reasons),
+			summary={"status": status, "reasons": reasons, "details": {}},
+		)
+
+
+def get_contract_advance_balances_batch(contract_names: list[str]) -> dict[str, dict[str, Decimal]]:
+	"""Return Monthly Advance and Available Credit balances for many contracts in a single query."""
+	contracts = sorted({c for c in (contract_names or []) if c})
+	if not contracts:
+		return {}
+	quantum, _prec = get_currency_quantum()
+	zero = Decimal("0").quantize(quantum)
+	result = {c: {MONTHLY_ADVANCE: zero, AVAILABLE_CREDIT: zero} for c in contracts}
+	rows = frappe.db.sql(
+		"""
+		SELECT service_contract, balance_type, COALESCE(SUM(remaining_amount), 0) AS total_remaining
+		FROM `tabAdvance Ledger Entry`
+		WHERE service_contract IN %(contracts)s
+		  AND entry_kind = 'Credit'
+		  AND is_reversed = 0
+		  AND remaining_amount > 0
+		GROUP BY service_contract, balance_type
+		""",
+		{"contracts": tuple(contracts)},
+		as_dict=True,
+	)
+	for row in rows:
+		btype = row.balance_type or MONTHLY_ADVANCE
+		if btype in (MONTHLY_ADVANCE, AVAILABLE_CREDIT) and row.service_contract in result:
+			result[row.service_contract][btype] = (
+				result[row.service_contract][btype] + to_decimal(row.total_remaining, quantum)
+			).quantize(quantum)
+	return result
+
+
+def get_receipt_credit_application_totals(receipt_names: list[str], dle_names: list[str]) -> dict[str, Decimal]:
+	"""Return total unreversed Credit Application debit amounts per DLE for the given Payment Receipts."""
+	receipts = sorted({r for r in (receipt_names or []) if r})
+	dles = sorted({d for d in (dle_names or []) if d})
+	if not receipts or not dles:
+		return {}
+	quantum, _prec = get_currency_quantum()
+	rows = frappe.db.sql(
+		"""
+		SELECT debt_ledger_entry, COALESCE(SUM(amount), 0) AS total_amount
+		FROM `tabAdvance Ledger Entry`
+		WHERE entry_kind = 'Debit'
+		  AND movement_type = 'Credit Application'
+		  AND is_reversed = 0
+		  AND reference_doctype = 'Payment Receipt'
+		  AND reference_name IN %(receipts)s
+		  AND debt_ledger_entry IN %(dles)s
+		GROUP BY debt_ledger_entry
+		""",
+		{"receipts": tuple(receipts), "dles": tuple(dles)},
+		as_dict=True,
+	)
+	return {r.debt_ledger_entry: to_decimal(r.total_amount, quantum) for r in rows}
+
+def get_available_advance_totals(quantum) -> dict:
+	lots = read_rows("Advance Ledger Entry", ["balance_type", "movement_type", "remaining_amount"], {
+		"entry_kind": "Credit", "movement_type": ["!=", "Reversal"], "is_reversed": 0, "remaining_amount": [">", 0],
+	}, limit_page_length=0)
+	if lots is not None:
+		advance_totals = {MONTHLY_ADVANCE: Decimal(0), AVAILABLE_CREDIT: Decimal(0)}
+		for lot in lots:
+			balance_type = get_ledger_balance_type(lot)
+			if balance_type in advance_totals:
+				advance_totals[balance_type] += to_decimal(lot.remaining_amount, quantum)
+		return dict(monthly_advances=advance_totals[MONTHLY_ADVANCE], available_credit=advance_totals[AVAILABLE_CREDIT])
+	return {}
+
+
+
+def get_consumed_originating_credit(reference_doctype, reference_name) -> str | None:
+	"""Find a credit lot already used downstream while locking its current balance."""
+	rows = frappe.db.sql(
+		"""
+		SELECT name FROM `tabAdvance Ledger Entry`
+		WHERE reference_doctype = %s AND reference_name = %s AND entry_kind = 'Credit'
+		  AND movement_type != 'Reversal' AND is_reversed = 0 AND remaining_amount < amount
+		ORDER BY posting_datetime, name
+		LIMIT 1 FOR UPDATE
+		""",
+		(reference_doctype, reference_name), pluck=True,
+	)
+	return rows[0] if rows else None
+
+
+def get_verified_automatic_advance_applications(
+	debt_name: str,
+	expected_advance_amount: Decimal,
+	quantum: Decimal,
+	*,
+	for_update: bool = False,
+) -> tuple[bool, list[dict]]:
+	"""Owner verification that an obligation's automatic advance applications map to reversible credit lots."""
+	zero = Decimal("0").quantize(quantum)
+	rows = frappe.db.sql(
+		f"""
+		SELECT name, amount, source_credit_entry FROM `tabAdvance Ledger Entry`
+		WHERE reference_doctype = 'Debt Ledger Entry' AND reference_name = %s AND debt_ledger_entry = %s
+		  AND movement_type = 'Automatic Application' AND entry_kind = 'Debit' AND is_reversed = 0
+		ORDER BY name {"FOR UPDATE" if for_update else ""}
+		""",
+		(debt_name, debt_name),
+		as_dict=True,
+	)
+	total = sum((to_decimal(row.amount, quantum) for row in rows), zero)
+	ok = total == to_decimal(expected_advance_amount, quantum) and all(row.source_credit_entry for row in rows)
+	return ok, rows
+
+
+def assert_no_direct_monthly_advance_on_receipt(
+	use_available_advance,
+	advance_to_apply_amount,
+	item_requested_advances,
+	quantum: Decimal,
+) -> None:
+	"""Owner rule requiring monthly advances to be converted to available credit before receipt application."""
+	if (
+		cint(use_available_advance)
+		or to_decimal(advance_to_apply_amount, quantum)
+		or any(to_decimal(req, quantum) for req in (item_requested_advances or ()))
+	):
+		frappe.throw(
+			_("Convert monthly advances to available credit before using them on a Payment Receipt.")
+		)
+
+
+def resolve_available_credit_application(
+	*,
+	total_settled: Decimal,
+	available_credit: Decimal,
+	application_mode: str | None,
+	requested_credit,
+	quantum: Decimal,
+) -> tuple[Decimal, Decimal]:
+	"""Owner calculation of available credit to apply and normalized requested credit."""
+	from decimal import InvalidOperation
+
+	zero = Decimal("0").quantize(quantum)
+	maximum = min(to_decimal(total_settled, quantum), to_decimal(available_credit, quantum))
+	if application_mode == "Automatic":
+		return maximum, zero
+	try:
+		requested = to_decimal(requested_credit, quantum)
+	except InvalidOperation:
+		requested = Decimal("NaN")
+	if not requested.is_finite() or requested < zero or requested > maximum:
+		frappe.throw(_("Available credit to apply must be between zero and {0}.").format(maximum))
+	return requested, requested
+
+
+def allocate_receipt_available_credit(
+	*,
+	applied_credit: Decimal,
+	item_amounts: list[Decimal],
+	projected_surcharges_total: Decimal,
+	quantum: Decimal,
+) -> dict:
+	"""Owner sequential allocation of applied credit across obligation items, surcharges, and refinancing."""
+	credit_left = to_decimal(applied_credit, quantum)
+	item_allocations: list[tuple[Decimal, Decimal]] = []
+	for raw_amount in item_amounts:
+		amount = to_decimal(raw_amount, quantum)
+		item_credit = min(amount, credit_left).quantize(quantum)
+		item_external = (amount - item_credit).quantize(quantum)
+		item_allocations.append((item_credit, item_external))
+		credit_left = (credit_left - item_credit).quantize(quantum)
+
+	surcharge_total = to_decimal(projected_surcharges_total, quantum)
+	surcharge_credit = min(surcharge_total, credit_left).quantize(quantum)
+	refinancing_credit = (credit_left - surcharge_credit).quantize(quantum)
+	return {
+		"item_allocations": item_allocations,
+		"surcharge_credit": surcharge_credit,
+		"refinancing_credit": refinancing_credit,
+	}
+
+
+def validate_advance_deposit_destination_and_periods(
+	*,
+	advance_deposit: Decimal,
+	authorized_destination: str | None,
+	eligible_concepts,
+	selected_periods: list[tuple[str, Decimal]],
+	projected_periods: list[dict],
+	quantum: Decimal,
+) -> None:
+	"""Owner validation of monthly advance deposit destination and sequential period estimates."""
+	if not selected_periods and not advance_deposit:
+		return
+	if not selected_periods or advance_deposit < quantum:
+		frappe.throw(_("Select future monthly periods to record an advance deposit."))
+	if authorized_destination not in (None, "", "Monthly Fee Only") or eligible_concepts:
+		frappe.throw(_("Estimated monthly advances must be authorized for monthly fees only."))
+	expected = [
+		(row["billing_period"], to_decimal(row["amount"], quantum))
+		for row in (projected_periods or [])[: len(selected_periods)]
+	]
+	if selected_periods != expected or sum(amount for _, amount in expected) != advance_deposit:
+		frappe.throw(_("Monthly advance estimates changed or are out of sequence. Select the months again."))
+
+
+def compute_receipt_card_and_advance_attribution(
+	*,
+	total_settled: Decimal,
+	credit_applied: Decimal,
+	advance_deposit: Decimal,
+	cash_amount: Decimal,
+	bank_deposit_amount: Decimal,
+	card_amount: Decimal,
+	quantum: Decimal,
+) -> tuple[Decimal, Decimal]:
+	"""Owner attribution order (Cash -> Bank Deposit -> Card) separating settlement vs card-restricted advance."""
+	zero = Decimal("0").quantize(quantum)
+	s_minus_c = max(zero, (to_decimal(total_settled, quantum) - to_decimal(credit_applied, quantum)).quantize(quantum))
+	adv_dec = to_decimal(advance_deposit, quantum)
+	cash_dec = to_decimal(cash_amount, quantum)
+	bd_dec = to_decimal(bank_deposit_amount, quantum)
+	card_dec = to_decimal(card_amount, quantum)
+
+	cash_to_s = min(cash_dec, s_minus_c).quantize(quantum)
+	bd_to_s = min(bd_dec, max(zero, (s_minus_c - cash_to_s).quantize(quantum))).quantize(quantum)
+	card_to_s = max(zero, (s_minus_c - cash_to_s - bd_to_s).quantize(quantum))
+	card_to_a = min(adv_dec, max(zero, (card_dec - card_to_s).quantize(quantum))).quantize(quantum)
+	return card_to_s, card_to_a
+
+
+def record_receipt_advance_deposit_lots(
+	*,
+	service_contract: str,
+	receipt_name: str,
+	advance_deposit: Decimal,
+	card_to_advance: Decimal,
+	estimated_periods: list[str],
+	posting_datetime,
+	reason: str | None,
+	quantum: Decimal,
+) -> list[str]:
+	"""Owner creation of homogeneous free and Card-restricted Receipt Deposit advance lots."""
+	adv_dec = to_decimal(advance_deposit, quantum)
+	if adv_dec < quantum:
+		return []
+	card_adv = min(adv_dec, to_decimal(card_to_advance, quantum)).quantize(quantum)
+	free_adv = (adv_dec - card_adv).quantize(quantum)
+	eff_reason = reason or _("Advance deposit on Payment Receipt {0}").format(receipt_name)
+	created: list[str] = []
+	if free_adv >= quantum:
+		created.append(
+			record_advance_credit(
+				service_contract,
+				free_adv,
+				movement_type="Receipt Deposit",
+				reference_doctype="Payment Receipt",
+				reference_name=receipt_name,
+				estimated_periods=estimated_periods,
+				origin_payment_receipt=receipt_name,
+				posting_datetime=posting_datetime,
+				reason=eff_reason,
+				cash_refund_prohibited=0,
+			).name
+		)
+	if card_adv >= quantum:
+		created.append(
+			record_advance_credit(
+				service_contract,
+				card_adv,
+				movement_type="Receipt Deposit",
+				reference_doctype="Payment Receipt",
+				reference_name=receipt_name,
+				estimated_periods=estimated_periods,
+				origin_payment_receipt=receipt_name,
+				posting_datetime=posting_datetime,
+				reason=eff_reason,
+				cash_refund_prohibited=1,
+			).name
+		)
+	return created
+
+
+def record_receipt_cancellation_credit(
+	*,
+	service_contract: str,
+	receipt_name: str,
+	amount: Decimal,
+	reason: str | None,
+	cash_refund_prohibited: int,
+	quantum: Decimal,
+) -> str | None:
+	"""Owner creation of Receipt Cancellation Credit lot preserving Card cash-refund restriction."""
+	amt_dec = to_decimal(amount, quantum)
+	if amt_dec < quantum:
+		return None
+	return record_available_credit(
+		service_contract,
+		amt_dec,
+		movement_type="Receipt Cancellation Credit",
+		reference_doctype="Payment Receipt",
+		reference_name=receipt_name,
+		origin_payment_receipt=receipt_name,
+		reason=reason,
+		cash_refund_prohibited=cint(cash_refund_prohibited),
+	).name
+
+
+def validate_debt_void(debt):
+	if frappe.db.exists("DocType", "Advance Ledger Entry"):
+		active_adv = frappe.db.sql(
+			"""
+			SELECT name
+			FROM `tabAdvance Ledger Entry`
+			WHERE debt_ledger_entry = %s
+			  AND entry_kind = 'Debit'
+			  AND is_reversed = 0
+			LIMIT 1 LOCK IN SHARE MODE
+			""",
+			(debt.name,),
+		)
+		if active_adv:
+			frappe.throw(
+				_("Cannot void obligation {0} while active Advance Ledger Entry {1} references it.").format(
+					debt.name, active_adv[0][0]
+				)
+			)

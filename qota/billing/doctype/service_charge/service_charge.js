@@ -39,7 +39,8 @@ frappe.ui.form.on("Service Charge", {
 							frappe.new_doc("Service Status Cycle", {
 								service_contract: data.service_contract,
 								contract_service: data.contract_service,
-								suspension_reason: "Infraction",
+								suspension_reason: "Administrative",
+								administrative_reason: data.fine_reasons.length === 1 ? data.fine_reasons[0] : "",
 								source_service_charge: data.service_charge,
 							});
 						});

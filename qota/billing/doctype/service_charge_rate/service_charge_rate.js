@@ -13,6 +13,9 @@ frappe.ui.form.on("Service Charge Rate", {
 			filters: { service_category: frm.doc.service_category },
 		}) : ({ filters: { is_active: 1 } }));
 	},
+	suspension_reason(frm) {
+		if (frm.doc.suspension_reason !== "Administrative") frm.set_value("administrative_reason", "");
+	},
 	charge_type(frm) {
 		if (!frm.doc.charge_type) {
 			frm.set_value("charge_category", "");
@@ -22,6 +25,9 @@ frappe.ui.form.on("Service Charge Rate", {
 		frappe.db.get_value("Service Charge Type", frm.doc.charge_type, "charge_category", (r) => {
 			const category = r ? r.charge_category : "";
 			frm.set_value("charge_category", category);
+			if (category === "Reconnection" && frm.doc.scope === "General") {
+				frm.set_value("scope", "Service Type");
+			}
 			if (category !== "Reconnection") {
 				frm.set_value("suspension_reason", "");
 			}

@@ -12,17 +12,27 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, get_datetime, getdate
 
-from qota.billing.doctype.service_charge.service_charge import project_monthly_bill_late_surcharges
+from qota.billing.doctype.billing_regularization.billing_regularization import (
+	get_processed_regularization_reductions,
+)
+from qota.billing.doctype.service_charge.service_charge import (
+	get_receipt_settled_automatic_surcharges,
+	project_monthly_bill_late_surcharges_batch,
+)
 from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import (
-	get_contract_advance_balance,
-	get_contract_available_credit_balance,
+	get_contract_advance_balances_batch,
+	get_receipt_credit_application_totals,
 )
 from qota.collections.doctype.debt_refinancing.debt_refinancing import (
-	compute_proportional_accrued_interest,
+	get_contract_refinancing_statement_summary,
 )
-from qota.common.dates import format_period_mm_yyyy, local_now, local_today
+from qota.collections.doctype.payment_receipt.payment_receipt import (
+	get_legacy_unmigrated_advance_balances,
+)
+from qota.common.dates import format_period_mm_yyyy, local_today
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import get_operative_monthly_bill
-from qota.common.money import get_currency_quantum, to_decimal
+from qota.billing.doctype.billing_settings.billing_settings import get_currency_quantum
+from qota.common.money import to_decimal
 
 
 def execute(filters=None):
@@ -30,6 +40,13 @@ def execute(filters=None):
 	service_contract = (filters.get("service_contract") or "").strip()
 	if not service_contract:
 		frappe.throw(_("Service Contract is required."))
+	frappe.has_permission("Service Contract", "read", doc=service_contract, throw=True)
+	subscriber = (filters.get("subscriber") or "").strip()
+	if subscriber:
+		frappe.has_permission("Subscriber", "read", doc=subscriber, throw=True)
+		contract_subscriber = frappe.db.get_value("Service Contract", service_contract, "subscriber")
+		if contract_subscriber != subscriber:
+			frappe.throw(_("Service Contract {0} does not belong to Subscriber {1}.").format(service_contract, subscriber))
 
 	columns = get_columns()
 	data, summary = get_data_and_summary({**filters, "service_contract": service_contract})
@@ -93,43 +110,36 @@ def get_data_and_summary(filters):
 
 	rows: list[dict] = []
 	emitted_outstanding = zero
+	historical = zero
 	projected_surcharges = zero
 
 	accounted = {}
-	for item in frappe.db.sql(
-		"""
-		SELECT item.*, operation.mode
-		FROM `tabBilling Regularization Item` item
-		JOIN `tabBilling Regularization` operation ON operation.name = item.parent
-		WHERE item.service_contract = %s AND operation.docstatus = 1 AND item.result = 'Processed'
-		  AND operation.mode IN ('Debt Waiver', 'Billing Adjustment')
-		ORDER BY item.executed_at, item.name
-		""", (contract,), as_dict=True,
-	):
-		waiver = item.mode == "Debt Waiver"
-		portions = (
-			[{"debt": item.source_debt, "amount": item.waived_amount}]
-			if waiver else json.loads(item.details or "{}").get("reductions", [])
+	for portion in get_processed_regularization_reductions(contract, quantum):
+		key = (portion["debt"], portion["is_waiver"])
+		accounted[key] = accounted.get(key, zero) + portion["amount"]
+		rows.append(
+			{
+				"sort_dt": get_datetime(portion["executed_at"]),
+				"posting_date": getdate(portion["executed_at"]),
+				"reference_doctype": "Billing Regularization",
+				"document_type": _(portion["mode"]),
+				"reference": portion["parent"],
+				"description": portion["debt"],
+				"billing_period": portion["billing_period"],
+				"debit": zero,
+				"credit": portion["amount"],
+			}
 		)
-		for portion in portions:
-			amount = to_decimal(portion["amount"], quantum)
-			if amount <= zero:
-				continue
-			key = (portion["debt"], waiver)
-			accounted[key] = accounted.get(key, zero) + amount
-			rows.append({
-				"sort_dt": get_datetime(item.executed_at), "posting_date": getdate(item.executed_at),
-				"reference_doctype": "Billing Regularization", "document_type": _(item.mode),
-				"reference": item.parent, "description": portion["debt"], "billing_period": item.billing_period,
-				"debit": zero, "credit": amount,
-			})
 
 	late_sources = {entry.reference_name: entry.name for entry in dles if entry.entry_type == "Monthly Fee"}
+	projections = project_monthly_bill_late_surcharges_batch(late_sources.values(), as_of)
 	projected_bills = set()
 	for entry in dles:
 		amt = to_decimal(entry.amount, quantum)
 		out = to_decimal(entry.outstanding_amount, quantum)
 		emitted_outstanding = (emitted_outstanding + out).quantize(quantum)
+		if entry.entry_type == "Historical Debt":
+			historical += out
 
 		desc = entry.description or _(entry.entry_type)
 		if cint(entry.is_reserved):
@@ -185,7 +195,7 @@ def get_data_and_summary(filters):
 		bill = get_operative_monthly_bill(entry)
 		if bill and bill not in projected_bills and out >= quantum:
 			projected_bills.add(bill)
-			for proj in project_monthly_bill_late_surcharges(late_sources.get(bill), as_of):
+			for proj in projections.get(late_sources.get(bill), ()):
 				projected_surcharges = (
 					projected_surcharges + to_decimal(proj["amount"], quantum)
 				).quantize(quantum)
@@ -256,42 +266,10 @@ def get_data_and_summary(filters):
 			)
 
 		# Materialized automatic late payment surcharges settled directly on Payment Receipt submit
-		surcharge_settlements = frappe.db.sql(
-			"""
-			SELECT sc.trigger_name AS receipt, sc.source_monthly_bill,
-			       dle.name AS debt_ledger_entry, dle.billing_period, dle.description, dle.paid_amount
-			FROM `tabService Charge` sc
-			INNER JOIN `tabDebt Ledger Entry` dle
-			  ON dle.reference_doctype = 'Service Charge' AND dle.reference_name = sc.name
-			WHERE sc.docstatus = 1
-			  AND sc.is_automatic_late_surcharge = 1
-			  AND sc.trigger_doctype = 'Payment Receipt'
-			  AND sc.trigger_name IN %(receipts)s
-			  AND dle.docstatus != 2
-			  AND dle.paid_amount > 0
-			ORDER BY sc.creation ASC, sc.name ASC
-			""",
-			{"receipts": tuple(receipt_map)},
-			as_dict=True,
-		)
+		surcharge_settlements = get_receipt_settled_automatic_surcharges(list(receipt_map))
 		if surcharge_settlements:
 			surcharge_dle_names = [s.debt_ledger_entry for s in surcharge_settlements]
-			surcharge_credits = dict(
-				frappe.db.sql(
-					"""
-					SELECT debt_ledger_entry, COALESCE(SUM(amount), 0)
-					FROM `tabAdvance Ledger Entry`
-					WHERE entry_kind = 'Debit'
-					  AND movement_type = 'Credit Application'
-					  AND is_reversed = 0
-					  AND reference_doctype = 'Payment Receipt'
-					  AND reference_name IN %(receipts)s
-					  AND debt_ledger_entry IN %(dles)s
-					GROUP BY debt_ledger_entry
-					""",
-					{"receipts": tuple(receipt_map), "dles": tuple(surcharge_dle_names)},
-				)
-			)
+			surcharge_credits = get_receipt_credit_application_totals(list(receipt_map), surcharge_dle_names)
 			for s in surcharge_settlements:
 				if (s.receipt, s.debt_ledger_entry) in item_dles_by_receipt:
 					continue
@@ -386,87 +364,35 @@ def get_data_and_summary(filters):
 				}
 			)
 
-	# 4. Formalized Debt Refinancing credits (only formalized/active/completed/restructured, NEVER Pending Down Payment!)
-	refs = frappe.get_all(
-		"Debt Refinancing",
-		filters={"service_contract": contract, "docstatus": 1},
-		fields=[
-			"name",
-			"creation",
-			"posting_date",
-			"status",
-			"current_total_debt",
-			"down_payment",
-			"down_payment_expires_at",
-			"new_financed_debt",
-			"unissued_principal",
-			"unissued_non_capitalized_interest",
-			"is_restructuring",
-			"previous_refinancing",
-		],
-	)
-	unissued_principal_total = zero
-	accrued_interest_total = zero
-	future_interest_total = zero
-	pending_down_payment_total = zero
-	now = local_now()
+	# 4. Formalized Debt Refinancing credits (owner batch summary, never Pending Down Payment!)
+	ref_summary = get_contract_refinancing_statement_summary(contract, as_of, quantum)
+	unissued_principal_total = ref_summary["unissued_principal_total"]
+	accrued_interest_total = ref_summary["accrued_interest_total"]
+	future_interest_total = ref_summary["future_interest_total"]
+	pending_down_payment_total = ref_summary["pending_down_payment_total"]
 
-	for ref in refs:
-		if ref.status == "Pending Down Payment":
-			if ref.down_payment_expires_at and get_datetime(ref.down_payment_expires_at) >= now:
-				pending_down_payment_total += to_decimal(ref.down_payment, quantum)
-			continue
-		if ref.status in ("Expired", "Cancelled"):
-			continue
-		# Credit only the financed portion (down payment is already credited by the Payment Receipt above)
-		# For legacy records without down_payment_receipt, credit current_total_debt directly
-		dp_receipt = frappe.db.get_value("Debt Refinancing", ref.name, "down_payment_receipt")
-		credit_amt = (
-			to_decimal(ref.new_financed_debt, quantum)
-			if dp_receipt
-			else to_decimal(ref.current_total_debt, quantum)
+	for entry_info in ref_summary["statement_entries"]:
+		ref = entry_info["ref"]
+		credit_amt = entry_info["credit_amt"]
+		tx_dt = getdate(ref.posting_date or ref.creation)
+		desc = (
+			_("Debt restructured from {0}").format(ref.previous_refinancing)
+			if cint(ref.is_restructuring) and ref.previous_refinancing
+			else _("Previous debt refinanced into {0}").format(ref.name)
 		)
-		if credit_amt >= quantum:
-			tx_dt = getdate(ref.posting_date or ref.creation)
-			desc = (
-				_("Debt restructured from {0}").format(ref.previous_refinancing)
-				if cint(ref.is_restructuring) and ref.previous_refinancing
-				else _("Previous debt refinanced into {0}").format(ref.name)
-			)
-			rows.append(
-				{
-					"sort_dt": get_datetime(ref.creation),
-					"posting_date": tx_dt,
-					"reference_doctype": "Debt Refinancing",
-					"document_type": _("Debt Refinancing"),
-					"reference": ref.name,
-					"description": desc,
-					"billing_period": format_period_mm_yyyy(tx_dt),
-					"debit": zero,
-					"credit": credit_amt,
-				}
-			)
-
-		if ref.status == "Active":
-			ref_doc = frappe.get_doc("Debt Refinancing", ref.name)
-			unissued_principal_total = (
-				unissued_principal_total + to_decimal(ref_doc.unissued_principal, quantum)
-			).quantize(quantum)
-			accrued_now = compute_proportional_accrued_interest(ref_doc, as_of, quantum)
-			accrued_interest_total = (
-				accrued_interest_total
-				+ accrued_now
-				+ to_decimal(ref_doc.unissued_non_capitalized_interest, quantum)
-			).quantize(quantum)
-			sched_future_int = sum(
-				(
-					to_decimal(r.interest_amount, quantum)
-					for r in (ref_doc.amortization_schedule or [])
-					if r.status == "Pending Generation"
-				),
-				zero,
-			).quantize(quantum)
-			future_interest_total = (future_interest_total + max(zero, sched_future_int - accrued_now)).quantize(quantum)
+		rows.append(
+			{
+				"sort_dt": get_datetime(ref.creation),
+				"posting_date": tx_dt,
+				"reference_doctype": "Debt Refinancing",
+				"document_type": _("Debt Refinancing"),
+				"reference": ref.name,
+				"description": desc,
+				"billing_period": format_period_mm_yyyy(tx_dt),
+				"debit": zero,
+				"credit": credit_amt,
+			}
+		)
 
 	rows.sort(key=lambda r: (r["sort_dt"], 0 if r["debit"] > zero else 1, r["reference"] or ""))
 
@@ -480,22 +406,16 @@ def get_data_and_summary(filters):
 
 	visible = _apply_date_filter(rows, filters)
 
-	# Available contract advance balance (Advance Ledger Entry + unmigrated Payment Receipt Item.balance)
-	avail_adv = get_contract_advance_balance(contract, lock=False)
-	legacy_adv = frappe.db.sql(
-		"""
-		SELECT COALESCE(SUM(pri.balance), 0)
-		FROM `tabPayment Receipt Item` pri
-		INNER JOIN `tabPayment Receipt` pr ON pr.name = pri.parent
-		WHERE pr.service_contract = %s AND pr.docstatus = 1 AND pri.balance > 0
-		""",
-		(contract,),
-	)[0][0]
-	total_adv = (avail_adv + to_decimal(legacy_adv, quantum)).quantize(quantum)
+	# Available contract advance & credit balances via owner batch operations
+	adv_balances = get_contract_advance_balances_batch([contract]).get(contract, {})
+	avail_adv = adv_balances.get("Monthly Advance", zero)
+	avail_credit = adv_balances.get("Available Credit", zero)
+	legacy_adv = get_legacy_unmigrated_advance_balances([contract]).get(contract, zero)
+	total_adv = (avail_adv + legacy_adv).quantize(quantum)
 
 	summary = [
 		{
-			"value": float(get_contract_available_credit_balance(contract)), "label": _("Available Credit"),
+			"value": float(avail_credit), "label": _("Available Credit"),
 			"datatype": "Currency", "indicator": "Blue",
 		},
 		{
@@ -541,6 +461,8 @@ def get_data_and_summary(filters):
 			"indicator": "Blue",
 		},
 	]
+	if historical:
+		summary.append({"value": float(historical), "label": _("Historical Debt"), "datatype": "Currency", "indicator": "Blue"})
 	return visible, summary
 
 

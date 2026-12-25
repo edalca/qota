@@ -38,11 +38,12 @@ _SURPLUS = "Surplus Recognition"
 _SETTLED_EXPENSE = "Settled Expense"
 _MOVEMENTS = {
 	"Payment Receipt Cash": (_COLLECTION, 1),
-	"Combined Payment Reserve Release": (_COLLECTION, 1),
-	"Payment Verification Non-Cash": (_COLLECTION, 1),
+	"Bank Deposit Confirmation": (_COLLECTION, 1),
+	"Bank Deposit Confirmation Reversal": (_COLLECTION, -1),
+	"Bank Deposit Refund": (_COLLECTION, -1),
+	"Bank Deposit Refund Reversal": (_COLLECTION, 1),
+	"Historical Bank Receipt Refund": (_COLLECTION, -1),
 	"Receipt Cancellation Refund": (_COLLECTION, -1),
-	"Receipt Cancellation Custodial Hold": (_COLLECTION, -1),
-	"Custodial Reapplication Release": (_COLLECTION, 1),
 	"Subscriber Advance Refund": (_COLLECTION, -1),
 	"Subscriber Advance Refund Reversal": (_COLLECTION, 1),
 	"Direct Income": (_INCOME, 1),

@@ -56,11 +56,11 @@ def real_period_days(period_start: date | datetime | str, period_end: date | dat
 	return (end_dt - start_dt).days
 
 
-def compute_down_payment_expiration(
+def compute_validity_expiration(
 	base_dt: datetime | date | str,
 	validity_days: int,
 ) -> datetime:
-	"""Compute down payment reservation expiration in institutional calendar days.
+	"""Compute an inclusive local-calendar-day validity expiration timestamp.
 
 	0 days expires at 23:59:59 of the same local calendar day.
 	N days expires at 23:59:59 of base_date + N calendar days.
@@ -70,6 +70,3 @@ def compute_down_payment_expiration(
 		raise ValueError("validity_days cannot be negative.")
 	target_date = add_days(getdate(base_dt), days)
 	return datetime(target_date.year, target_date.month, target_date.day, 23, 59, 59)
-
-
-compute_validity_expiration = compute_down_payment_expiration

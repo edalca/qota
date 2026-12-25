@@ -16,8 +16,14 @@ def execute(filters=None):
 	columns = statement_columns()
 	filters = filters or {}
 	account = filters.get("treasury_account")
-	if not account:
+	bank_account = filters.get("bank_account")
+	if not account and not bank_account:
 		return columns, []
-	containers = visible_containers({"treasury_account": account})
+	scope_filter = {}
+	if account:
+		scope_filter["treasury_account"] = account
+	if bank_account:
+		scope_filter["bank_account"] = bank_account
+	containers = visible_containers(scope_filter)
 	cycle = get_report_cycle(filters.get("enablement_cycle"))
 	return with_currency_precision(columns, cycle), statement_rows(filters, cycle, containers) if cycle else []

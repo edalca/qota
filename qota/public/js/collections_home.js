@@ -34,6 +34,7 @@ qota.home.collections = function (root) {
 
 		const portfolio = section(__("Receivables Portfolio"));
 		portfolio.append(grid(3,
+			m("historical_debt", __("Historical Debt"), "history", aging, "info"),
 			m("current_debt", __("Not Yet Due"), "files", aging, "info"),
 			m("overdue_debt", __("Overdue Debt"), "triangle-alert", overdue, values.overdue_debt > 0 ? "alert" : null),
 			m("refinanced_principal", __("Outstanding Refinanced Principal"), "refresh-cw", refinancing, "info",
@@ -62,8 +63,8 @@ qota.home.collections = function (root) {
 			heading.append(column);
 		}
 		const rows = table.createTBody();
-		appendOperation(__("Receipts Pending Verification"), "badge-check", "warning", "pending_receipts",
-			"pending_receipt_amount", "Payment Receipt", { docstatus: 1, status: "Pending Verification" });
+		appendOperation(__("Bank Deposits Pending Verification"), "landmark", "warning", "pending_bank_deposits",
+			"pending_bank_deposit_amount", "Bank Deposit", { docstatus: 1, status: "Pending Verification" });
 		appendOperation(__("Active Refinancings"), "refresh-cw", "info", "active_refinancings",
 			"refinanced_principal", "Debt Refinancing", activeRefinancings);
 		appendOperation(__("Overdue Installments"), "calendar-clock", values.overdue_installments > 0 ? "alert" : "warning",

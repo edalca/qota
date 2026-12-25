@@ -8,15 +8,7 @@ from frappe import _
 from frappe.utils import getdate
 
 
-WEEKDAY_NAMES = (
-	"Monday",
-	"Tuesday",
-	"Wednesday",
-	"Thursday",
-	"Friday",
-	"Saturday",
-	"Sunday",
-)
+from qota.service_management.doctype.weekday.weekday import WEEKDAY_NAMES
 
 WEEKDAY_POLICY_FIELDS = (
 	"allowed_suspension_weekdays",

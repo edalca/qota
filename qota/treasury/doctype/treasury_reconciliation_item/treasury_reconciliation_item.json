@@ -15,6 +15,7 @@
   "container_type",
   "container_name",
   "treasury_account",
+  "bank_account",
   "collection_point",
   "collection_user",
   "cash_session",
@@ -91,7 +92,7 @@
    "fieldtype": "Select",
    "in_standard_filter": 1,
    "label": "Container Type",
-   "options": "Collection Point\nTreasury Account",
+   "options": "Collection Point\nTreasury Account\nBank Account",
    "read_only": 1,
    "reqd": 1
   },
@@ -111,6 +112,15 @@
    "in_standard_filter": 1,
    "label": "Treasury Account",
    "options": "Treasury Account",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "bank_account",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Bank Account",
+   "options": "Bank Account",
    "read_only": 1,
    "search_index": 1
   },

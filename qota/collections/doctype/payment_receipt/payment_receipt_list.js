@@ -4,12 +4,16 @@
 (() => {
 	const DOCTYPE = "Payment Receipt";
 	const SUMMARY_METHOD =
-		"qota.collections.doctype.payment_receipt.payment_receipt_list.get_payment_receipt_list_summary";
+		"qota.collections.doctype.payment_receipt.payment_receipt.get_payment_receipt_list_summary";
 	const CASH_SESSION_SCRIPT = "/assets/qota/js/payment_receipt_cash_session.js";
 	const STATUS_FILTERS = {
 		paid: [[DOCTYPE, "docstatus", "=", "1"], [DOCTYPE, "status", "=", "Paid"]],
 		drafts: [[DOCTYPE, "docstatus", "=", "0"]],
-		pending: [[DOCTYPE, "docstatus", "=", "1"], [DOCTYPE, "status", "=", "Pending Verification"]],
+		credit_applications: [
+			[DOCTYPE, "docstatus", "=", "1"],
+			[DOCTYPE, "status", "=", "Paid"],
+			[DOCTYPE, "receipt_operation_type", "=", "Credit Application"],
+		],
 	};
 
 	const cashSessionHelper = async () => {
@@ -56,7 +60,7 @@
 			this.buttons = {};
 			for (const [key, label] of [
 				["count", __("All Receipts")], ["paid", __("Paid Receipts")], ["drafts", __("Drafts")],
-				["pending", __("Pending Receipts")], ["today", __("Today")],
+				["credit_applications", __("Credit Applications")], ["today", __("Today")],
 			]) {
 				const $button = $('<button type="button" class="btn btn-default btn-sm">')
 					.append($("<span>").text(label))
@@ -198,10 +202,13 @@
 			const cards = [
 				this.card(__("Collected Today"), "wallet", "green", data.total, "collected"),
 				this.card(__("Cash"), "banknote", "green", data.cash),
-				this.card(__("Bank Payments"), "landmark", "blue", data.bank),
+				this.card(__("Bank Deposits"), "landmark", "blue", data.bank),
+				this.card(__("Card"), "credit-card", "blue", data.card),
 			];
-			if (data.verification_required || data.pending?.count) {
-				cards.push(this.card(__("Receipts Pending Verification"), "hourglass", "orange", data.pending, "pending"));
+			if (data.credit_application?.count) {
+				cards.push(
+					this.card(__("Credit Applications"), "repeat", "blue", data.credit_application, "credit_applications")
+				);
 			}
 			cards.push(this.card(__("Receipts Today"), "receipt", "blue", { count: data.registered_count }, "today"));
 			this.$cards.empty().append(cards).prop("hidden", false);
@@ -281,16 +288,16 @@
 	}
 
 	frappe.listview_settings[DOCTYPE] = {
-		add_fields: ["status", "mode_of_payment", "payment_date", "total_to_pay", "cash_session"],
+		add_fields: ["status", "receipt_operation_type", "mode_of_payment", "payment_date", "total_to_pay", "cash_session"],
 		hide_name_filter: true,
 
 		get_indicator(doc) {
-			if (doc.status === "Pending Verification") {
-				return [__("Pending Verification"), "blue", "status,=,Pending Verification"];
+			if (doc.status === "Paid" && doc.receipt_operation_type === "Credit Application") {
+				return [__("Credit Application"), "blue", "receipt_operation_type,=,Credit Application"];
 			}
 			if (doc.status === "Paid") return [__("Paid"), "green", "status,=,Paid"];
 			if (doc.status === "Cancelled" || doc.docstatus === 2) {
-				return [__("Cancelled"), "red", "status,=,Cancelled"];
+				return [__("Cancelled", null, "Payment Receipt"), "red", "status,=,Cancelled"];
 			}
 			return [__("Draft"), "orange", "status,=,Draft"];
 		},

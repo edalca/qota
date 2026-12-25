@@ -15,24 +15,34 @@ from frappe.model.document import Document
 from frappe.utils import add_days, cint, getdate, today
 from qota.service_management.doctype.contract_service.contract_service import category_on_date
 
+from qota.billing.doctype.monthly_bill.monthly_bill import (
+	get_effective_surcharge_bases,
+	get_effective_surcharge_basis,
+)
 from qota.billing.doctype.service_charge_rate.service_charge_rate import (
+	compute_daily_surcharge_slice,
+	get_daily_surcharge_rate_candidates,
+	get_daily_surcharge_rates,
 	resolve_and_validate_charge_amount,
 	resolve_service_charge_rate,
 )
-from qota.billing.regularization_history import get_effective_bill_adjustments
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
-	assert_no_pending_contract_payment_verification,
-	clear_and_delete_debt,
+	get_chronological_settlements_batch,
 	get_monthly_bill_obligations,
-	has_pending_contract_payment_verification,
+	get_monthly_bill_obligations_batch,
 	make_debt_ledger_entry,
+	void_unsettled_debt_for_source,
 )
 from qota.common.dates import local_today
-from qota.common.money import get_currency_quantum, reconcile_largest_remainder, to_decimal
-from qota.service_management.doctype.service_type.service_type import (
-	MissingPolicyRevision,
+from qota.service_management.doctype.suspension_reason.suspension_reason import available_reason
+from qota.billing.doctype.billing_settings.billing_settings import get_currency_quantum
+from qota.common.money import reconcile_largest_remainder, to_decimal
+from qota.service_management.doctype.service_type_policy_revision.service_type_policy_revision import (
 	get_effective_policy_revision,
+	load_late_payment_policy_revisions,
+	select_late_payment_policy,
 )
+from qota.common.transactions import block_document_rename, block_finalized_document_trash
 
 
 ELIGIBLE_CS_STATUSES = ("Pending Activation", "Active", "Suspended")
@@ -86,17 +96,6 @@ class ServiceCharge(Document):
 
 	def validate(self) -> None:
 		self._validate_contract_and_service()
-		excl = (
-			self.trigger_name
-			if cint(self.is_automatic_late_surcharge) and self.trigger_doctype == "Payment Receipt"
-			else None
-		)
-		assert_no_pending_contract_payment_verification(
-			self.service_contract,
-			exclude_receipt=excl,
-			operation_label=_("Service Charge"),
-			for_update=cint(self.docstatus) == 1,
-		)
 		self._validate_charge_type_and_rate()
 
 	def on_submit(self) -> None:
@@ -108,11 +107,6 @@ class ServiceCharge(Document):
 			self.db_set("status", "Paid")
 
 	def before_cancel(self) -> None:
-		assert_no_pending_contract_payment_verification(
-			self.service_contract,
-			operation_label=_("Service Charge Cancellation"),
-			for_update=True,
-		)
 		blocking_cycle = frappe.db.exists(
 			"Service Status Cycle",
 			{
@@ -128,7 +122,7 @@ class ServiceCharge(Document):
 			)
 
 	def on_cancel(self) -> None:
-		clear_and_delete_debt("Service Charge", self.name)
+		void_unsettled_debt_for_source("Service Charge", self.name)
 		self.db_set("status", "Cancelled")
 
 	def _validate_contract_and_service(self) -> None:
@@ -253,58 +247,94 @@ class ServiceCharge(Document):
 			ref_dn=self.name,
 			description=self.description or f"{_(self.charge_category)}: {self.contract_service}",
 			reference_date=self.posting_date,
+			covered_services=[self.contract_service] if self.contract_service else None,
 		)
 
+	def before_rename(self, old=None, new=None, merge=False):
+		block_document_rename(self, old, new, merge=merge)
 
-def _get_chronological_settlements(dle_name: str, quantum: Decimal) -> list[tuple[date, Decimal]]:
-	"""Collect recorded cash and advance settlements once for each effective date."""
-	events: list[tuple[date, Decimal]] = []
+	def on_trash(self):
+		block_finalized_document_trash(self)
 
-	receipt_rows = frappe.db.sql(
+
+def calculate_paid_surcharge_credit(
+	monthly_bill: str,
+	corrected_service_nets: dict,
+	prior_credited: Decimal | float | int,
+	quantum: Decimal,
+	*, allocations=None, prior_by_debt=None, prior_restricted=None, lock=False,
+) -> Decimal:
+	"""Return additional credit for overpaid automatic late charges after previous restitutions."""
+	charges = frappe.db.sql(
 		"""
-		SELECT DATE(pr.payment_date) AS event_date, pri.amount, pri.balance, pri.cash_portion, pri.advance_portion, pri.available_credit_portion
-		FROM `tabPayment Receipt Item` pri
-		INNER JOIN `tabPayment Receipt` pr ON pr.name = pri.parent
-		WHERE pr.docstatus = 1
-		  AND pr.status = 'Paid'
-		  AND pri.debt_ledger_entry = %s
-		  AND pri.amount > 0
-		ORDER BY pr.payment_date ASC, pri.idx ASC
-		""",
-		(dle_name,),
+		SELECT sc.name, sc.contract_service, sc.calculation_breakdown_json, sc.amount,
+		       dle.name AS obligation, dle.amount AS ledger_amount, dle.paid_amount,
+		       dle.advance_applied_amount, dle.restricted_settled_amount
+		FROM `tabService Charge` sc
+		LEFT JOIN `tabDebt Ledger Entry` dle ON dle.reference_doctype = 'Service Charge'
+		 AND dle.reference_name = sc.name AND dle.docstatus != 2
+		WHERE sc.source_monthly_bill = %s AND sc.docstatus = 1 AND sc.is_automatic_late_surcharge = 1
+		ORDER BY sc.name
+		""" + (" FOR UPDATE" if lock else ""),
+		(monthly_bill,),
 		as_dict=True,
 	)
-	for row in receipt_rows:
-		ev_dt = getdate(row.event_date)
-		amt = to_decimal(row.cash_portion, quantum)
-		if amt == 0 and not row.available_credit_portion and to_decimal(row.advance_portion, quantum) == 0:
-			amt = to_decimal(row.amount, quantum) - to_decimal(row.balance, quantum)
-		if amt >= quantum:
-			events.append((ev_dt, amt))
-
-	if frappe.db.exists("DocType", "Advance Ledger Entry"):
-		adv_rows = frappe.db.sql(
-			"""
-			SELECT posting_date AS event_date, amount
-			FROM `tabAdvance Ledger Entry`
-			WHERE debt_ledger_entry = %s
-			  AND entry_kind = 'Debit'
-			  AND movement_type IN ('Automatic Application', 'Manual Application', 'Credit Application')
-			  AND is_reversed = 0
-			  AND amount > 0
-			ORDER BY posting_datetime ASC, name ASC
-			""",
-			(dle_name,),
-			as_dict=True,
-		)
-		for row in adv_rows:
-			ev_dt = getdate(row.event_date)
-			amt = to_decimal(row.amount, quantum)
-			if amt >= quantum:
-				events.append((ev_dt, amt))
-
-	events.sort(key=lambda item: item[0])
-	return events
+	zero = Decimal("0").quantize(quantum)
+	if not charges:
+		return zero
+	original_total = to_decimal(frappe.db.get_value("Monthly Bill", monthly_bill, "grand_total"), quantum)
+	net = {k: to_decimal(v, quantum) for k, v in corrected_service_nets.items()}
+	target_total = sum(net.values(), zero)
+	credited = to_decimal(prior_credited, quantum)
+	excess = zero
+	components = []
+	seen: set[str] = set()
+	for charge in charges:
+		if charge.name in seen or not charge.obligation or charge.amount != charge.ledger_amount:
+			frappe.throw(_("Cannot reconcile the obligation of surcharge {0}.").format(charge.name))
+		seen.add(charge.name)
+		paid = to_decimal(charge.paid_amount, quantum) + to_decimal(charge.advance_applied_amount, quantum)
+		if paid <= zero:
+			continue
+		try:
+			slices = json.loads(charge.calculation_breakdown_json)
+			corrected = Decimal("0")
+			recorded = Decimal("0")
+			for interval in slices:
+				old_total = to_decimal(interval.get("economic_total", original_total), quantum)
+				settled = old_total - to_decimal(interval["bill_balance"], quantum)
+				balance = max(zero, target_total - settled)
+				basis = (
+					reconcile_largest_remainder(balance, net, quantum).get(charge.contract_service, zero)
+					if balance
+					else zero
+				)
+				days = int(interval["days"])
+				method = interval["calculation_mode"]
+				rate_val = Decimal(str(interval["rate_value"]))
+				if method not in ("Daily Percentage", "Daily Fixed Amount"):
+					raise ValueError
+				if basis > zero:
+					corrected += compute_daily_surcharge_slice(basis, rate_val, days, method)
+				recorded += Decimal(str(interval["raw_surcharge"]))
+			if to_decimal(recorded, quantum) != to_decimal(charge.amount, quantum):
+				raise ValueError
+		except (KeyError, TypeError, ValueError, ArithmeticError):
+			frappe.throw(_("Cannot reconstruct the historical calculation of surcharge {0}.").format(charge.name))
+		overpaid = max(zero, paid - to_decimal(corrected, quantum))
+		excess += overpaid
+		components.append((charge, overpaid))
+	remaining = max(zero, excess - credited)
+	if allocations is not None:
+		for charge, overpaid in components:
+			prior = (prior_by_debt or {}).get(charge.obligation, zero)
+			amount = min(remaining, max(zero, overpaid - prior))
+			if amount:
+				used = (prior_restricted or {}).get(charge.obligation, zero)
+				restricted = max(zero, to_decimal(charge.restricted_settled_amount, quantum) - used)
+				allocations[charge.obligation] = {"amount": amount, "restricted": min(amount, restricted)}
+				remaining -= amount
+	return max(zero, excess - credited)
 
 
 def _build_daily_balance_intervals(
@@ -352,57 +382,92 @@ def _build_daily_balance_intervals(
 
 
 def project_monthly_bill_late_surcharges(
-	dle_name: str,
-	evaluation_date: str | date,
-	*,
-	lock: bool = False,
+	dle_name: str, evaluation_date: str | date, *, lock: bool = False,
 ) -> list[dict]:
-	"""Project automatic daily late payment surcharges per Contract Service on an overdue Monthly Bill.
+	"""Project unbilled late-payment surcharges for one monthly obligation."""
+	return project_monthly_bill_late_surcharges_batch([dle_name], evaluation_date, lock=lock).get(dle_name, [])
 
-	Strictly returns [] for any obligation whose entry_type != 'Monthly Fee' or
-	reference_doctype != 'Monthly Bill'. Reconciles net bill amounts and partial-payment
-	remaining balances across Contract Services using Largest Remainder without fragmenting
-	the Monthly Bill into multiple ledger entries.
-	"""
-	if not dle_name or not evaluation_date:
-		return []
 
-	dle = frappe.db.get_value(
-		"Debt Ledger Entry",
-		dle_name,
-		[
-			"name",
-			"docstatus",
-			"service_contract",
-			"entry_type",
-			"reference_doctype",
-			"reference_name",
-			"due_date",
-			"amount",
-			"outstanding_amount",
-		],
-		as_dict=True,
-		for_update=lock,
+def project_monthly_bill_late_surcharges_batch(dle_names, evaluation_date, *, lock=False) -> dict:
+	"""Load bill economics, dated rate inputs and settlement facts once for the entire selection."""
+	names = sorted({name for name in dle_names if name})
+	if not names or not evaluation_date:
+		return {}
+	evaluation_date = getdate(evaluation_date)
+	probes = frappe.get_all(
+		"Debt Ledger Entry", filters={
+			"name": ["in", names], "docstatus": ["!=", 2], "entry_type": "Monthly Fee",
+			"reference_doctype": "Monthly Bill", "due_date": ["<", evaluation_date],
+		}, fields=["name", "reference_name"],
 	)
-	if (
-		not dle
-		or cint(dle.docstatus) == 2
-		or dle.entry_type != "Monthly Fee"
-		or dle.reference_doctype != "Monthly Bill"
-		or not dle.due_date
+	bill_names = sorted({row.reference_name for row in probes if row.reference_name})
+	if not bill_names:
+		return {}
+	if lock:
+		bases = {name: get_effective_surcharge_basis(name, for_update=True) for name in bill_names}
+		obligations = {
+			name: get_monthly_bill_obligations(name, operative_only=True, for_update=True) for name in bill_names
+		}
+	else:
+		bases = get_effective_surcharge_bases(bill_names)
+		obligations = get_monthly_bill_obligations_batch(bill_names, operative_only=True)
+	quantum, _ = get_currency_quantum()
+	events = get_chronological_settlements_batch([row for rows in obligations.values() for row in rows], quantum)
+	service_names = {name for basis in bases.values() for name in basis["corrected_service_nets"]}
+	service_info = {
+		row.name: (row.service_type, row.service_category)
+		for row in frappe.get_all(
+			"Contract Service", filters={"name": ["in", sorted(service_names)]},
+			fields=["name", "service_type", "service_category"],
+		)
+	} if service_names else {}
+	service_types = {stype for stype, category in service_info.values() if stype}
+	service_types.update(item["service_type"] for basis in bases.values() for item in basis["items"] if item["service_type"])
+	policies = load_late_payment_policy_revisions(service_types)
+	rate_catalog = get_daily_surcharge_rates({
+		row.late_payment_charge_type for rows in policies.values() for row in rows
+		if row.enable_late_payment_charges and row.late_payment_charge_type
+	})
+	billed_through = {}
+	lock_sql = "FOR UPDATE" if lock else ""
+	for row in frappe.db.sql(
+		f"""
+		SELECT source_dle, contract_service, billed_to_day
+		FROM `tabService Charge`
+		WHERE docstatus = 1 AND is_automatic_late_surcharge = 1 AND source_dle IN %s
+		ORDER BY source_dle, contract_service, billed_to_day DESC
+		{lock_sql}
+		""", (tuple(sorted(row.name for row in probes)),), as_dict=True,
 	):
-		return []
+		billed_through.setdefault((row.source_dle, row.contract_service), cint(row.billed_to_day))
 
-	quantum, _prec = get_currency_quantum()
+	output = {}
+	for probe in probes:
+		basis = bases.get(probe.reference_name)
+		related = obligations.get(probe.reference_name, [])
+		dle = next((row for row in related if row.name == probe.name), None)
+		if not basis or cint(basis["docstatus"]) != 1 or not dle or not dle.due_date:
+			continue
+		if not basis["has_effective_adjustments"]:
+			related = [dle]
+		output[dle.name] = _project_monthly_surcharge(
+			dle, related, basis, evaluation_date, quantum, events, service_info, policies, rate_catalog,
+			billed_through,
+		)
+	return output
+
+
+def _project_monthly_surcharge(
+	dle, related, basis, evaluation_date, quantum, events, service_info, policies, rate_catalog, billed_through,
+):
 	zero = Decimal("0").quantize(quantum)
-	grand_total = to_decimal(dle.amount, quantum)
-	current_outstanding = to_decimal(dle.outstanding_amount, quantum)
-	adjustments = get_effective_bill_adjustments(dle.reference_name, for_update=lock)
-	related = []
-	if adjustments:
-		related = get_monthly_bill_obligations(dle.reference_name, operative_only=True, for_update=lock)
+	if basis.get("has_effective_adjustments"):
+		grand_total = basis["effective_target_amount"]
 		current_outstanding = sum((to_decimal(entry.outstanding_amount, quantum) for entry in related), zero)
-		grand_total = to_decimal(adjustments[-1].target_amount, quantum)
+	else:
+		grand_total = to_decimal(dle.amount, quantum)
+		current_outstanding = to_decimal(dle.outstanding_amount, quantum)
+
 	if grand_total < quantum or current_outstanding < quantum:
 		return []
 
@@ -412,50 +477,28 @@ def project_monthly_bill_late_surcharges(
 	if d_raw == 0:
 		return []
 
-	bill = frappe.db.get_value(
-		"Monthly Bill",
-		dle.reference_name,
-		["name", "docstatus", "grand_total", "end_date", "posting_date"],
-		as_dict=True,
-	)
-	if not bill or cint(bill.docstatus) != 1:
+	items = basis.get("items") or []
+	if not items and not basis.get("corrected_service_nets"):
 		return []
 
-	items = frappe.db.sql(
-		"""
-		SELECT contract_service, service_type, service_category, amount
-		FROM `tabMonthly Bill Item`
-		WHERE parent = %s
-		  AND COALESCE(contract_service, '') != ''
-		ORDER BY contract_service ASC, idx ASC
-		""",
-		(bill.name,),
-		as_dict=True,
-	)
-	if not items:
-		return []
-
-	gross_by_cs: dict[str, Decimal] = {}
 	meta_by_cs: dict[str, tuple[str | None, str | None]] = {}
 	for row in items:
-		cs_name = row.contract_service
-		amt = max(zero, to_decimal(row.amount, quantum))
-		gross_by_cs[cs_name] = (gross_by_cs.get(cs_name, zero) + amt).quantize(quantum)
-		if cs_name not in meta_by_cs or not meta_by_cs[cs_name][0]:
-			meta_by_cs[cs_name] = (row.service_type, row.service_category)
+		cs_name = row.get("contract_service")
+		if cs_name and (cs_name not in meta_by_cs or not meta_by_cs[cs_name][0]):
+			meta_by_cs[cs_name] = (row.get("service_type"), row.get("service_category"))
 
-	if sum(gross_by_cs.values(), zero) < quantum:
+	net_by_cs = {
+		str(name): to_decimal(amount, quantum)
+		for name, amount in (basis.get("corrected_service_nets") or {}).items()
+	}
+	if sum(net_by_cs.values(), zero) < quantum:
 		return []
 
-	net_by_cs = reconcile_largest_remainder(grand_total, gross_by_cs, quantum)
-	if adjustments:
-		corrected = json.loads(adjustments[-1].details)["corrected_service_nets"]
-		net_by_cs = {name: to_decimal(amount, quantum) for name, amount in corrected.items()}
-	settlement_events = [
-		event
-		for source in list(dict.fromkeys([row.name for row in related] or [dle.name]))
-		for event in _get_chronological_settlements(source, quantum)
-	]
+	bill_name = basis["bill_name"]
+	bill_end_date = basis.get("end_date")
+	settlement_events = sorted(
+		(event for row in related for event in events.get(row.name, ())), key=lambda item: item[0],
+	)
 
 	projections: list[dict] = []
 	for cs_name in sorted(net_by_cs.keys()):
@@ -464,28 +507,12 @@ def project_monthly_bill_late_surcharges(
 
 		st_name, cat_name = meta_by_cs.get(cs_name, (None, None))
 		if not st_name:
-			cs_info = frappe.db.get_value(
-				"Contract Service", cs_name, ["service_type", "service_category"], as_dict=True
-			)
-			if cs_info:
-				st_name = st_name or cs_info.service_type
-				cat_name = cat_name or cs_info.service_category
+			st_name, cat_name = service_info.get(cs_name, (None, cat_name))
 		if not st_name:
 			continue
 
-		policy_date = due_dt
-		try:
-			policy = get_effective_policy_revision(st_name, policy_date)
-		except MissingPolicyRevision:
-			if bill.end_date:
-				try:
-					policy = get_effective_policy_revision(st_name, getdate(bill.end_date))
-				except MissingPolicyRevision:
-					continue
-			else:
-				continue
-
-		if not cint(policy.get("enable_late_payment_charges")):
+		policy = select_late_payment_policy(policies, st_name, due_dt, bill_end_date)
+		if not policy or not cint(policy.get("enable_late_payment_charges")):
 			continue
 
 		grace_days = cint(policy.get("late_payment_grace_days") or 0)
@@ -501,23 +528,7 @@ def project_monthly_bill_late_surcharges(
 			continue
 
 		d_eff = min(d_raw, max_days)
-		lock_clause = "FOR UPDATE" if lock else ""
-		billed_rows = frappe.db.sql(
-			f"""
-			SELECT billed_to_day
-			FROM `tabService Charge`
-			WHERE docstatus = 1
-			  AND is_automatic_late_surcharge = 1
-			  AND source_dle = %s
-			  AND contract_service = %s
-			ORDER BY billed_to_day DESC
-			LIMIT 1
-			{lock_clause}
-			""",
-			(dle.name, cs_name),
-			as_dict=True,
-		)
-		d_billed = cint(billed_rows[0].billed_to_day) if billed_rows else 0
+		d_billed = billed_through.get((dle.name, cs_name), 0)
 		if d_eff <= d_billed:
 			continue
 
@@ -538,15 +549,9 @@ def project_monthly_bill_late_surcharges(
 		last_rate = None
 
 		rate_changes = set()
-		for candidate in frappe.get_all(
-			"Service Charge Rate",
-			filters={"charge_type": charge_type, "docstatus": 1, "calculation_mode": method},
-			fields=["scope", "service_type", "service_category", "effective_from", "effective_to"],
+		for candidate in get_daily_surcharge_rate_candidates(
+			rate_catalog[1].get((charge_type, method), ()), st_name, cat_name,
 		):
-			if candidate.scope != "General" and candidate.service_type != st_name:
-				continue
-			if candidate.scope == "Service Category" and candidate.service_category != cat_name:
-				continue
 			rate_changes.add((getdate(candidate.effective_from) - due_dt).days - 1)
 			if candidate.effective_to:
 				rate_changes.add((getdate(candidate.effective_to) - due_dt).days)
@@ -571,13 +576,11 @@ def project_monthly_bill_late_surcharges(
 				service_type=st_name,
 				service_category=cat_name,
 				calculation_mode=method,
+				rate_catalog=rate_catalog,
 			)
 			last_rate = rate
 			rate_val = Decimal(str(rate.amount))
-			if method == "Daily Percentage":
-				slice_raw = r_s * (rate_val / Decimal("100")) * Decimal(delta_d)
-			else:
-				slice_raw = rate_val * Decimal(delta_d)
+			slice_raw = compute_daily_surcharge_slice(r_s, rate_val, delta_d, method)
 
 			raw_total += slice_raw
 			slices.append(
@@ -608,7 +611,7 @@ def project_monthly_bill_late_surcharges(
 				"charge_type": charge_type,
 				"service_charge_rate": last_rate.name,
 				"calculation_mode": method,
-				"source_monthly_bill": bill.name,
+				"source_monthly_bill": bill_name,
 				"source_dle": dle.name,
 				"billed_from_day": d_billed + 1,
 				"billed_to_day": d_eff,
@@ -696,8 +699,6 @@ def materialize_monthly_bill_late_surcharges(
 
 def on_automatic_monthly_advance_settlement(debt, method=None) -> None:
 	"""Materialize overdue surcharges before the monthly principal balance changes."""
-	if has_pending_contract_payment_verification(debt.service_contract, for_update=True):
-		return
 	materialize_monthly_bill_late_surcharges(debt.name, local_today(), debt.doctype, debt.name)
 
 
@@ -752,6 +753,9 @@ def get_service_charge_preview(
 	)
 	if not cs:
 		frappe.throw(_("Contract Service {0} does not exist.").format(contract_service))
+	frappe.has_permission("Contract Service", "read", doc=contract_service, throw=True)
+	if cs.service_contract:
+		frappe.has_permission("Service Contract", "read", doc=cs.service_contract, throw=True)
 
 	resolved = resolve_and_validate_charge_amount(
 		charge_type=charge_type,
@@ -779,6 +783,11 @@ def can_create_infraction_suspension(service_charge: str) -> dict:
 	frappe.has_permission("Service Charge", "read", throw=True)
 
 	doc = frappe.get_doc("Service Charge", service_charge)
+	doc.check_permission("read")
+	if doc.contract_service:
+		frappe.has_permission("Contract Service", "read", doc=doc.contract_service, throw=True)
+	if doc.service_contract:
+		frappe.has_permission("Service Contract", "read", doc=doc.service_contract, throw=True)
 	if doc.docstatus != 1 or doc.charge_category != "Fine":
 		return {"eligible": False}
 	if not frappe.has_permission("Service Status Cycle", "create"):
@@ -793,7 +802,11 @@ def can_create_infraction_suspension(service_charge: str) -> dict:
 		return {"eligible": False}
 
 	policy = get_effective_policy_revision(doc.service_type, today())
-	if not (cint(policy.get("is_suspendable")) and cint(policy.get("allow_suspension_for_infraction"))):
+	fine_reasons = [
+		reason.name for row in policy.get("allowed_reasons", [])
+		if (reason := available_reason(row["administrative_reason"])) and reason.requires_unpaid_fine
+	]
+	if not policy["is_suspendable"] or not fine_reasons:
 		return {"eligible": False}
 
 	quantum, _prec = get_currency_quantum()
@@ -821,4 +834,75 @@ def can_create_infraction_suspension(service_charge: str) -> dict:
 		"service_contract": doc.service_contract,
 		"contract_service": doc.contract_service,
 		"service_charge": doc.name,
+		"fine_reasons": fine_reasons,
 	}
+
+
+def get_receipt_settled_automatic_surcharges(receipt_names: list[str]) -> list[dict]:
+	"""Batch-read automatic late payment surcharges materialized and settled on the given Payment Receipts."""
+	receipts = sorted({r for r in (receipt_names or []) if r})
+	if not receipts:
+		return []
+	return frappe.db.sql(
+		"""
+		SELECT sc.trigger_name AS receipt, sc.source_monthly_bill,
+		       dle.name AS debt_ledger_entry, dle.billing_period, dle.description, dle.paid_amount
+		FROM `tabService Charge` sc
+		INNER JOIN `tabDebt Ledger Entry` dle
+		  ON dle.reference_doctype = 'Service Charge' AND dle.reference_name = sc.name
+		WHERE sc.docstatus = 1
+		  AND sc.is_automatic_late_surcharge = 1
+		  AND sc.trigger_doctype = 'Payment Receipt'
+		  AND sc.trigger_name IN %(receipts)s
+		  AND dle.docstatus != 2
+		  AND dle.paid_amount > 0
+		ORDER BY sc.creation ASC, sc.name ASC
+		""",
+		{"receipts": tuple(receipts)},
+		as_dict=True,
+	)
+
+
+def on_debt_effect(doc, method=None) -> None:
+	if doc.reference_doctype != "Service Charge" or not doc.reference_name or doc.docstatus == 2:
+		return
+	source = frappe.db.get_value(
+		"Service Charge", doc.reference_name, ["docstatus", "status"], as_dict=True, for_update=True,
+	)
+	if source and source.docstatus == 1:
+		status = doc.status
+		if source.status != status:
+			frappe.db.set_value("Service Charge", doc.reference_name, "status", status, update_modified=False)
+
+
+def has_submitted_bill_surcharges(monthly_bill: str) -> bool:
+	"""Owner check returning True when submitted Service Charges reference `monthly_bill`."""
+	if not monthly_bill:
+		return False
+	return bool(frappe.db.exists("Service Charge", {"source_monthly_bill": monthly_bill, "docstatus": 1}))
+
+
+def get_source_monthly_bill_for_charge(charge_name: str) -> str | None:
+	"""Owner lookup returning `source_monthly_bill` for a Service Charge."""
+	if not charge_name:
+		return None
+	return frappe.db.get_value("Service Charge", charge_name, "source_monthly_bill")
+
+
+def get_triggered_automatic_surcharge_names(trigger_doctype: str, trigger_name: str) -> list[str]:
+	"""Return submitted automatic late-payment Service Charge names materialized by `trigger_doctype`/`trigger_name`."""
+	if not trigger_doctype or not trigger_name:
+		return []
+	return list(
+		frappe.get_all(
+			"Service Charge",
+			filters={
+				"docstatus": 1,
+				"is_automatic_late_surcharge": 1,
+				"trigger_doctype": trigger_doctype,
+				"trigger_name": trigger_name,
+			},
+			pluck="name",
+		)
+		or ()
+	)

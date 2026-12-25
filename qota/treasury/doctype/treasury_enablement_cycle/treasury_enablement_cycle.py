@@ -10,7 +10,7 @@ from typing import Literal
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import cint, get_datetime
+from frappe.utils import cint, format_datetime, formatdate, get_datetime, getdate
 
 from qota.common.dates import local_now
 
@@ -49,7 +49,7 @@ def lock_active_enablement_cycle(
 		raise ValueError(f"Invalid lock mode for Treasury Enablement Cycle: {mode!r}")
 	rows = frappe.db.sql(
 		f"""
-		SELECT name, cycle_number, status, currency, currency_precision
+		SELECT name, cycle_number, status, currency, currency_precision, enabled_at
 		FROM `tabTreasury Enablement Cycle`
 		WHERE status = 'Active'
 		ORDER BY name ASC
@@ -60,6 +60,31 @@ def lock_active_enablement_cycle(
 	if len(rows) > 1:
 		frappe.throw(_("Multiple active Treasury Enablement Cycles were detected."))
 	return rows[0] if rows else None
+
+
+def validate_effective_time(cycle, posting_date, *, effective_at=None, opening=None, session_start=None, label=None):
+	"""Dates have calendar precision. Only actual timed events have an intraday limit."""
+	day = getdate(posting_date)
+	minimum = getdate(cycle.enabled_at)
+	instants = [get_datetime(cycle.enabled_at)]
+	if opening:
+		minimum = max(minimum, getdate(opening.posting_date))
+		instants.append(get_datetime(opening.confirmed_at))
+	if session_start:
+		minimum = max(minimum, getdate(session_start))
+		instants.append(get_datetime(session_start))
+	if day < minimum:
+		frappe.throw(
+			_("{0} cannot precede {1}, the earliest date allowed by the Treasury cycle, opening or session.").format(
+				label or _("Posting Date"), formatdate(minimum)
+			)
+		)
+	if effective_at and get_datetime(effective_at) < max(instants):
+		frappe.throw(
+			_("{0} cannot precede the latest Treasury activation or opening at {1}.").format(
+				label or _("Posting Datetime"), format_datetime(max(instants))
+			)
+		)
 
 
 class TreasuryEnablementCycle(Document):
@@ -124,7 +149,7 @@ def get_active_enablement_cycle(
 		return lock_active_enablement_cycle(mode=lock_mode)
 	rows = frappe.db.sql(
 		"""
-		SELECT name, cycle_number, status, currency, currency_precision
+		SELECT name, cycle_number, status, currency, currency_precision, enabled_at
 		FROM `tabTreasury Enablement Cycle`
 		WHERE status = 'Active'
 		ORDER BY name ASC
@@ -146,8 +171,23 @@ def assert_active_enablement_cycle(
 	return cycle
 
 
-def open_enablement_cycle(currency: str, precision: int, reason: str | None = None) -> Document:
+def _verify_settings_decision(settings, action, payload):
+	from qota.common.transactions import assert_execution_capability, canonical_payload_digest
+
+	if not settings or settings.doctype != "Treasury Settings" or not settings.get_doc_before_save():
+		raise frappe.PermissionError
+	if not frappe.has_permission(settings.doctype, "write", doc=settings):
+		raise frappe.PermissionError
+	cap = assert_execution_capability(settings, operation="treasury_settings", action=action, start=True, consume=True)
+	if cap.payload_digest != canonical_payload_digest(payload) or bool(cint(settings.enable_treasury)) != (action == "open"):
+		raise frappe.PermissionError
+	if action == "close" and settings.current_enablement_cycle != payload[0]:
+		raise frappe.PermissionError
+
+
+def open_enablement_cycle(currency: str, precision: int, reason: str | None = None, *, settings=None) -> Document:
 	"""Create a new Active Treasury Enablement Cycle under the caller's transition lock."""
+	_verify_settings_decision(settings, "open", (currency, precision, reason))
 	existing_active = lock_active_enablement_cycle(mode="UPDATE")
 	if existing_active:
 		frappe.throw(
@@ -176,8 +216,9 @@ def open_enablement_cycle(currency: str, precision: int, reason: str | None = No
 	return doc
 
 
-def close_enablement_cycle(cycle_name: str, reason: str | None = None) -> Document:
+def close_enablement_cycle(cycle_name: str, reason: str | None = None, *, settings=None) -> Document:
 	"""Close the specified Active Treasury Enablement Cycle under the caller's locks."""
+	_verify_settings_decision(settings, "close", (cycle_name, reason))
 	doc = frappe.get_doc("Treasury Enablement Cycle", cycle_name, for_update=True)
 	if doc.status != "Active":
 		frappe.throw(_("Treasury Enablement Cycle {0} is not Active.").format(cycle_name))

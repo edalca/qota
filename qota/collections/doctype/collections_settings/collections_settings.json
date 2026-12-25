@@ -7,7 +7,6 @@
   "payments_tab",
   "allow_partial_payments",
   "enable_change_calculation",
-  "enable_payment_verification",
   "available_credit_application",
   "balance_transfers_section",
   "allow_balance_transfer",
@@ -49,13 +48,6 @@
    "fieldname": "enable_change_calculation",
    "fieldtype": "Check",
    "label": "Enable Change Calculation"
-  },
-  {
-   "default": "0",
-   "description": "Require operational verification for non-cash payments even when Treasury is disabled. When Treasury is enabled, non-cash payment verification is always active.",
-   "fieldname": "enable_payment_verification",
-   "fieldtype": "Check",
-   "label": "Enable Payment Verification"
   },
   {
    "fieldname": "available_credit_application",

@@ -189,10 +189,11 @@ class PaymentReceiptSummaryTests(unittest.TestCase):
             frappe.get_doc(dict(doctype='Payment Receipt Adjustment', payment_receipt=doc.name,
                                 discrepancy_cause='Subscriber Cash Delivery Difference',
                                 actual_delivered_amount=400, reason='Verified net amount')).insert()
-        cancel_payment_receipt_with_reason(doc.name, 'Synthetic cancellation')
+        cancel_payment_receipt_with_reason(doc.name, 'Synthetic cancellation', request_id=frappe.generate_hash(length=24))
         self.assertEqual((doc.reload().docstatus, doc.change_returned_amount), (2, 100))
-        amendment = frappe.copy_doc(doc)
+        amendment = frappe.copy_doc(doc, ignore_no_copy=False)
         amendment.amended_from = doc.name
+        amendment.docstatus = 0
         amendment.insert()
         self.assertEqual(amendment.change_returned_amount, 0)
         amendment.set('__cash_confirmation', dict(required='400', received='400'))
@@ -238,7 +239,7 @@ class PaymentReceiptSummaryTests(unittest.TestCase):
         daily = {row['name']: row for row in daily_collection({'from_date': doc.payment_date,
                                                               'to_date': doc.payment_date})}
         self.assertEqual((daily[doc.name]['net_cash_received'], daily[doc.name]['new_advances_received']), (420, 20))
-        cancel_payment_receipt_with_reason(doc.name, 'Reverse historical retained advance')
+        cancel_payment_receipt_with_reason(doc.name, 'Reverse historical retained advance', request_id=frappe.generate_hash(length=24))
         self.assertEqual((doc.reload().docstatus, doc.surplus_retained_amount), (2, 20))
         self.assertEqual(get_contract_advance_balance(self.contract), 0)
         self.assertEqual(frappe.db.get_value('Advance Ledger Entry', credit, 'is_reversed'), 1)

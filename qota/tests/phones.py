@@ -4,7 +4,14 @@ import unittest
 
 import phonenumbers as pn
 
-from qota.phones import PhoneError, explicit_international, region_catalog, stored_phone, validate_phone, validate_international_for_region
+from qota.service_management.doctype.subscriber.subscriber import stored_phone
+from qota.service_management.phones import (
+	PhoneError,
+	explicit_international,
+	region_catalog,
+	validate_international_for_region,
+	validate_phone,
+)
 
 
 def example(region, kind=pn.PhoneNumberType.MOBILE):

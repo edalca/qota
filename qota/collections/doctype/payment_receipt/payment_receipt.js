@@ -14,28 +14,15 @@ frappe.ui.form.on("Payment Receipt", {
 		frm.set_query("service_contract", () => ({
 			filters: { docstatus: 1, status: ["not in", ["Closed", "Cancelled"]] },
 		}));
-		frm.set_query("destination_account", () => ({
+		frm.set_query("bank_deposit", () => ({
 			filters: {
-				enabled: 1,
-				account_type: frm.doc.mode_of_payment === "Check" ? ["in", ["Bank", "Main Cash"]] : "Bank",
+				docstatus: 1,
+				status: "Confirmed",
+				available_balance: [">", 0],
 			},
 		}));
-		frm.set_query("destination_account", "payment_methods", (_doc, cdt, cdn) => {
-			const row = locals[cdt][cdn] || {};
-			return {
-				filters: {
-					enabled: 1,
-					account_type: row.payment_method === "Check" ? ["in", ["Bank", "Main Cash"]] : "Bank",
-				},
-			};
-		});
-		frm.set_query("custodial_source_receipt", "payment_methods", () => ({
-			filters: {
-				docstatus: 2,
-				status: "Cancelled",
-				cancellation_fund_treatment: "Retain in Custody",
-				custodial_remaining_amount: [">", 0],
-			},
+		frm.set_query("pos_terminal", () => ({
+			filters: { enabled: 1 },
 		}));
 		const grid = frm.get_field("payment_items").grid;
 		grid.cannot_add_rows = true;
@@ -56,6 +43,9 @@ frappe.ui.form.on("Payment Receipt", {
 	},
 
 	async refresh(frm) {
+		if (frm.doc.docstatus && frm.doc.__onload?.localized_location) {
+			frm.fields_dict.premises_location.$wrapper.find(".control-value").text(frm.doc.__onload.localized_location);
+		}
 		if (frm.is_new()) {
 			const doc = frm.doc;
 			const route = frappe.get_route_str();
@@ -79,14 +69,6 @@ frappe.ui.form.on("Payment Receipt", {
 		frm.receipt_loaded_contract = frm.doc.service_contract;
 		collapse_grouped_rows(frm);
 		render_operation_rows(frm);
-		if (
-			frm.doc.docstatus === 2 &&
-			frm.doc.cancellation_fund_treatment === "Retain in Custody" &&
-			(flt(frm.doc.custodial_remaining_amount) > 0 || localStorage.getItem(custodial_refund_key(frm))) &&
-			frm.perm?.[0]?.cancel
-		) {
-			frm.add_custom_button(__("Refund Custodial Balance"), () => prompt_custodial_refund(frm));
-		}
 		if (frm.doc.docstatus === 0 && await load_receipt_context(frm)) {
 			await update_receipt_preview(frm);
 		}
@@ -165,6 +147,21 @@ frappe.ui.form.on("Payment Receipt", {
 	requested_available_credit(frm) {
 		if (frm.doc.available_credit_application === "Manual") return update_receipt_preview(frm);
 	},
+	mode_of_payment(frm) {
+		if (frm.doc.docstatus === 0 && frm.doc.service_contract) return update_receipt_preview(frm);
+	},
+	bank_deposit(frm) {
+		if (frm.doc.docstatus === 0 && frm.doc.service_contract) return update_receipt_preview(frm);
+	},
+	bank_deposit_amount(frm) {
+		if (frm.doc.docstatus === 0 && frm.doc.service_contract) return update_receipt_preview(frm);
+	},
+	pos_terminal(frm) {
+		if (frm.doc.docstatus === 0 && frm.doc.service_contract) return update_receipt_preview(frm);
+	},
+	card_amount(frm) {
+		if (frm.doc.docstatus === 0 && frm.doc.service_contract) return update_receipt_preview(frm);
+	},
 
 	async validate(frm) {
 		if (frm.receipt_grid_change && !(await frm.receipt_grid_change)) frappe.validated = false;
@@ -172,7 +169,12 @@ frappe.ui.form.on("Payment Receipt", {
 
 	async before_submit(frm) {
 		delete frm.doc.__cash_confirmation;
-		if (!["Cash", "Combined"].includes(frm.doc.mode_of_payment)) return;
+		if (
+			frm.doc.receipt_operation_type === "Credit Application" ||
+			!["Cash", "Cash and Bank Deposit", "Cash and Card"].includes(frm.doc.mode_of_payment)
+		) {
+			return;
+		}
 		if (frm.receipt_cash_dialog_open) {
 			frappe.validated = false;
 			return;
@@ -212,15 +214,6 @@ frappe.ui.form.on("Payment Receipt", {
 
 	async before_cancel(frm) {
 		frappe.validated = false;
-		if (frm.doc.status === "Pending Verification") {
-			frappe.msgprint(
-				__("Payment Receipt {0} is pending verification and must be resolved via Payment Verification {1}.", [
-					frm.doc.name,
-					frm.doc.payment_verification || "",
-				])
-			);
-			return;
-		}
 
 		let treasuryEnabled = false;
 		let defaultPoint = frm.doc.collection_point || "";
@@ -237,37 +230,110 @@ frappe.ui.form.on("Payment Receipt", {
 			treasuryEnabled = false;
 		}
 
-		const hasNetMoney = [
-			"cash_portion_total", "non_cash_portion_total", "custodial_portion_total", "net_cash_retained",
-		].some(fieldname => flt(frm.doc[fieldname]) > 0);
+		const isCreditApp = frm.doc.receipt_operation_type === "Credit Application";
+		const cashAmt = isCreditApp ? 0 : flt(frm.doc.cash_portion_total || frm.doc.net_cash_retained);
+		const cardAmt = isCreditApp ? 0 : flt(frm.doc.card_amount);
+		const isHistoricalBank =
+			Boolean(frm.doc.is_historical_migrated) &&
+			["Bank Transfer", "Check"].includes(frm.doc.legacy_mode_of_payment || "") &&
+			flt(frm.doc.non_cash_portion_total) > 0;
+
 		const fields = [
 			{ fieldtype: "Small Text", fieldname: "reason", label: __("Cancellation Reason"), reqd: 1 },
 		];
-		if (treasuryEnabled && hasNetMoney) {
+
+		if (cashAmt > 0) {
+			fields.push({
+				fieldtype: "Select",
+				fieldname: "cash_cancellation_disposition",
+				label: __("Cash Cancellation Disposition"),
+				options: "Cash Refund\nConvert to Available Credit",
+				default: "Cash Refund",
+				reqd: 1,
+			});
+			if (treasuryEnabled) {
+				fields.push(
+					{
+						fieldtype: "Select",
+						fieldname: "refund_source_type",
+						label: __("Refund Source Type"),
+						options: "Collection Point\nTreasury Account",
+						default: defaultPoint ? "Collection Point" : "Treasury Account",
+						depends_on: "eval:doc.cash_cancellation_disposition === 'Cash Refund'",
+						mandatory_depends_on: "eval:doc.cash_cancellation_disposition === 'Cash Refund'",
+					},
+					{
+						fieldtype: "Dynamic Link",
+						fieldname: "refund_source_name",
+						label: __("Refund Source"),
+						options: "refund_source_type",
+						default: defaultPoint || "",
+						depends_on: "eval:doc.cash_cancellation_disposition === 'Cash Refund'",
+						mandatory_depends_on: "eval:doc.cash_cancellation_disposition === 'Cash Refund'",
+					}
+				);
+			}
+		}
+
+		if (cardAmt > 0) {
 			fields.push(
 				{
 					fieldtype: "Select",
-					fieldname: "cancellation_fund_treatment",
-					label: __("Cancellation Fund Treatment"),
-					options: "Effective Refund\nRetain in Custody",
-					default: "Effective Refund",
+					fieldname: "card_cancellation_disposition",
+					label: __("Card Cancellation Disposition"),
+					options: "POS Reversal\nConvert to Available Credit",
+					default: "POS Reversal",
 					reqd: 1,
 				},
+				{
+					fieldtype: "Data",
+					fieldname: "card_reversal_reference",
+					label: __("POS Reversal Reference"),
+					depends_on: "eval:doc.card_cancellation_disposition === 'POS Reversal'",
+					mandatory_depends_on: "eval:doc.card_cancellation_disposition === 'POS Reversal'",
+				}
+			);
+		}
+
+		if (isHistoricalBank) {
+			fields.push(
 				{
 					fieldtype: "Select",
-					fieldname: "container_type",
-					label: __("Container Type"),
-					options: "Collection Point\nTreasury Account",
-					default: defaultPoint ? "Collection Point" : "Treasury Account",
+					fieldname: "historical_bank_disposition",
+					label: __("Historical Bank Disposition"),
+					options: "Bank Refund\nConvert to Available Credit",
+					default: "Convert to Available Credit",
 					reqd: 1,
 				},
 				{
-					fieldtype: "Dynamic Link",
-					fieldname: "container_name",
-					label: __("Refund / Custodial Container"),
-					options: "container_type",
-					default: defaultPoint || frm.doc.destination_account || "",
-					reqd: 1,
+					fieldtype: "Link",
+					fieldname: "refund_bank_account",
+					label: __("Refund Bank Account"),
+					options: "Bank Account",
+					depends_on: "eval:doc.historical_bank_disposition === 'Bank Refund'",
+					mandatory_depends_on: "eval:doc.historical_bank_disposition === 'Bank Refund'",
+				},
+				{
+					fieldtype: "Data",
+					fieldname: "historical_refund_reference",
+					label: __("Historical Refund Reference"),
+					depends_on: "eval:doc.historical_bank_disposition === 'Bank Refund'",
+					mandatory_depends_on: "eval:doc.historical_bank_disposition === 'Bank Refund'",
+				},
+				{
+					fieldtype: "Date",
+					fieldname: "historical_refund_date",
+					label: __("Historical Refund Date"),
+					default: frappe.datetime.get_today(),
+					depends_on: "eval:doc.historical_bank_disposition === 'Bank Refund'",
+					mandatory_depends_on: "eval:doc.historical_bank_disposition === 'Bank Refund'",
+				},
+				{
+					fieldtype: "Attach",
+					fieldname: "historical_refund_attachment",
+					label: __("Historical Refund Attachment"),
+					depends_on: "eval:doc.historical_bank_disposition === 'Bank Refund'",
+					mandatory_depends_on: "eval:doc.historical_bank_disposition === 'Bank Refund'",
 				}
 			);
 		}
@@ -291,10 +357,19 @@ frappe.ui.form.on("Payment Receipt", {
 							method: `${receipt_service}.cancel_payment_receipt_with_reason`,
 							args: {
 								receipt_name: frm.doc.name,
+								expected_modified: frm.doc.modified,
+								request_id: `DESK-CANCEL:${frm.doc.name}:${frm.doc.modified}`,
 								cancellation_reason: reason,
-								cancellation_fund_treatment: values.cancellation_fund_treatment || null,
-								container_type: values.container_type || null,
-								container_name: values.container_name || null,
+								cash_cancellation_disposition: values.cash_cancellation_disposition || null,
+								refund_source_type: values.refund_source_type || null,
+								refund_source_name: values.refund_source_name || null,
+								card_cancellation_disposition: values.card_cancellation_disposition || null,
+								card_reversal_reference: values.card_reversal_reference || null,
+								historical_bank_disposition: values.historical_bank_disposition || null,
+								refund_bank_account: values.refund_bank_account || null,
+								historical_refund_reference: values.historical_refund_reference || null,
+								historical_refund_date: values.historical_refund_date || null,
+								historical_refund_attachment: values.historical_refund_attachment || null,
 							},
 							freeze: true,
 						});
@@ -312,82 +387,6 @@ frappe.ui.form.on("Payment Receipt", {
 		});
 	},
 });
-
-function custodial_refund_key(frm) {
-	return `qota:custodial-refund:${frappe.session.user}:${frm.doc.name}`;
-}
-
-function prompt_custodial_refund(frm) {
-	const key = custodial_refund_key(frm);
-	let pending = JSON.parse(localStorage.getItem(key));
-	const dialog = new frappe.ui.Dialog({
-		title: __("Refund Custodial Balance"),
-		fields: [
-			{
-				fieldname: "amount",
-				fieldtype: "Currency",
-				label: __("Refund Amount"),
-				default: pending?.amount ?? flt(frm.doc.custodial_remaining_amount),
-				read_only: Boolean(pending),
-				reqd: 1,
-			},
-			{
-				fieldname: "refund_reason",
-				fieldtype: "Small Text",
-				label: __("Refund Reason"),
-				default: pending?.refund_reason,
-				read_only: Boolean(pending),
-				reqd: 1,
-			},
-		],
-		primary_action_label: __("Execute Refund"),
-		async primary_action(values) {
-			if (!pending) {
-				pending = JSON.parse(localStorage.getItem(key));
-				if (pending) {
-					await dialog.set_values({ amount: pending.amount, refund_reason: pending.refund_reason });
-					dialog.set_df_property("amount", "read_only", true);
-					dialog.set_df_property("refund_reason", "read_only", true);
-					return;
-				}
-				pending = {
-					receipt_name: frm.doc.name,
-					amount: values.amount,
-					refund_reason: values.refund_reason,
-					operation_id: crypto.randomUUID(),
-				};
-				localStorage.setItem(key, JSON.stringify(pending));
-				dialog.set_df_property("amount", "read_only", true);
-				dialog.set_df_property("refund_reason", "read_only", true);
-			}
-			dialog.get_primary_btn().prop("disabled", true);
-			try {
-				const response = await frappe.call({
-					method: `${receipt_service}.refund_custodial_receipt_balance`,
-					type: "POST",
-					args: pending,
-					freeze: true,
-				});
-				if (response.message?.treasury_ledger_entry) {
-					localStorage.removeItem(key);
-					dialog.hide();
-					await frm.reload_doc();
-				}
-			} catch (xhr) {
-				// A structured validation or permission rejection confirms the transaction failed.
-				if (xhr?.status >= 400 && xhr.status < 500 && xhr.responseJSON?.exc_type) {
-					pending = null;
-					localStorage.removeItem(key);
-					dialog.set_df_property("amount", "read_only", false);
-					dialog.set_df_property("refund_reason", "read_only", false);
-				}
-			} finally {
-				dialog.get_primary_btn().prop("disabled", false);
-			}
-		},
-	});
-	dialog.show();
-}
 
 function empty_refinancing() {
 	return {

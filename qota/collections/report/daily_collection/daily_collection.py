@@ -1,7 +1,7 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
-"""Daily settlement and receipts by funding source for authorized records."""
+"""Daily collection and credit applications by funding source for authorized records."""
 
 from __future__ import annotations
 
@@ -12,8 +12,9 @@ from frappe import _
 from frappe.desk.query_report import get_filtered_data
 from frappe.utils import add_days, flt, format_datetime
 
-from qota.collections.doctype.payment_receipt.payment_receipt import get_receipt_tender_breakdown
-from qota.common.money import get_currency_quantum, to_decimal
+from qota.billing.doctype.billing_settings.billing_settings import get_currency_quantum
+from qota.collections.doctype.payment_receipt.payment_receipt import get_tender_breakdown
+from qota.common.money import to_decimal
 
 
 def execute(filters=None):
@@ -43,11 +44,13 @@ def get_columns():
 			"width": 115,
 		},
 		{"label": _("Subscriber"), "fieldname": "full_name", "fieldtype": "Data", "width": 175},
-		{"label": _("Mode of Payment"), "fieldname": "mode_of_payment", "fieldtype": "Data", "width": 125},
-		{"label": _("Reference No."), "fieldname": "reference_no", "fieldtype": "Data", "width": 115},
+		{"label": _("Operation Type"), "fieldname": "receipt_operation_type", "fieldtype": "Data", "width": 130},
+		{"label": _("Mode of Payment"), "fieldname": "mode_of_payment", "fieldtype": "Data", "width": 145},
+		{"label": _("Reference No."), "fieldname": "reference_no", "fieldtype": "Data", "width": 125},
 		{"label": _("Net Cash Received"), "fieldname": "net_cash_received", "fieldtype": "Currency", "width": 135},
-		{"label": _("Non-Cash Payments"), "fieldname": "non_cash_received", "fieldtype": "Currency", "width": 135},
-		{"label": _("Custodial Reapplication"), "fieldname": "custodial_reapplied", "fieldtype": "Currency", "width": 145},
+		{"label": _("Bank Deposit Applied"), "fieldname": "bank_deposit_received", "fieldtype": "Currency", "width": 140},
+		{"label": _("Card (POS)"), "fieldname": "card_received", "fieldtype": "Currency", "width": 125},
+		{"label": _("External Collection"), "fieldname": "external_collection", "fieldtype": "Currency", "width": 140},
 		{"label": _("Change Returned"), "fieldname": "change_returned", "fieldtype": "Currency", "width": 115},
 		{"label": _("Prior Advances Applied"), "fieldname": "advance_applied_total", "fieldtype": "Currency", "width": 145},
 		{"label": _("Available Credit Applied"), "fieldname": "available_credit_applied", "fieldtype": "Currency", "width": 145},
@@ -67,10 +70,12 @@ def get_data(filters):
 	if filters.get("to_date"):
 		query_filters.append(["payment_date", "<", add_days(filters.get("to_date"), 1)])
 	mode_filter = filters.get("mode_of_payment")
-	if mode_filter == "Available Credit":
+	if mode_filter == "Credit Application":
+		query_filters.append(["receipt_operation_type", "=", "Credit Application"])
+	elif mode_filter == "Available Credit":
 		query_filters.append(["available_credit_applied", ">", 0])
 	elif mode_filter:
-		query_filters.append(["mode_of_payment", "=", filters.get("mode_of_payment")])
+		query_filters.append(["mode_of_payment", "=", mode_filter])
 
 	rows = frappe.get_list(
 		"Payment Receipt",
@@ -80,7 +85,12 @@ def get_data(filters):
 			"name",
 			"service_contract",
 			"full_name",
+			"receipt_operation_type",
 			"mode_of_payment",
+			"legacy_mode_of_payment",
+			"is_historical_migrated",
+			"bank_deposit",
+			"pos_reference",
 			"reference_no",
 			"total_to_pay",
 			"total_settled",
@@ -88,7 +98,8 @@ def get_data(filters):
 			"net_cash_retained",
 			"cash_portion_total",
 			"non_cash_portion_total",
-			"custodial_portion_total",
+			"bank_deposit_amount",
+			"card_amount",
 			"change_returned_amount",
 			"advance_applied_total",
 			"available_credit_applied",
@@ -101,11 +112,12 @@ def get_data(filters):
 	)
 	mode_labels = {
 		"Cash": _("Cash"),
-		"Bank Transfer": _("Bank Transfer"),
 		"Bank Deposit": _("Bank Deposit"),
 		"Card": _("Card"),
+		"Cash and Bank Deposit": _("Cash and Bank Deposit"),
+		"Cash and Card": _("Cash and Card"),
+		"Bank Transfer": _("Bank Transfer"),
 		"Check": _("Check"),
-		"Combined": _("Combined"),
 		"Credit Card": _("Credit Card"),
 	}
 
@@ -120,22 +132,35 @@ def get_data(filters):
 		).quantize(quantum)
 		ref_amt = to_decimal(row.refinancing_operation_amount, quantum)
 
-		net_cash, non_cash, custodial = get_receipt_tender_breakdown(row, quantum)
-
-		credit_only = bool(credit_applied and not any((net_cash, non_cash, custodial)))
-		if mode_filter and (credit_only != (mode_filter == "Available Credit")):
+		parts = get_tender_breakdown(row, quantum)
+		is_credit_app = parts["operation_type"] == "Credit Application"
+		if mode_filter == "Available Credit" and not is_credit_app:
 			continue
+
+		net_cash = parts["cash"]
+		bd_amt = (parts["bank_deposit"] + parts["legacy_non_cash"]).quantize(quantum)
+		card_amt = parts["card"]
+		external_total = parts["external_total"]
+		ref_display = row.bank_deposit or row.pos_reference or row.reference_no or ""
+
 		result.append(
 			{
 				"payment_date": format_datetime(row.payment_date) if row.payment_date else "",
 				"name": row.name,
 				"service_contract": row.service_contract,
 				"full_name": row.full_name,
-				"mode_of_payment": _("Available Credit") if credit_only else mode_labels.get(row.mode_of_payment, row.mode_of_payment),
-				"reference_no": row.reference_no,
+				"receipt_operation_type": _("Credit Application") if is_credit_app else _("Collection"),
+				"mode_of_payment": (
+					_("Credit Application")
+					if is_credit_app
+					else mode_labels.get(row.mode_of_payment or row.legacy_mode_of_payment, row.mode_of_payment or "")
+				),
+				"reference_no": ref_display,
 				"net_cash_received": float(net_cash),
-				"non_cash_received": float(non_cash),
-				"custodial_reapplied": float(custodial),
+				"bank_deposit_received": float(bd_amt),
+				"card_received": float(card_amt),
+				"non_cash_received": float(parts["non_cash"]),
+				"external_collection": float(external_total),
 				"change_returned": flt(row.change_returned_amount),
 				"advance_applied_total": float(adv_applied),
 				"available_credit_applied": float(credit_applied),
@@ -155,8 +180,8 @@ def get_chart_data(data):
 		label: float(sum(Decimal(str(row[field])) for row in data))
 		for field, label in (
 			("net_cash_received", _("Net Cash Received")),
-			("non_cash_received", _("Non-Cash Payments")),
-			("custodial_reapplied", _("Custodial Reapplication")),
+			("bank_deposit_received", _("Bank Deposit Applied")),
+			("card_received", _("Card (POS)")),
 			("advance_applied_total", _("Prior Advances Applied")),
 			("available_credit_applied", _("Available Credit Applied")),
 		)
@@ -181,12 +206,13 @@ def get_report_summary(data):
 			"datatype": "Currency",
 		}
 		for field, label, color in (
+			("external_collection", _("External Collection"), "Green"),
 			("net_cash_received", _("Net Cash Received"), "Green"),
-			("non_cash_received", _("Non-Cash Payments"), "Green"),
-			("custodial_reapplied", _("Custodial Reapplication"), "Blue"),
+			("bank_deposit_received", _("Bank Deposit Applied"), "Blue"),
+			("card_received", _("Card (POS)"), "Blue"),
+			("available_credit_applied", _("Available Credit Applied"), "Purple"),
 			("change_returned", _("Change Returned"), "Orange"),
 			("advance_applied_total", _("Prior Advances Applied"), "Blue"),
-			("available_credit_applied", _("Available Credit Applied"), "Blue"),
 			("new_advances_received", _("New Advances / Retained Surplus"), "Purple"),
 			("refinancing_operation_amount", _("Refinancing Operations"), "Orange"),
 			("total_settled", _("Total Economic Settled"), "Green"),

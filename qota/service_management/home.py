@@ -6,7 +6,7 @@
 import frappe
 from frappe.query_builder.functions import Count
 
-from qota.billing.home import get_pending_readings
+from qota.billing.doctype.meter_reading.meter_reading import count_pending_periodic_readings
 from qota.common.home import can_read_fields, count_rows, read_rows
 
 
@@ -40,20 +40,13 @@ def get_home():
 				if all(row.service_type in types for row in active):
 					distribution = sorted([(types[row.service_type], row.count) for row in active])
 
-	doctype = "Service Status Cycle"
-	if can_read_fields(doctype, ("docstatus", "status")):
-		scope = frappe.get_list(doctype, fields=["name", "status"], filters={"docstatus": 1,
-			"status": ["in", ["Suspension Scheduled", "Pending Reconnection Payment", "Reconnection Scheduled"]]},
-			run=False, order_by=None).as_("operations")
-		rows = frappe.qb.from_(scope).select(scope.status, Count(scope.name)).groupby(scope.status).run()
-		counts = dict(rows)
-		metrics["suspensions"] = counts.get("Suspension Scheduled", 0)
-		metrics["reconnections"] = counts.get("Pending Reconnection Payment", 0) + counts.get("Reconnection Scheduled", 0)
+	from qota.service_management.doctype.service_status_cycle.service_status_cycle import get_pending_operation_counts
 
+	metrics.update(get_pending_operation_counts())
 	return {"metrics": metrics, "distribution": distribution}
 
 
 @frappe.whitelist(methods=["GET"])
 @frappe.read_only()
 def get_home_readings():
-	return get_pending_readings()
+	return count_pending_periodic_readings()

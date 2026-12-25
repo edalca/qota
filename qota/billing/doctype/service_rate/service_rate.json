@@ -1,6 +1,6 @@
 {
  "actions": [],
- "allow_rename": 1,
+ "allow_rename": 0,
  "autoname": "SVT-.YY.###",
  "creation": "2026-01-27 11:01:47.702530",
  "doctype": "DocType",

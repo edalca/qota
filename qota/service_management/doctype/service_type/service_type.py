@@ -10,18 +10,34 @@ from decimal import Decimal
 
 import frappe
 from frappe import _
-from frappe.model.document import Document
 from frappe.utils import add_days, cint, flt, getdate, now_datetime, today
 
-from qota.common.money import get_currency_quantum, to_decimal
+from qota.billing.doctype.billing_settings.billing_settings import get_currency_quantum
+from qota.billing.doctype.billing_year.billing_year import lock_calendar, validate_open_service_interval
+from qota.common.money import to_decimal
+from qota.common.transactions import DocumentWithProtectedChildren, validate_child_row_provenance
+from qota.service_management.doctype.service_type_policy_revision.service_type_policy_revision import (
+	LATE_PAYMENT_POLICY_FIELDS,
+	reason_rows,
+	MissingPolicyRevision,
+	SERVICE_OPERATION_POLICY_FIELDS,
+	create_initial_revision,
+	find_effective_policy_revision,
+	get_effective_policy_revision,
+	list_policy_revisions,
+	publish_policy_revision,
+	resolve_revision_plan,
+)
+from qota.service_management.doctype.suspension_reason.suspension_reason import available_reason
 from qota.service_management.service_policy_weekdays import (
 	WEEKDAY_POLICY_FIELDS,
-	attach_policy_weekdays,
 	sort_weekday_children,
 	weekday_names,
 	weekday_rows,
 )
 
+
+_POLICY_SYNC = object()
 
 THRESHOLD_POLICIES = (
 	"Minimum Days Threshold",
@@ -40,39 +56,7 @@ MODALITY_OPTIONS = {
 	"Both": ("Flat Rate", "Metered"),
 }
 
-SUSPENSION_REASON_MAP = {
-	"Arrears": ("allow_suspension_for_arrears", "allow_suspension_for_refinancing_arrears"),
-	"Subscriber Request": ("allow_suspension_on_request",),
-	"Infraction": ("allow_suspension_for_infraction",),
-	"By Fine": ("allow_suspension_for_infraction",),
-}
-
-SERVICE_OPERATION_POLICY_FIELDS = (
-	"is_suspendable",
-	"allow_suspension_for_arrears",
-	"allow_suspension_for_refinancing_arrears",
-	"allow_suspension_on_request",
-	"allow_suspension_for_infraction",
-	"requires_technical_cut",
-	"requires_technical_reconnection",
-	"min_overdue_monthly_count",
-	"min_overdue_monthly_amount",
-	"min_overdue_refinancing_count",
-	"min_overdue_refinancing_amount",
-	"grace_period_days",
-	"min_suspension_notice_days",
-	*WEEKDAY_POLICY_FIELDS,
-)
-
 LATE_PAYMENT_CALCULATION_METHODS = ("Daily Fixed Amount", "Daily Percentage")
-
-LATE_PAYMENT_POLICY_FIELDS = (
-	"enable_late_payment_charges",
-	"late_payment_grace_days",
-	"late_payment_max_days",
-	"late_payment_calculation_method",
-	"late_payment_charge_type",
-)
 
 _REVISION_CONTROLLED_FIELDS = (
 	"policy_effective_from",
@@ -143,10 +127,9 @@ def validate_service_operation_policy_values(values: dict) -> dict:
 	if not is_suspendable:
 		return {
 			"is_suspendable": 0,
+			"allowed_reasons": [],
 			"allow_suspension_for_arrears": 0,
 			"allow_suspension_for_refinancing_arrears": 0,
-			"allow_suspension_on_request": 0,
-			"allow_suspension_for_infraction": 0,
 			"requires_technical_cut": 0,
 			"requires_technical_reconnection": 0,
 			"min_overdue_monthly_count": 0,
@@ -160,9 +143,8 @@ def validate_service_operation_policy_values(values: dict) -> dict:
 
 	m_arr = cint(values.get("allow_suspension_for_arrears"))
 	r_arr = cint(values.get("allow_suspension_for_refinancing_arrears"))
-	on_req = cint(values.get("allow_suspension_on_request"))
-	on_inf = cint(values.get("allow_suspension_for_infraction"))
-	if not any((m_arr, r_arr, on_req, on_inf)):
+	reasons = reason_rows(values.get("allowed_reasons"))
+	if not any((m_arr, r_arr, reasons)):
 		frappe.throw(_("Suspendable services must allow at least one suspension reason."))
 
 	quantum, _prec = get_currency_quantum()
@@ -198,10 +180,9 @@ def validate_service_operation_policy_values(values: dict) -> dict:
 
 	return {
 		"is_suspendable": 1,
+		"allowed_reasons": reasons,
 		"allow_suspension_for_arrears": m_arr,
 		"allow_suspension_for_refinancing_arrears": r_arr,
-		"allow_suspension_on_request": on_req,
-		"allow_suspension_for_infraction": on_inf,
 		"requires_technical_cut": cint(values.get("requires_technical_cut")),
 		"requires_technical_reconnection": cint(values.get("requires_technical_reconnection")),
 		"min_overdue_monthly_count": m_count if m_arr else 0,
@@ -233,66 +214,7 @@ def validate_policy_values(
 	return cint(allow_discounts), incomplete_period_policy, threshold
 
 
-def resolve_revision_plan(
-	active_revisions: list[dict],
-	new_from: datetime.date,
-	*,
-	allow_historical: bool = False,
-) -> dict:
-	"""Pure interval-resolution plan for adding an effective-dated policy revision.
-
-	Ordinary revisions (allow_historical=False) must be strictly ascending relative to the
-	latest confirmed revision (including future-scheduled revisions) and cannot reuse an
-	existing Effective From date. Controlled historical corrections pass allow_historical=True.
-	"""
-	ordered = sorted(active_revisions, key=lambda r: (getdate(r["effective_from"]), cint(r["revision_number"])))
-	if not allow_historical and ordered:
-		for rev in ordered:
-			if getdate(rev["effective_from"]) == new_from:
-				frappe.throw(
-					_("Ordinary policy revisions cannot replace an existing revision with Effective From {0}.").format(
-						new_from
-					)
-				)
-		latest = ordered[-1]
-		latest_from = getdate(latest["effective_from"])
-		if new_from <= latest_from:
-			frappe.throw(
-				_(
-					"Ordinary policy revisions must start strictly after the latest confirmed revision ({0})."
-				).format(latest_from)
-			)
-
-	for rev in ordered:
-		rev_from = getdate(rev["effective_from"])
-		rev_to = getdate(rev["effective_to"]) if rev.get("effective_to") else None
-		if rev_from == new_from:
-			return {
-				"action": "supersede_same_start",
-				"target": rev,
-				"new_from": new_from,
-				"new_to": rev_to,
-			}
-		if rev_from < new_from and (rev_to is None or new_from <= rev_to):
-			return {
-				"action": "split_interval",
-				"target": rev,
-				"target_new_to": add_days(new_from, -1),
-				"new_from": new_from,
-				"new_to": rev_to,
-			}
-
-	later = [rev for rev in ordered if getdate(rev["effective_from"]) > new_from]
-	next_rev = later[0] if later else None
-	return {
-		"action": "insert_before_or_gap",
-		"target": None,
-		"new_from": new_from,
-		"new_to": add_days(getdate(next_rev["effective_from"]), -1) if next_rev else None,
-	}
-
-
-class ServiceType(Document):
+class ServiceType(DocumentWithProtectedChildren):
 	"""Configurable service type catalog governing billing and operational policies."""
 
 	# begin: auto-generated types
@@ -306,9 +228,7 @@ class ServiceType(Document):
 
 		allow_discounts: DF.Check
 		allow_suspension_for_arrears: DF.Check
-		allow_suspension_for_infraction: DF.Check
 		allow_suspension_for_refinancing_arrears: DF.Check
-		allow_suspension_on_request: DF.Check
 		allowed_billing_modalities: DF.Literal["Flat Rate Only", "Metered Only", "Both"]
 		allowed_reconnection_weekdays: DF.TableMultiSelect[ServicePolicyWeekday]
 		allowed_suspension_weekdays: DF.TableMultiSelect[ServicePolicyWeekday]
@@ -325,9 +245,6 @@ class ServiceType(Document):
 		min_overdue_refinancing_count: DF.Int
 		min_suspension_notice_days: DF.Int
 		policy_effective_from: DF.Date
-		reconnection_charge_on_arrears: DF.Check
-		reconnection_charge_on_infraction: DF.Check
-		reconnection_charge_on_request: DF.Check
 		requires_connection_charge: DF.Check
 		requires_technical_cut: DF.Check
 		requires_technical_reconnection: DF.Check
@@ -335,6 +252,11 @@ class ServiceType(Document):
 	# end: auto-generated types
 
 	def validate(self):
+		validate_child_row_provenance(self, 'allowed_reasons', 'Service Policy Reason', frozen=False)
+		validate_child_row_provenance(self, 'allowed_suspension_weekdays', 'Service Policy Weekday', frozen=False)
+		validate_child_row_provenance(self, 'allowed_reconnection_weekdays', 'Service Policy Weekday', frozen=False)
+		for wf in WEEKDAY_POLICY_FIELDS:
+			validate_child_row_provenance(self, wf, "Service Policy Weekday", frozen=False)
 		self.normalize_and_validate_name()
 		self.validate_policy_fields()
 		self.validate_operational_policies()
@@ -379,6 +301,8 @@ class ServiceType(Document):
 			{field: self.get(field) for field in SERVICE_OPERATION_POLICY_FIELDS}
 		)
 		for field, val in operation_policy.items():
+			if field == "allowed_reasons" and val:
+				continue
 			if field not in WEEKDAY_POLICY_FIELDS:
 				self.set(field, val)
 		sort_weekday_children(self)
@@ -389,25 +313,12 @@ class ServiceType(Document):
 		for field, val in late_cfg.items():
 			self.set(field, val)
 
-		if not cint(self.is_suspendable):
-			self.reconnection_charge_on_arrears = 0
-			self.reconnection_charge_on_infraction = 0
-			self.reconnection_charge_on_request = 0
-			return
-
-		if not cint(self.allow_suspension_for_arrears) and not cint(self.allow_suspension_for_refinancing_arrears):
-			self.reconnection_charge_on_arrears = 0
-		if not cint(self.allow_suspension_for_infraction):
-			self.reconnection_charge_on_infraction = 0
-		if not cint(self.allow_suspension_on_request):
-			self.reconnection_charge_on_request = 0
-
 	def guard_existing_document(self):
 		if self.is_new():
 			return
 
 		previous = frappe.get_doc("Service Type", self.name)
-		if not self.flags.get("_recording_policy_revision"):
+		if self.flags.get("_recording_policy_revision") is not _POLICY_SYNC:
 			for field in _REVISION_CONTROLLED_FIELDS:
 				prev_val = previous.get(field)
 				curr_val = self.get(field)
@@ -420,8 +331,6 @@ class ServiceType(Document):
 					"is_suspendable",
 					"allow_suspension_for_arrears",
 					"allow_suspension_for_refinancing_arrears",
-					"allow_suspension_on_request",
-					"allow_suspension_for_infraction",
 					"requires_technical_cut",
 					"requires_technical_reconnection",
 					"min_overdue_monthly_count",
@@ -440,6 +349,9 @@ class ServiceType(Document):
 				elif field in ("min_overdue_monthly_amount", "min_overdue_refinancing_amount"):
 					prev_val = flt(prev_val)
 					curr_val = flt(curr_val)
+				elif field == "allowed_reasons":
+					prev_val = reason_rows(prev_val)
+					curr_val = reason_rows(curr_val)
 				elif field in WEEKDAY_POLICY_FIELDS:
 					prev_val = weekday_names(prev_val)
 					curr_val = weekday_names(curr_val)
@@ -475,36 +387,17 @@ class ServiceType(Document):
 		self._create_initial_revision()
 
 	def _create_initial_revision(self):
-		if frappe.db.exists("Service Type Policy Revision", {"service_type": self.name}):
-			return
-
-		reason = (
-			self.flags.get("_initial_policy_reason")
-			or _("Initial service type policy")
+		reason = self.flags.get("_initial_policy_reason") or _("Initial service type policy")
+		create_initial_revision(
+			service_type=self.name,
+			effective_from=self.policy_effective_from,
+			allow_discounts=cint(self.allow_discounts),
+			incomplete_period_policy=self.incomplete_period_policy,
+			incomplete_period_threshold_days=cint(self.incomplete_period_threshold_days),
+			operation_values={field: self.get(field) for field in SERVICE_OPERATION_POLICY_FIELDS},
+			late_values={field: self.get(field) for field in LATE_PAYMENT_POLICY_FIELDS},
+			change_reason=reason,
 		)
-		rev = frappe.get_doc(
-			{
-				"doctype": "Service Type Policy Revision",
-				"service_type": self.name,
-				"revision_number": 1,
-				"status": "Active",
-				"effective_from": self.policy_effective_from,
-				"effective_to": None,
-				"allow_discounts": cint(self.allow_discounts),
-				"incomplete_period_policy": self.incomplete_period_policy,
-				"incomplete_period_threshold_days": cint(self.incomplete_period_threshold_days),
-				**{
-					field: weekday_rows(self.get(field)) if field in WEEKDAY_POLICY_FIELDS else self.get(field)
-					for field in SERVICE_OPERATION_POLICY_FIELDS
-				},
-				**{field: self.get(field) for field in LATE_PAYMENT_POLICY_FIELDS},
-				"recorded_by": frappe.session.user,
-				"recorded_at": now_datetime(),
-				"change_reason": reason,
-			}
-		)
-		rev.flags._authorized_policy_revision = True
-		rev.insert(ignore_permissions=True)
 
 	def on_trash(self):
 		for doctype in ("Service Category Member", "Contract Service", "Service Type Policy Revision"):
@@ -518,65 +411,24 @@ class ServiceType(Document):
 	def allows_modality(self, billing_basis: str) -> bool:
 		return billing_basis in MODALITY_OPTIONS.get(self.allowed_billing_modalities, ())
 
-	def allows_suspension_reason(self, reason: str) -> bool:
-		if not cint(self.is_suspendable):
-			return False
-		fieldnames = SUSPENSION_REASON_MAP.get(reason, ())
-		return any(cint(self.get(fn)) for fn in fieldnames)
+	def allows_suspension_reason(self, reason: str, effective_date=None, administrative_reason=None) -> bool:
+		policy = get_effective_policy_revision(self.name, effective_date or today())
+		return permits_suspension(policy, reason, administrative_reason)
 
 
-class MissingPolicyRevision(frappe.ValidationError):
-	pass
-
-
-def get_effective_policy_revision(service_type: str, target_date: str | datetime.date) -> dict:
-	"""Resolve a policy for use, reporting an explicit incident when its date is uncovered."""
-	if not service_type or not target_date:
-		frappe.throw(_("A service type and effective date are required to resolve a policy revision."))
-	revision = _find_effective_policy_revision(service_type, target_date)
-	if not revision:
-		frappe.throw(
-			_("No effective policy revision for Service Type {0} on {1}.").format(service_type, target_date),
-			MissingPolicyRevision,
-		)
-	return revision
-
-
-def _find_effective_policy_revision(service_type: str, target_date: str | datetime.date) -> dict | None:
-	d = getdate(target_date)
-	rows = frappe.db.sql(
-		"""
-		SELECT
-			name, service_type, revision_number, status,
-			effective_from, effective_to,
-			allow_discounts, incomplete_period_policy, incomplete_period_threshold_days,
-			is_suspendable, allow_suspension_for_arrears, allow_suspension_for_refinancing_arrears,
-			allow_suspension_on_request, allow_suspension_for_infraction,
-			requires_technical_cut, requires_technical_reconnection,
-			min_overdue_monthly_count, min_overdue_monthly_amount,
-			min_overdue_refinancing_count, min_overdue_refinancing_amount,
-			grace_period_days, min_suspension_notice_days,
-			enable_late_payment_charges, late_payment_grace_days, late_payment_max_days,
-			late_payment_calculation_method, late_payment_charge_type,
-			supersedes_revision, superseded_by, recorded_by, recorded_at, change_reason
-		FROM `tabService Type Policy Revision`
-		WHERE service_type = %s
-		  AND status = 'Active'
-		  AND effective_from <= %s
-		  AND (effective_to IS NULL OR effective_to >= %s)
-		ORDER BY effective_from DESC, revision_number DESC
-		""",
-		(service_type, d, d),
-		as_dict=True,
+def permits_suspension(policy, reason, administrative_reason=None, *, lock=False):
+	"""Check permission under a specific revision, independently of debt attribution."""
+	if not cint(policy.get("is_suspendable")):
+		return False
+	if reason == "Arrears":
+		return not administrative_reason and any(cint(policy.get(field)) for field in (
+			"allow_suspension_for_arrears", "allow_suspension_for_refinancing_arrears"
+		))
+	return bool(
+		reason == "Administrative" and administrative_reason
+		and {"administrative_reason": administrative_reason} in policy.get("allowed_reasons", [])
+		and available_reason(administrative_reason, lock=lock)
 	)
-	if len(rows) > 1:
-		frappe.throw(
-			_("Ambiguous overlapping policy revisions found for Service Type {0} on {1}.").format(
-				service_type, d
-			)
-		)
-	attach_policy_weekdays(rows)
-	return rows[0] if rows else None
 
 
 @frappe.whitelist(methods=["GET"])
@@ -585,30 +437,7 @@ def get_policy_revisions(service_type: str) -> list[dict]:
 	doc = frappe.get_doc("Service Type", service_type)
 	doc.check_permission("read")
 	frappe.has_permission("Service Type Policy Revision", "read", throw=True)
-	revisions = frappe.get_all(
-		"Service Type Policy Revision",
-		filters={"service_type": doc.name},
-		fields=[
-			"name",
-			"revision_number",
-			"status",
-			"effective_from",
-			"effective_to",
-			"allow_discounts",
-			"incomplete_period_policy",
-			"incomplete_period_threshold_days",
-			*(field for field in SERVICE_OPERATION_POLICY_FIELDS if field not in WEEKDAY_POLICY_FIELDS),
-			*LATE_PAYMENT_POLICY_FIELDS,
-			"supersedes_revision",
-			"superseded_by",
-			"recorded_by",
-			"recorded_at",
-			"change_reason",
-		],
-		order_by="revision_number desc",
-	)
-	attach_policy_weekdays(revisions)
-	return revisions
+	return list_policy_revisions(doc.name)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -624,12 +453,12 @@ def record_policy_revision(
 	"""Atomically record a strictly ascending ordinary policy revision for a Service Type."""
 	doc = frappe.get_doc("Service Type", service_type)
 	doc.check_permission("write")
-	for field in WEEKDAY_POLICY_FIELDS:
+	for field in (*WEEKDAY_POLICY_FIELDS, "allowed_reasons"):
 		if isinstance(operation_policies.get(field), str):
 			try:
 				operation_policies[field] = json.loads(operation_policies[field])
 			except json.JSONDecodeError:
-				frappe.throw(_("Select weekdays from the weekday catalog."))
+				frappe.throw(_("Select valid policy entries."))
 	return _record_policy_revision_internal(
 		doc,
 		effective_from=effective_from,
@@ -721,6 +550,7 @@ def _record_policy_revision_internal(
 	norm_discounts, norm_policy, norm_threshold = validate_policy_values(
 		allow_discounts, incomplete_period_policy, incomplete_period_threshold_days
 	)
+	lock_calendar()
 	# Acquire lock on parent Service Type and existing revisions in canonical order
 	locked_st = frappe.db.sql(
 		"SELECT name FROM `tabService Type` WHERE name = %s FOR UPDATE",
@@ -730,11 +560,12 @@ def _record_policy_revision_internal(
 		frappe.throw(_("Service Type {0} not found.").format(doc.name))
 
 	doc = frappe.get_doc("Service Type", doc.name, for_update=True)
+	prior = find_effective_policy_revision(doc.name, new_from) or doc
 	merged_operation_policy = {
 		field: (
 			operation_policies[field]
 			if operation_policies and field in operation_policies and operation_policies[field] is not None
-			else doc.get(field)
+			else prior.get(field)
 		)
 		for field in SERVICE_OPERATION_POLICY_FIELDS
 	}
@@ -743,134 +574,43 @@ def _record_policy_revision_internal(
 		field: (
 			operation_policies[field]
 			if operation_policies and field in operation_policies and operation_policies[field] is not None
-			else doc.get(field)
+			else prior.get(field)
 		)
 		for field in LATE_PAYMENT_POLICY_FIELDS
 	}
 	norm_late = validate_late_payment_policy_values(merged_late)
 
-	all_revisions = frappe.db.sql(
-		"""
-		SELECT
-			name, revision_number, status, effective_from, effective_to,
-			allow_discounts, incomplete_period_policy, incomplete_period_threshold_days,
-			is_suspendable, allow_suspension_for_arrears, allow_suspension_for_refinancing_arrears,
-			allow_suspension_on_request, allow_suspension_for_infraction,
-			requires_technical_cut, requires_technical_reconnection,
-			min_overdue_monthly_count, min_overdue_monthly_amount,
-			min_overdue_refinancing_count, min_overdue_refinancing_amount,
-			grace_period_days, min_suspension_notice_days,
-			enable_late_payment_charges, late_payment_grace_days, late_payment_max_days,
-			late_payment_calculation_method, late_payment_charge_type
-		FROM `tabService Type Policy Revision`
-		WHERE service_type = %s
-		ORDER BY revision_number ASC
-		FOR UPDATE
-		""",
-		(doc.name,),
-		as_dict=True,
+	def _guard_billed(plan):
+		billing_changed = (
+			cint(prior.get("allow_discounts")) != norm_discounts
+			or prior.get("incomplete_period_policy") != norm_policy
+			or cint(prior.get("incomplete_period_threshold_days")) != norm_threshold
+			or any((prior.get(k) or "") != (v or "") for k, v in norm_late.items())
+		)
+		if billing_changed or plan["target"] is None:
+			validate_open_service_interval(new_from, plan["new_to"])
+		if billing_changed and not allow_historical:
+			_assert_no_billed_periods_on_or_after(doc.name, new_from)
+
+	new_rev = publish_policy_revision(
+		service_type=doc.name,
+		effective_from=new_from,
+		allow_discounts=norm_discounts,
+		incomplete_period_policy=norm_policy,
+		incomplete_period_threshold_days=norm_threshold,
+		operation_values=normalized_operation_policy,
+		late_values=norm_late,
+		change_reason=reason,
+		allow_historical=allow_historical,
+		pre_insert_guard=_guard_billed,
 	)
-
-	active_revisions = [r for r in all_revisions if r.status == "Active"]
-	plan = resolve_revision_plan(active_revisions, new_from, allow_historical=allow_historical)
-	if not allow_historical:
-		_assert_no_billed_periods_on_or_after(doc.name, new_from)
-
-	if plan["action"] == "supersede_same_start":
-		target = plan["target"]
-		attach_policy_weekdays([target])
-		same_billing = (
-			cint(target.allow_discounts) == norm_discounts
-			and target.incomplete_period_policy == norm_policy
-			and cint(target.incomplete_period_threshold_days) == norm_threshold
-		)
-		same_operation_policy = all(
-			(
-				weekday_names(target[field]) == weekday_names(value)
-				if field in WEEKDAY_POLICY_FIELDS
-				else flt(target.get(field)) == flt(value)
-			)
-			for field, value in normalized_operation_policy.items()
-		)
-		same_late = all(
-			(
-				cint(target.get(field)) == cint(value)
-				if field in ("enable_late_payment_charges", "late_payment_grace_days", "late_payment_max_days")
-				else (target.get(field) or "") == (value or "")
-			)
-			for field, value in norm_late.items()
-		)
-		if same_billing and same_operation_policy and same_late:
-			frappe.throw(
-				_("Policy revision {0} already has identical policy values for effective date {1}.").format(
-					target.name, new_from
-				)
-			)
-
-	next_num = max((cint(r.revision_number) for r in all_revisions), default=0) + 1
-	new_rev = frappe.get_doc(
-		{
-			"doctype": "Service Type Policy Revision",
-			"service_type": doc.name,
-			"revision_number": next_num,
-			"status": "Active",
-			"effective_from": new_from,
-			"effective_to": plan["new_to"],
-			"allow_discounts": norm_discounts,
-			"incomplete_period_policy": norm_policy,
-			"incomplete_period_threshold_days": norm_threshold,
-			**normalized_operation_policy,
-			**norm_late,
-			"supersedes_revision": plan["target"]["name"]
-			if plan["action"] == "supersede_same_start"
-			else None,
-			"recorded_by": frappe.session.user,
-			"recorded_at": now_datetime(),
-			"change_reason": reason,
-		}
-	)
-	new_rev.flags._authorized_policy_revision = True
-	new_rev.insert(ignore_permissions=True)
-
-	if plan["action"] == "supersede_same_start":
-		target_doc = frappe.get_doc("Service Type Policy Revision", plan["target"]["name"])
-		target_doc.status = "Superseded"
-		target_doc.superseded_by = new_rev.name
-		target_doc.flags._authorized_policy_revision = True
-		target_doc.save(ignore_permissions=True)
-	elif plan["action"] == "split_interval":
-		target_doc = frappe.get_doc("Service Type Policy Revision", plan["target"]["name"])
-		target_doc.effective_to = plan["target_new_to"]
-		target_doc.flags._authorized_policy_revision = True
-		target_doc.save(ignore_permissions=True)
-
-	_assert_no_active_overlaps(doc.name)
 	_sync_service_type_current_policy_snapshot(doc.name)
-
-	return new_rev.as_dict()
-
-
-def _assert_no_active_overlaps(service_type: str) -> None:
-	active = frappe.get_all(
-		"Service Type Policy Revision",
-		filters={"service_type": service_type, "status": "Active"},
-		fields=["name", "effective_from", "effective_to"],
-		order_by="effective_from asc, revision_number asc",
-	)
-	for i in range(len(active) - 1):
-		curr_to = getdate(active[i].effective_to) if active[i].effective_to else None
-		next_from = getdate(active[i + 1].effective_from)
-		if curr_to is None or curr_to >= next_from:
-			frappe.throw(
-				_("Overlapping policy revision intervals detected between {0} and {1}.").format(
-					active[i].name, active[i + 1].name
-				)
-			)
+	return new_rev
 
 
 def _sync_service_type_current_policy_snapshot(service_type: str) -> None:
-	"""Sync the current-date effective revision snapshot onto Service Type and legacy categories."""
-	effective = _find_effective_policy_revision(service_type, today())
+	"""Sync the current-date effective revision snapshot onto Service Type."""
+	effective = find_effective_policy_revision(service_type, today())
 	if not effective:
 		return
 
@@ -880,10 +620,12 @@ def _sync_service_type_current_policy_snapshot(service_type: str) -> None:
 	st_doc.incomplete_period_threshold_days = cint(effective["incomplete_period_threshold_days"])
 	for field in SERVICE_OPERATION_POLICY_FIELDS:
 		value = effective[field]
+		if field == "allowed_reasons" and reason_rows(st_doc.get(field)) == value:
+			continue
 		if field in WEEKDAY_POLICY_FIELDS and weekday_names(st_doc.get(field)) == weekday_names(value):
 			continue
 		st_doc.set(field, value)
 	for field in LATE_PAYMENT_POLICY_FIELDS:
 		st_doc.set(field, effective.get(field))
-	st_doc.flags._recording_policy_revision = True
+	st_doc.flags._recording_policy_revision = _POLICY_SYNC
 	st_doc.save(ignore_permissions=True)

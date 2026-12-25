@@ -14,6 +14,7 @@ from unittest.mock import patch
 import uuid
 
 import frappe
+from frappe.model.document import Document
 from frappe.utils import add_days, flt, getdate
 
 from qota.billing.doctype.service_charge.service_charge import (
@@ -53,7 +54,9 @@ from qota.common.events import (
 	register_domain_event_subscriber,
 	unregister_domain_event_subscriber,
 )
-from qota.service_management.contract_closure import evaluate_contract_closure
+from qota.service_management.doctype.service_contract.service_contract import (
+	evaluate_contract_closure,
+)
 from qota.service_management.doctype.contract_service.contract_service import activate_service, update_pending_service
 from qota.service_management.doctype.service_status_cycle.service_status_cycle import (
 	evaluate_service_suspension_eligibility,
@@ -155,7 +158,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		self.assertEqual(issued["amount"], 111)
 		frappe.db.savepoint("reject_cancel_with_later_installment")
 		with self.assertRaises(frappe.ValidationError):
-			cancel_payment_receipt_with_reason(receipt.name, "Review cancellation dependency")
+			cancel_payment_receipt_with_reason(receipt.name, "Review cancellation dependency", request_id=frappe.generate_hash(length=24))
 		frappe.db.rollback(save_point="reject_cancel_with_later_installment")
 		self.assertEqual(frappe.db.get_value("Payment Receipt", receipt.name, "docstatus"), 1)
 		self.assertEqual(frappe.db.get_value("Debt Ledger Entry", debt_name, "paid_amount"), 106)
@@ -239,11 +242,13 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 			"payment_items": [{"debt_ledger_entry": debt, "amount": 120}],
 		}).insert().submit()
 		# Historical payment made wholly using advances.
-		receipt.db_set({
+		frappe.db.set_value("Payment Receipt", receipt.name, {
 			"net_cash_retained": 0, "cash_portion_total": 0, "advance_applied_total": 120,
 			"settlement_snapshot": None,
 		})
-		receipt.payment_items[0].db_set({"advance_portion": 120, "cash_portion": 0})
+		frappe.db.set_value(
+			"Payment Receipt Item", receipt.payment_items[0].name, {"advance_portion": 120, "cash_portion": 0}
+		)
 		frappe.db.set_value("Debt Ledger Entry", debt, {"paid_amount": 0, "advance_applied_amount": 120})
 		with self.assertRaises(frappe.ValidationError):
 			frappe.get_doc({
@@ -433,8 +438,6 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 			"is_suspendable": 1,
 			"allow_suspension_for_arrears": 1,
 			"allow_suspension_for_refinancing_arrears": 1,
-			"allow_suspension_on_request": 1,
-			"allow_suspension_for_infraction": 1,
 			"min_overdue_monthly_count": 2,
 			"min_overdue_monthly_amount": 0,
 			"min_overdue_refinancing_count": 1,
@@ -447,9 +450,6 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 			"requires_technical_reconnection": 1,
 			"allows_fines": 1,
 			"requires_connection_charge": 0,
-			"reconnection_charge_on_arrears": 1,
-			"reconnection_charge_on_infraction": 1,
-			"reconnection_charge_on_request": 0,
 			"enable_late_payment_charges": 0,
 		}
 		payload.update(overrides)
@@ -736,7 +736,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		self.assertEqual(frappe.db.get_value("Debt Ledger Entry", dle3, "outstanding_amount"), 100)
 
 		# 6. Reversible cancellation with reason restores DLE and reverses the explicit deposit
-		cancel_payment_receipt_with_reason(pr2.name, "Cashier correction before close")
+		cancel_payment_receipt_with_reason(pr2.name, "Cashier correction before close", request_id=frappe.generate_hash(length=24))
 		self.assertEqual(flt(frappe.db.get_value("Debt Ledger Entry", dle2, "outstanding_amount")), 100.0)
 		self.assertEqual(get_contract_advance_balance(c.name), Decimal("0.00"))
 
@@ -823,7 +823,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		with self.assertRaisesRegex(frappe.ValidationError, "consumed"):
 			conversion.cancel()
 		frappe.db.rollback(save_point="cancel_consumed_conversion")
-		cancel_payment_receipt_with_reason(apply_receipt.name, "Restore the lot")
+		cancel_payment_receipt_with_reason(apply_receipt.name, "Restore the lot", request_id=frappe.generate_hash(length=24))
 		self.assertEqual(get_contract_available_credit_balance(c1.name), 50)
 		frappe.get_doc("Advance Operation", conversion.name).cancel()
 		self.assertEqual(get_contract_advance_balance(c1.name), 140)
@@ -945,7 +945,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 			if row["name"] == receipt.name)
 		self.assertEqual((report_row["net_cash_received"], report_row["available_credit_applied"],
 			report_row["total_settled"], report_row["new_advances_received"]), (165, 35, 100, 100))
-		cancel_payment_receipt_with_reason(receipt.name, "Restore the submitted split")
+		cancel_payment_receipt_with_reason(receipt.name, "Restore the submitted split", request_id=frappe.generate_hash(length=24))
 		self.assertEqual((get_contract_advance_balance(contract.name),
 			get_contract_available_credit_balance(contract.name)), (0, 100))
 
@@ -1017,7 +1017,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 			"allocations": [{"debt_ledger_entry": debt, "applied_amount": 30}],
 		})
 		legacy.db_insert()
-		legacy.allocations[0].db_insert()
+		Document.db_insert(legacy.allocations[0])
 		frappe.get_doc({
 			"doctype": "Advance Ledger Entry", "name": f"OLD-DEBIT-{self.tag}",
 			"service_contract": contract.name, "subscriber": contract.subscriber,
@@ -1390,7 +1390,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		self.assertGreaterEqual(len(ref.revisions), 4)
 
 		# Reversing early settlement restores Active status & unissued principal!
-		cancel_payment_receipt_with_reason(pr_settle.name, "Subscriber reversed settlement")
+		cancel_payment_receipt_with_reason(pr_settle.name, "Subscriber reversed settlement", request_id=frappe.generate_hash(length=24))
 		self.assertEqual(get_contract_available_credit_balance(c.name),
 			before_reversal + Decimal(str(pr_settle.refinancing_credit_applied)))
 		ref.reload()
@@ -1522,13 +1522,12 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 	# ------------------------------------------------------------------
 	def test_08_suspensions_reconnections_closure_events_rbac_and_xss(self):
 		reconn_type = get_native_charge_type("Reconnection")
-		self._make_charge_rate(reconn_type, 250, scope="General", suspension_reason="Arrears", effective_from="2026-01-01")
 		st = self._make_service_type(
 			"GovInt",
 			min_overdue_monthly_count=1,
 			grace_period_days=0,
-			reconnection_charge_on_arrears=1,
 		)
+		self._make_charge_rate(reconn_type, 250, scope="Service Type", service_type=st.name, suspension_reason="Arrears", effective_from="2026-01-01")
 		cat = self._make_category("GovInt", st.name)
 		self._make_recurring_rate(st.name, cat.name, 100)
 		c = self._make_contract(cat.name)
@@ -1624,7 +1623,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		auditor = self._make_user(["Auditor"])
 		frappe.set_user(auditor)
 		with self.assertRaises(frappe.PermissionError):
-			cancel_payment_receipt_with_reason(pr_dp.name, "Unauthorized")
+			cancel_payment_receipt_with_reason(pr_dp.name, "Unauthorized", request_id=frappe.generate_hash(length=24))
 		with self.assertRaises(frappe.PermissionError):
 			generate_due_installments(as_of_date="2026-03-16", refinancing_name=ref.name)
 		frappe.set_user("Administrator")
@@ -1792,11 +1791,21 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 
 		# Blocking cancellation while active Adjustment exists
 		with self.assertRaises(frappe.ValidationError):
-			cancel_payment_receipt_with_reason(pr.name, "Should block while adjustment active")
+			cancel_payment_receipt_with_reason(pr.name, "Should block while adjustment active", request_id=frappe.generate_hash(length=24))
 
-		# Cancelling adjustment deletes Payment Difference DLE cleanly
+		# Cancelling adjustment causally voids Payment Difference DLE while preserving history
 		adj.cancel()
-		self.assertFalse(frappe.db.exists("Debt Ledger Entry", adj.generated_dle))
+		voided_dle = frappe.db.get_value(
+			"Debt Ledger Entry",
+			adj.generated_dle,
+			["docstatus", "status", "outstanding_amount", "voided_by_doctype", "voided_by_name"],
+			as_dict=True,
+		)
+		self.assertEqual(voided_dle.docstatus, 2)
+		self.assertEqual(voided_dle.status, "Cancelled")
+		self.assertEqual(flt(voided_dle.outstanding_amount), 0.0)
+		self.assertEqual(voided_dle.voided_by_doctype, "Payment Receipt Adjustment")
+		self.assertEqual(voided_dle.voided_by_name, adj.name)
 
 		# 3. Legitimate Overpayment credits Advance Ledger Entry
 		adj_over = frappe.get_doc(
@@ -1862,7 +1871,7 @@ class PaymentsAdvancesRefinancingDatabaseTests(unittest.TestCase):
 		self.assertEqual(flt(frappe.db.get_value("Debt Ledger Entry", dle_fine, "outstanding_amount")), 40.0)
 
 		# Reversing restores 60 credit and 100 fine
-		cancel_payment_receipt_with_reason(pr_fine.name, "Restore credit for monthly bill check")
+		cancel_payment_receipt_with_reason(pr_fine.name, "Restore credit for monthly bill check", request_id=frappe.generate_hash(length=24))
 		self.assertEqual(get_contract_available_credit_balance(c.name), Decimal("60.00"))
 		self.assertEqual(flt(frappe.db.get_value("Debt Ledger Entry", dle_fine, "outstanding_amount")), 100.0)
 

@@ -1,33 +1,20 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
-from decimal import Decimal
+from collections import Counter
 
 import frappe
 from frappe import _
-from frappe.utils import flt
 
-from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
-	get_monthly_bill_obligations,
-	get_operative_monthly_bill,
-)
-from qota.common.money import get_currency_quantum, to_decimal
-
-OPERATIONAL_STATUSES = (
-	"Suspension Scheduled",
-	"Suspension Executed",
-	"Pending Reconnection Payment",
-	"Reconnection Scheduled",
-	"Completed",
-	"Cancelled",
-	"Closed by Termination",
-)
+from qota.common.home import read_rows
+from qota.service_management.doctype.service_status_cycle.service_status_cycle import get_suspension_history
 
 
 def execute(filters=None):
 	columns = get_columns()
-	data = get_data(filters)
-	summary = get_report_summary(data)
+	cycles = get_suspension_history(filters)
+	data = get_data(cycles)
+	summary = get_report_summary(cycles)
 	return columns, data, None, None, summary
 
 
@@ -38,19 +25,19 @@ def get_columns():
 			"fieldname": "cycle",
 			"fieldtype": "Link",
 			"options": "Service Status Cycle",
-			"width": 150,
+			"width": 320,
 		},
 		{
 			"label": _("Subscriber Name"),
 			"fieldname": "full_name",
 			"fieldtype": "Data",
-			"width": 190,
+			"width": 285,
 		},
 		{
 			"label": _("Status"),
 			"fieldname": "status",
 			"fieldtype": "Data",
-			"width": 160,
+			"width": 260,
 		},
 		{
 			"label": _("Contract"),
@@ -64,14 +51,14 @@ def get_columns():
 			"fieldname": "contract_service",
 			"fieldtype": "Link",
 			"options": "Contract Service",
-			"width": 140,
+			"width": 175,
 		},
 		{
 			"label": _("Service Type"),
 			"fieldname": "service_type",
 			"fieldtype": "Link",
 			"options": "Service Type",
-			"width": 130,
+			"width": 180,
 		},
 		{
 			"label": _("Sector"),
@@ -92,10 +79,14 @@ def get_columns():
 			"width": 80,
 		},
 		{
-			"label": _("Suspension Reason"),
+			"label": _("Suspension Class"),
 			"fieldname": "suspension_reason",
 			"fieldtype": "Data",
 			"width": 150,
+		},
+		{
+			"label": _("Administrative Reason"), "fieldname": "administrative_reason",
+			"fieldtype": "Link", "options": "Suspension Reason", "width": 170,
 		},
 		{
 			"label": _("Scheduled Suspension"),
@@ -137,126 +128,39 @@ def _to_int(value):
 		return None
 
 
-def cycle_filters(status_filter, reason_filter, service_type_filter=None):
-	filters = {"docstatus": 1}
-	if status_filter == "Draft":
-		filters["docstatus"] = 0
-		filters["status"] = "Draft"
-	elif status_filter and status_filter != "All":
-		filters["status"] = status_filter
-	if reason_filter:
-		filters["suspension_reason"] = reason_filter
-	if service_type_filter:
-		filters["service_type"] = service_type_filter
-	return filters
-
-
-def get_data(filters):
-	filters = filters or {}
-	if not frappe.db.exists("DocType", "Service Status Cycle"):
-		return []
-
-	status_filter = filters.get("status") or "All"
-	reason_filter = filters.get("suspension_reason")
-	service_type_filter = filters.get("service_type")
-	premises_filter = filters.get("premises")
-
-	cycles = frappe.get_list(
-		"Service Status Cycle",
-		filters=cycle_filters(status_filter, reason_filter, service_type_filter),
-		fields=[
-			"name",
-			"full_name",
-			"service_contract",
-			"contract_service",
-			"service_type",
-			"premises",
-			"suspension_reason",
-			"status",
-			"scheduled_suspension_date",
-			"executed_suspension_date",
-			"reconnection_final_amount",
-			"reconnection_payment_status",
-			"executed_reconnection_date",
-			"reconnection_dle",
-		],
-		order_by="scheduled_suspension_date desc, creation desc",
-	)
-	if not cycles:
-		return []
-
-	premises_names = list({c.premises for c in cycles if c.premises})
+def get_data(cycles):
+	premises_names = sorted({c.premises for c in cycles if c.premises})
 	premises_map = {}
 	if premises_names:
-		for p in frappe.get_all(
-			"Premises",
-			filters={"name": ["in", premises_names]},
-			fields=["name", "sector", "block", "house_number"],
-		):
-			premises_map[p.name] = p
-
-	cycle_names = [c.name for c in cycles]
-	quantum, _prec = get_currency_quantum()
-	zero = Decimal("0").quantize(quantum)
-	captured_rows = frappe.db.sql(
-		"""
-		SELECT DISTINCT ob.parent AS cycle, dle.name, dle.entry_type, dle.reference_doctype,
-		                dle.reference_name, dle.monthly_bill, dle.is_independent_charge, dle.outstanding_amount
-		FROM `tabService Status Cycle Obligation` ob
-		INNER JOIN `tabDebt Ledger Entry` dle ON dle.name = ob.debt_ledger_entry
-		WHERE ob.parent IN %s
-		  AND dle.docstatus != 2
-		""",
-		(tuple(cycle_names),),
-		as_dict=True,
-	)
-	captured_by_cycle: dict[str, dict[str, dict]] = {}
-	for row in captured_rows:
-		captured_by_cycle.setdefault(row.cycle, {})[row.name] = row
-
-	captured_out_map: dict[str, float] = {}
-	for cycle_name, obligations in captured_by_cycle.items():
-		all_obs = dict(obligations)
-		for bill in sorted({bill for row in list(all_obs.values()) if (bill := get_operative_monthly_bill(row))}):
-			for rel in get_monthly_bill_obligations(bill, operative_only=True):
-				all_obs[rel.name] = rel
-		total_out = sum((to_decimal(d.outstanding_amount, quantum) for d in all_obs.values()), zero).quantize(quantum)
-		captured_out_map[cycle_name] = float(total_out)
-
-	reconn_dles = [c.reconnection_dle for c in cycles if c.reconnection_dle]
-	reconn_out_map = {}
-	if reconn_dles:
-		for d in frappe.get_all(
-			"Debt Ledger Entry",
-			filters={"name": ["in", reconn_dles], "docstatus": ["!=", 2]},
-			fields=["name", "outstanding_amount"],
-		):
-			reconn_out_map[d.name] = flt(d.outstanding_amount)
+		premises = read_rows(
+			"Premises", ["name", "sector", "block", "house_number"],
+			{"name": ["in", premises_names]},
+		)
+		premises_map = {p.name: p for p in premises or []}
 
 	rows = []
 	for c in cycles:
-		if premises_filter and c.premises != premises_filter:
-			continue
-		p = premises_map.get(c.premises, frappe._dict())
-		outstanding = captured_out_map.get(c.name, 0.0) + reconn_out_map.get(c.reconnection_dle or "", 0.0)
+		p = premises_map.get(c.premises, {})
 		rows.append(
 			{
 				"cycle": c.name,
 				"full_name": c.full_name,
 				"status": _(c.status),
 				"status_key": c.status,
+				"cancelled": c.cancelled,
 				"service_contract": c.service_contract,
 				"contract_service": c.contract_service,
 				"service_type": c.service_type,
 				"sector": p.get("sector") or "-",
 				"block": _to_int(p.get("block")),
 				"house_number": _to_int(p.get("house_number")),
+				"administrative_reason": c.administrative_reason,
 				"suspension_reason": _(c.suspension_reason) if c.suspension_reason else "",
 				"scheduled_suspension_date": c.scheduled_suspension_date,
 				"executed_suspension_date": c.executed_suspension_date,
-				"reconnection_final_amount": flt(c.reconnection_final_amount),
+				"reconnection_final_amount": c.reconnection_final_amount or 0,
 				"executed_reconnection_date": c.executed_reconnection_date,
-				"outstanding": outstanding,
+				"outstanding": sum(c.balances.values()),
 			}
 		)
 
@@ -264,14 +168,13 @@ def get_data(filters):
 	return rows
 
 
-def get_report_summary(data):
-	if not data:
+def get_report_summary(cycles):
+	if not cycles:
 		return []
 
-	counts = {status: 0 for status in OPERATIONAL_STATUSES}
-	for row in data:
-		if row["status_key"] in counts:
-			counts[row["status_key"]] += 1
+	counts = Counter(c.status for c in cycles)
+	# The same obligation may support suspensions of several services.
+	balances = {name: amount for cycle in cycles for name, amount in cycle.balances.items()}
 
 	return [
 		{
@@ -281,7 +184,7 @@ def get_report_summary(data):
 			"indicator": "Orange",
 		},
 		{
-			"value": counts["Suspension Executed"] + counts["Pending Reconnection Payment"] + counts["Reconnection Scheduled"],
+			"value": sum(c.active_suspension for c in cycles),
 			"label": _("Active Suspensions"),
 			"datatype": "Int",
 			"indicator": "Red",
@@ -293,13 +196,19 @@ def get_report_summary(data):
 			"indicator": "Green",
 		},
 		{
-			"value": counts["Cancelled"],
-			"label": _("Cancelled"),
+			"value": counts["Closed by Termination"],
+			"label": _("Closed by Termination"),
 			"datatype": "Int",
 			"indicator": "Gray",
 		},
 		{
-			"value": sum(r["outstanding"] for r in data),
+			"value": counts["Cancelled"],
+			"label": _("Cancelled", context="Suspensions"),
+			"datatype": "Int",
+			"indicator": "Gray",
+		},
+		{
+			"value": sum(balances.values()),
 			"label": _("Total Outstanding"),
 			"datatype": "Currency",
 			"indicator": "Red",

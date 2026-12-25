@@ -1,6 +1,6 @@
 {
  "actions": [],
- "allow_rename": 1,
+ "allow_rename": 0,
  "creation": "2026-01-31 07:18:17.188589",
  "doctype": "DocType",
  "editable_grid": 1,
@@ -14,6 +14,7 @@
   "cash_portion",
   "available_credit_portion",
   "advance_portion",
+  "restricted_settled_portion",
   "is_partial_payment",
   "due_date",
   "debt_ledger_entry",
@@ -34,7 +35,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Payment Concept",
-   "options": "Connection Fee\nMonthly Fee\nLate Fee\nReconnection Fee\nOther Fee\nService Fine\nSurcharge\nRefinancing Down Payment\nRefinancing Installment\nRefinancing Capital Payment\nRefinancing Early Settlement\nPayment Difference\nRegularization Adjustment\nMonthly Advance\nDown Payment\nEarly Installment Payment\nCapital Payment\nEarly Full Settlement\nLate Payment Surcharge",
+   "options": "Connection Fee\nMonthly Fee\nLate Fee\nReconnection Fee\nOther Fee\nService Fine\nSurcharge\nRefinancing Down Payment\nRefinancing Installment\nRefinancing Capital Payment\nRefinancing Early Settlement\nPayment Difference\nRegularization Adjustment\nMonthly Advance\nDown Payment\nEarly Installment Payment\nCapital Payment\nEarly Full Settlement\nLate Payment Surcharge\nHistorical Debt",
    "read_only": 1
   },
   {
@@ -79,6 +80,15 @@
    "fieldname": "advance_portion",
    "fieldtype": "Currency",
    "label": "Advance Portion",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "restricted_settled_portion",
+   "fieldtype": "Currency",
+   "hidden": 1,
+   "label": "Restricted Settled Portion",
+   "no_copy": 1,
    "read_only": 1
   },
   {
@@ -175,7 +185,7 @@
  "index_web_pages_for_search": 1,
  "istable": 1,
  "links": [],
- "modified": "2026-11-29 03:25:00.000000",
+ "modified": "2026-12-21 00:14:02.669720",
  "modified_by": "Administrator",
  "module": "Collections",
  "name": "Payment Receipt Item",

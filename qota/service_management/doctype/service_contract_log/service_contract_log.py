@@ -4,6 +4,7 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
+from qota.common.transactions import block_document_rename
 
 
 class ServiceContractLog(Document):
@@ -46,3 +47,6 @@ class ServiceContractLog(Document):
 
 	def before_insert(self):
 		self.user = frappe.session.user
+
+	def before_rename(self, old=None, new=None, merge=False):
+		block_document_rename(self, old, new, merge=merge)

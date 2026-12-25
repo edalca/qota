@@ -11,14 +11,18 @@ import frappe
 from frappe import _
 from frappe.utils import cint, date_diff, flt, getdate, nowdate
 
-from qota.billing.doctype.service_charge.service_charge import project_monthly_bill_late_surcharges
+from qota.billing.doctype.service_charge.service_charge import project_monthly_bill_late_surcharges_batch
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
-	get_monthly_bill_obligations,
+	get_monthly_bill_obligations_batch,
 	get_operative_monthly_bill,
 	has_live_reservation,
 )
+from qota.collections.doctype.debt_refinancing.debt_refinancing import (
+	get_active_refinancing_aging_summary,
+)
 from qota.common.dates import local_now
-from qota.common.money import get_currency_quantum, to_decimal
+from qota.billing.doctype.billing_settings.billing_settings import get_currency_quantum
+from qota.common.money import to_decimal
 
 
 def execute(filters=None):
@@ -36,6 +40,7 @@ def get_columns():
 		{"label": _("Location"), "fieldname": "location", "fieldtype": "Data", "width": 135},
 		{"label": _("Total Outstanding"), "fieldname": "total_outstanding", "fieldtype": "Currency", "width": 130},
 		{"label": _("Not Due"), "fieldname": "not_due", "fieldtype": "Currency", "width": 110},
+		{"label": _("Historical Debt"), "fieldname": "historical_debt", "fieldtype": "Currency", "width": 130},
 		{"label": _("Overdue Total"), "fieldname": "overdue_total", "fieldtype": "Currency", "width": 120},
 		{"label": _("1-30 Days"), "fieldname": "range_1", "fieldtype": "Currency", "width": 105},
 		{"label": _("31-60 Days"), "fieldname": "range_2", "fieldtype": "Currency", "width": 105},
@@ -50,15 +55,25 @@ def get_columns():
 
 def get_data(filters):
 	"""Return outstanding debt grouped by contract, keeping reserved obligations visible without duplicating capital."""
+	filters = filters or {}
+	service_contract_filter = (filters.get("service_contract") or "").strip()
+	subscriber_filter = (filters.get("subscriber") or "").strip()
+	premises_filter = (filters.get("premises") or "").strip()
+	if service_contract_filter:
+		frappe.has_permission("Service Contract", "read", doc=service_contract_filter, throw=True)
+	if subscriber_filter:
+		frappe.has_permission("Subscriber", "read", doc=subscriber_filter, throw=True)
+	if premises_filter:
+		frappe.has_permission("Premises", "read", doc=premises_filter, throw=True)
+
 	report_date = getdate(filters.get("to_date") or nowdate())
 	now = local_now()
 	quantum, _prec = get_currency_quantum()
 	zero = Decimal("0").quantize(quantum)
 
-
 	dle_filters = {"outstanding_amount": [">", 0], "docstatus": ["!=", 2]}
-	if filters.get("service_contract"):
-		dle_filters["service_contract"] = filters.get("service_contract")
+	if service_contract_filter:
+		dle_filters["service_contract"] = service_contract_filter
 
 	entries = frappe.get_all(
 		"Debt Ledger Entry",
@@ -77,44 +92,42 @@ def get_data(filters):
 	)
 
 	# Include active refinancing unissued principal (without adding to total_outstanding emitted ledger)
-	ref_filters = {"docstatus": 1, "status": ["in", ["Active", "Pending Down Payment"]]}
-	if filters.get("service_contract"):
-		ref_filters["service_contract"] = filters.get("service_contract")
-	active_refs = frappe.get_all(
-		"Debt Refinancing",
-		filters=ref_filters,
-		fields=["service_contract", "status", "unissued_principal"],
+	unissued_by_contract, ref_status_by_contract = get_active_refinancing_aging_summary(
+		service_contract=service_contract_filter or None
 	)
-	unissued_by_contract: dict[str, Decimal] = {}
-	ref_status_by_contract: dict[str, set[str]] = {}
-	for r in active_refs:
-		ref_status_by_contract.setdefault(r.service_contract, set()).add(r.status)
-		if r.status == "Active":
-			unissued_by_contract[r.service_contract] = (
-				unissued_by_contract.get(r.service_contract, zero)
-				+ to_decimal(r.unissued_principal, quantum)
-			).quantize(quantum)
 
 	contract_names = list({e.service_contract for e in entries} | set(unissued_by_contract.keys()))
 	if not contract_names:
 		return []
 
-	contracts = frappe.get_all(
+	contract_filters = {"name": ["in", contract_names]}
+	if subscriber_filter:
+		contract_filters["subscriber"] = subscriber_filter
+	if premises_filter:
+		contract_filters["premises"] = premises_filter
+
+	contracts = frappe.get_list(
 		"Service Contract",
-		filters={"name": ["in", contract_names]},
+		filters=contract_filters,
 		fields=["name", "full_name", "premises", "status"],
+		limit_page_length=0,
 	)
 	contract_map = {c.name: c for c in contracts}
+	if not contract_map:
+		return []
 
 	premises_names = list({c.premises for c in contracts if c.premises})
-	premises = frappe.get_all(
-		"Premises",
-		filters={"name": ["in", premises_names]},
-		fields=["name", "block", "house_number"],
+	premises = (
+		frappe.get_all(
+			"Premises",
+			filters={"name": ["in", premises_names]},
+			fields=["name", "block", "house_number"],
+		)
+		if premises_names
+		else []
 	)
 	premises_map = {p.name: p for p in premises}
 
-	premises_filter = filters.get("premises")
 	include_projected = cint(filters.get("include_projected_surcharges") or 0)
 	grouped_data: dict[str, dict] = {}
 
@@ -124,8 +137,6 @@ def get_data(filters):
 		contract = contract_map.get(cid)
 		if not contract:
 			return None
-		if premises_filter and contract.premises != premises_filter:
-			return None
 		p = premises_map.get(contract.premises, frappe._dict())
 		grouped_data[cid] = {
 			"contract": cid,
@@ -133,6 +144,7 @@ def get_data(filters):
 			"location": _("Block: {0} House: {1}").format(p.get("block"), p.get("house_number")),
 			"total_outstanding": zero,
 			"not_due": zero,
+			"historical_debt": zero,
 			"overdue_total": zero,
 			"range_1": zero,
 			"range_2": zero,
@@ -145,6 +157,29 @@ def get_data(filters):
 		}
 		return grouped_data[cid]
 
+	overdue_bills = (
+		sorted(
+			{
+				bill
+				for d in entries
+				if d.service_contract in contract_map
+				and to_decimal(d.outstanding_amount, quantum) > zero
+				and (bill := get_operative_monthly_bill(d))
+				and (date_diff(report_date, d.due_date) if d.due_date else 0) > 0
+			}
+		)
+		if include_projected
+		else []
+	)
+	bill_obligations_map = (
+		get_monthly_bill_obligations_batch(overdue_bills, operative_only=True) if overdue_bills else {}
+	)
+
+	late_sources = {
+		bill: next((entry.name for entry in entries if entry.entry_type == "Monthly Fee"), None)
+		for bill, entries in bill_obligations_map.items()
+	}
+	projections = project_monthly_bill_late_surcharges_batch(late_sources.values(), report_date)
 	projected_bills = set()
 	for d in entries:
 		if to_decimal(d.outstanding_amount, quantum) <= zero:
@@ -159,7 +194,9 @@ def get_data(filters):
 			row["reserved_amount"] = (row["reserved_amount"] + amount).quantize(quantum)
 
 		days = date_diff(report_date, d.due_date) if d.due_date else 0
-		if days <= 0:
+		if d.entry_type == "Historical Debt":
+			row["historical_debt"] += amount
+		elif days <= 0:
 			row["not_due"] = (row["not_due"] + amount).quantize(quantum)
 		else:
 			row["overdue_total"] = (row["overdue_total"] + amount).quantize(quantum)
@@ -175,9 +212,7 @@ def get_data(filters):
 		bill = get_operative_monthly_bill(d)
 		if include_projected and bill and bill not in projected_bills and days > 0:
 			projected_bills.add(bill)
-			original = next((entry.name for entry in get_monthly_bill_obligations(bill, operative_only=True)
-			                 if entry.entry_type == "Monthly Fee"), None)
-			for proj in project_monthly_bill_late_surcharges(original, report_date):
+			for proj in projections.get(late_sources.get(bill), ()):
 				row["projected_surcharges"] = (
 					row["projected_surcharges"] + to_decimal(proj["amount"], quantum)
 				).quantize(quantum)
@@ -205,6 +240,7 @@ def get_data(filters):
 		for k in (
 			"total_outstanding",
 			"not_due",
+			"historical_debt",
 			"overdue_total",
 			"range_1",
 			"range_2",

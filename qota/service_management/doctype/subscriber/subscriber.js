@@ -23,48 +23,20 @@ frappe.ui.form.on("Subscriber", {
 		handle_id_logic(frm);
 	},
 
-	id_number: function (frm) {
-		if (frm.doc.id_number && frm.doc.id_number.includes(" ")) {
-			frm.set_value("id_number", "");
-			frappe.msgprint({
-				title: __("Invalid Input"),
-				indicator: "red",
-				message: __("Spaces are not allowed in the ID Number."),
-			});
-		}
-	},
 });
 
-function handle_id_logic(frm) {
-	// 1. Dynamic Options for id_type
-	if (frm.doc.subscriber_type === "Juridical Person") {
-		frm.set_df_property("id_type", "options", ["RTN", "Tax ID", "Other"]);
-		if (!["RTN", "Tax ID", "Other"].includes(frm.doc.id_type)) {
-			frm.set_value("id_type", "RTN");
-		}
-	} else {
-		frm.set_df_property("id_type", "options", ["DNI", "National ID", "Passport", "Residence Card", "Other"]);
-		if (["RTN", "Tax ID"].includes(frm.doc.id_type)) {
-			frm.set_value("id_type", "DNI");
-		}
-	}
-
-	// 2. Automated checks for Nationality and Residency
-	if (frm.doc.id_type === "DNI") {
-		frm.set_value("is_honduran", 1);
-		frm.set_value("is_resident", 1);
-		frm.set_df_property("id_number", "max_length", 13);
-	} else if (frm.doc.id_type === "Residence Card") {
-		frm.set_value("is_honduran", 0);
-		frm.set_value("is_resident", 1);
-		frm.set_df_property("id_number", "max_length", 20);
-	} else if (frm.doc.id_type === "RTN") {
-		frm.set_value("is_honduran", 0);
-		frm.set_value("is_resident", 0);
-		frm.set_df_property("id_number", "max_length", 14);
-	} else {
-		frm.set_value("is_honduran", 0);
-		frm.set_value("is_resident", 0);
-		frm.set_df_property("id_number", "max_length", 30);
-	}
+async function handle_id_logic(frm) {
+	const { subscriber_type, id_type } = frm.doc;
+	if (!subscriber_type) return;
+	const { message } = await frappe.call({
+		method: "qota.service_management.doctype.subscriber.subscriber.get_subscriber_identity_form",
+		args: { subscriber_type, id_type },
+		type: "GET",
+	});
+	if (!message || frm.doc.subscriber_type !== subscriber_type || frm.doc.id_type !== id_type) return;
+	frm.set_df_property("id_type", "options", message.options);
+	frm.set_df_property("id_number", "max_length", message.max_length);
+	if (frm.doc.docstatus !== 0 || !frm.perm[0]?.write) return;
+	if (message.id_type && message.id_type !== id_type) await frm.set_value("id_type", message.id_type);
+	await frm.set_value({ is_honduran: message.is_honduran, is_resident: message.is_resident });
 }

@@ -4,6 +4,12 @@
 (() => {
 	const CASH_SESSION_API = "qota.treasury.doctype.cash_session.cash_session";
 
+	function denominationLabel(row, currency, precision) {
+		const kind = { Bill: __("Bill"), Coin: __("Coin") }[row.denomination_type];
+		const amount = format_currency(row.denomination_value, currency, precision);
+		return kind ? `${kind} (${amount})` : amount;
+	}
+
 	async function fetchOperatorSessionStatus() {
 		const { message } = await frappe.call({
 			method: `${CASH_SESSION_API}.get_operator_cash_session_status`,
@@ -67,7 +73,7 @@
 					fields.push({
 						fieldname: `denom_${idx}`,
 						fieldtype: "Int",
-						label: `${d.label} (${format_currency(d.denomination_value, ctx.currency, precision)})`,
+						label: denominationLabel(d, ctx.currency, precision),
 						default: 0,
 					});
 				});
@@ -277,7 +283,7 @@
 					fields.push({
 						fieldname: `denom_${idx}`,
 						fieldtype: "Int",
-						label: `${d.label} (${format_currency(d.denomination_value, ctx.currency, precision)})`,
+						label: denominationLabel(d, ctx.currency, precision),
 						default: 0,
 					});
 				});

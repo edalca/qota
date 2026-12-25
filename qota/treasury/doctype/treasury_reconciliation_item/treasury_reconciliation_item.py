@@ -18,14 +18,14 @@ from qota.common.money import to_decimal
 from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import (
 	lock_active_enablement_cycle,
 )
-from qota.treasury.naming import next_treasury_document_name
+from qota.common.naming import next_document_name
 
 _RECONCILIATION_INSERT_AUTH = object()
 _RECONCILIATION_UPDATE_AUTH = object()
 
 ACTIVE_ITEM_TYPES: tuple[str, ...] = ("Cash Shortage", "Cash Surplus")
 ACTIVE_ORIGIN_STAGES: tuple[str, ...] = ("Opening", "Closing")
-ALLOWED_CONTAINER_TYPES: tuple[str, ...] = ("Collection Point", "Treasury Account")
+ALLOWED_CONTAINER_TYPES: tuple[str, ...] = ("Collection Point", "Treasury Account", "Bank Account")
 
 
 def reconciliation_container_conditions(doctype, fields, user=None):
@@ -80,6 +80,124 @@ def has_permission(doc, user=None, permission_type=None, **kwargs):
 	return can_read_reconciliation_containers(doc, _CONTAINER_FIELDS, user)
 
 
+def on_container_disable_validation(doc, method=None) -> None:
+	"""Veto disabling a Treasury Account or Bank Account while reconciliation items are pending."""
+	pending = frappe.db.sql(
+		"""
+		SELECT name
+		FROM `tabTreasury Reconciliation Item`
+		WHERE container_type = %s
+		  AND container_name = %s
+		  AND (status IN ('Open', 'Partially Resolved') OR pending_amount > 0)
+		LIMIT 1 LOCK IN SHARE MODE
+		""",
+		(doc.doctype, doc.name),
+	)
+	if pending:
+		frappe.throw(
+			_("Cannot disable {0} {1} while reconciliation item {2} is pending.").format(
+				_(doc.doctype), doc.name, pending[0][0]
+			)
+		)
+
+
+def on_treasury_transition_validation(doc, method=None, *, active_cycle_name=None, seal):
+	count = frappe.db.sql(
+		"""SELECT COUNT(*) FROM `tabTreasury Reconciliation Item`
+		WHERE status IN ('Open', 'Partially Resolved') OR pending_amount > 0
+		LOCK IN SHARE MODE""",
+	)[0][0]
+	reason = _("Unresolved reconciliation items ({0})").format(count)
+	seal.record("Treasury Reconciliation Item", ok=not count, reason=reason)
+
+
+def get_reconciliation_items_summary(item_names: Iterable[str], quantum: Decimal) -> list[dict]:
+	"""Owner summary projection for specific Treasury Reconciliation Item identifiers."""
+	names = sorted({str(name).strip() for name in (item_names or ()) if name and str(name).strip()})
+	if not names:
+		return []
+	placeholders = ", ".join(["%s"] * len(names))
+	rows = frappe.db.sql(
+		f"""
+		SELECT name, item_type, origin_stage, status, original_amount, pending_amount, reason
+		FROM `tabTreasury Reconciliation Item`
+		WHERE name IN ({placeholders})
+		ORDER BY detected_at ASC, name ASC LOCK IN SHARE MODE
+		""",
+		tuple(names),
+		as_dict=True,
+	)
+	return [
+		{
+			"name": item["name"],
+			"item_type": item["item_type"],
+			"origin_stage": item["origin_stage"],
+			"status": item["status"],
+			"original_amount": str(to_decimal(item["original_amount"], quantum)),
+			"pending_amount": str(to_decimal(item["pending_amount"], quantum)),
+			"reason": item["reason"] or "",
+		}
+		for item in rows
+	]
+
+
+def on_bank_account_trash(doc, method=None) -> None:
+	"""Veto deleting a Bank Account referenced by any Treasury Reconciliation Item."""
+	rows = frappe.db.sql(
+		"""
+		SELECT name
+		FROM `tabTreasury Reconciliation Item`
+		WHERE container_type = 'Bank Account' AND container_name = %s
+		LIMIT 1 LOCK IN SHARE MODE
+		""",
+		(doc.name,),
+	)
+	if rows:
+		frappe.throw(
+			_("Cannot delete Bank Account {0} because it is referenced by Treasury Reconciliation Item {1}.").format(
+				doc.name, rows[0][0]
+			)
+		)
+
+
+def on_collection_point_trash(doc, method=None) -> None:
+	"""Veto deleting a Collection Point referenced by any Treasury Reconciliation Item."""
+	rows = frappe.db.sql(
+		"""
+		SELECT name
+		FROM `tabTreasury Reconciliation Item`
+		WHERE collection_point = %s OR (container_type = 'Collection Point' AND container_name = %s)
+		LIMIT 1 LOCK IN SHARE MODE
+		""",
+		(doc.name, doc.name),
+	)
+	if rows:
+		frappe.throw(
+			_("Cannot delete Collection Point {0} because it is referenced by Treasury Reconciliation Item {1}.").format(
+				doc.name, rows[0][0]
+			)
+		)
+
+
+def on_collection_user_trash(doc, method=None) -> None:
+	"""Veto deleting a Collection User referenced by any Treasury Reconciliation Item."""
+	rows = frappe.db.sql(
+		"""
+		SELECT name
+		FROM `tabTreasury Reconciliation Item`
+		WHERE collection_user = %s
+		LIMIT 1 LOCK IN SHARE MODE
+		""",
+		(doc.name,),
+	)
+	if rows:
+		frappe.throw(
+			_("Cannot delete Collection User {0} because it is referenced by Treasury Reconciliation Item {1}.").format(
+				doc.name, rows[0][0]
+			)
+		)
+
+
 def exact_reconciliation_amount(value, quantum: Decimal) -> Decimal:
 	try:
 		amount = Decimal(str(value))
@@ -123,7 +241,7 @@ def on_doctype_update() -> None:
 
 class TreasuryReconciliationItem(Document):
 	def autoname(self) -> None:
-		self.name = next_treasury_document_name(self)
+		self.name = next_document_name(self)
 
 	def db_insert(self, *args, **kwargs):
 		if self.flags.get("reconciliation_insert_auth") is not _RECONCILIATION_INSERT_AUTH:

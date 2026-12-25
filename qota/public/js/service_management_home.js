@@ -83,7 +83,7 @@ qota.home.service_management = function (root) {
 					m("suspensions", __("Suspensions Pending Execution"), "file-clock", list("Service Status Cycle",
 						{ docstatus: 1, status: "Suspension Scheduled" }), "warning"),
 					m("reconnections", __("Pending Reconnections"), "refresh-cw", list("Service Status Cycle",
-						{ docstatus: 1, status: ["in", ["Pending Reconnection Payment", "Reconnection Scheduled"]] }), "warning"),
+						{ docstatus: 1, status: ["in", ["Reconnection Requested", "Pending Reconnection Payment", "Reconnection Scheduled"]] }), "warning"),
 					m("incidents", __("Open Service Incidents"), "triangle-alert",
 						list("Service Incident Report", { ...current, status: "Pending" })),
 				));

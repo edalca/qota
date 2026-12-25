@@ -3,6 +3,16 @@
 
 frappe.ui.form.on("Monthly Bill", {
 	onload(frm) {
+		const descriptions = frappe.meta.get_docfield("Monthly Bill Item", "description");
+		descriptions.formatter = (value, df, options, row) => {
+			const parent = row?.parent ? frappe.get_doc(row.parenttype, row.parent) : null;
+			const localized = parent?.__onload?.installment_descriptions?.[row?.name];
+			return frappe.form.formatters.SmallText(localized ?? value);
+		};
+		for (const field of ["charge_mode", "billing_basis", "rate_scope"]) {
+			frappe.meta.get_docfield("Monthly Bill Item", field).formatter = (value) =>
+				frappe.utils.escape_html(value ? __(value) : "");
+		}
 		frm.set_query("service_contract", function () {
 			return {
 				query: "qota.service_management.doctype.service_contract.service_contract.service_contract_query",
@@ -15,6 +25,36 @@ frappe.ui.form.on("Monthly Bill", {
 	},
 
 	refresh(frm) {
+		const status = frm.doc.__onload?.breakdown_status;
+		const incomplete = frm.doc.docstatus && status && status !== "Complete";
+		const fields = [
+			"gross_services_total", "service_discounts_total", "net_services_subtotal",
+			"general_eligible_base", "general_pct_discount_amount", "general_fixed_discount_amount",
+		];
+		frm.toggle_display(fields, !incomplete);
+		const grid = frm.fields_dict.items.grid;
+		for (const field of ["gross_amount", "service_discount_amount"]) {
+			grid.update_docfield_property(field, "hidden", incomplete ? 1 : 0);
+		}
+		frm.set_df_property("grand_total", "description", incomplete
+			? (status === "Partial" ? __("Partial historical breakdown. The recorded service total is preserved.")
+				: __("Historical breakdown unavailable. The recorded service total is preserved."))
+			: "");
+		if (incomplete) {
+			frm.set_intro(status === "Partial"
+				? __("Partial historical breakdown. The recorded service total is preserved.")
+				: __("Historical breakdown unavailable. The recorded service total is preserved."), "orange");
+		}
+		const currency = frm.doc.__onload?.billing_currency;
+		if (currency) {
+			frm.doc.__billing_currency = currency;
+			for (const field of [...fields, "grand_total", "installment_total", "consolidated_total"]) {
+				frm.set_df_property(field, "options", "__billing_currency");
+			}
+			for (const field of ["amount", "gross_amount", "service_discount_amount"]) {
+				grid.update_docfield_property(field, "options", "__billing_currency");
+			}
+		}
 		if (window.qota && qota.utils && qota.utils.set_premises_description) {
 			qota.utils.set_premises_description(frm);
 		}
@@ -75,23 +115,15 @@ frappe.ui.form.on("Monthly Bill", {
 	},
 });
 
-function set_service_period(frm) {
-	if (!frm.doc.fiscal_month || !frm.doc.fiscal_year) return;
-	frappe.db.get_single_value("Billing Settings", "cycle_start_day").then((start_day) => {
-		const s_day = cint(start_day || 1);
-		frappe.db.get_value("Billing Year", frm.doc.fiscal_year, "year_name").then((yr) => {
-			if (!yr || !yr.message || !yr.message.year_name) return;
-			const year = parseInt(yr.message.year_name, 10);
-			const month_map = {
-				January: 0, February: 1, March: 2, April: 3, May: 4, June: 5,
-				July: 6, August: 7, September: 8, October: 9, November: 10, December: 11,
-			};
-			const month_index = month_map[frm.doc.fiscal_month];
-			if (month_index === undefined) return;
-			const start_date = frappe.datetime.obj_to_str(new Date(year, month_index, s_day));
-			const end_date = frappe.datetime.obj_to_str(new Date(year, month_index + 1, s_day - 1));
-			frm.set_value("start_date", start_date);
-			frm.set_value("end_date", end_date);
-		});
+async function set_service_period(frm) {
+	const { fiscal_year, fiscal_month } = frm.doc;
+	if (!fiscal_year || !fiscal_month) return;
+	const { message } = await frappe.call({
+		method: "qota.billing.doctype.billing_cycle.billing_cycle.get_period_defaults",
+		args: { fiscal_year, fiscal_month },
+		type: "GET",
 	});
+	if (message && frm.doc.fiscal_year === fiscal_year && frm.doc.fiscal_month === fiscal_month) {
+		await frm.set_value({ start_date: message.start_date, end_date: message.end_date });
+	}
 }

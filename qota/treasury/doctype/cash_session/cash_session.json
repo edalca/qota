@@ -42,6 +42,7 @@
   "closing_reconciliation_item",
   "closing_denominations",
   "closing_snapshot_json",
+  "non_cash_summary_json",
   "section_audit_notes",
   "notes",
   "amended_from"
@@ -295,9 +296,19 @@
   },
   {
    "fieldname": "closing_snapshot_json",
+   "permlevel": 1,
    "fieldtype": "Code",
    "hidden": 1,
    "label": "Closing Snapshot JSON",
+   "options": "JSON",
+   "read_only": 1
+  },
+  {
+   "fieldname": "non_cash_summary_json",
+   "permlevel": 1,
+   "fieldtype": "Code",
+   "hidden": 1,
+   "label": "Non-Cash Summary JSON",
    "options": "JSON",
    "read_only": 1
   },

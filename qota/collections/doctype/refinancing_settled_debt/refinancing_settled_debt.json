@@ -16,6 +16,7 @@
   "principal_portion",
   "interest_portion",
   "down_payment_applied",
+  "restricted_down_payment_applied",
   "refinanced_portion",
   "reference_doctype",
   "reference_name",
@@ -98,6 +99,13 @@
    "fieldname": "down_payment_applied",
    "fieldtype": "Currency",
    "label": "Down Payment Applied",
+   "read_only": 1
+  },
+  {
+   "fieldname": "restricted_down_payment_applied",
+   "fieldtype": "Currency",
+   "hidden": 1,
+   "label": "Restricted Down Payment Applied",
    "read_only": 1
   },
   {

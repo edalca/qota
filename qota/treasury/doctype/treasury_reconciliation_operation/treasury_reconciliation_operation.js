@@ -1,22 +1,14 @@
 // Copyright (c) 2026, Edwin Carrillo and Contributors
 // For license information, please see license.txt
 
-const reconciliationItemTypes = {
-	Recovery: ["Cash Shortage"],
-	"Surplus Recognition": ["Cash Surplus"],
-	Compensation: ["Cash Shortage", "Cash Surplus"],
-	"Write-off": ["Cash Shortage"],
-	Reinstatement: ["Rejected Transfer"],
-};
-
 frappe.ui.form.on("Treasury Reconciliation Operation", {
 	setup(frm) {
 		frm.set_query("reconciliation_item", "allocations", () => ({
+			query: "qota.treasury.doctype.treasury_reconciliation_operation.treasury_reconciliation_operation.search_allocatable_items",
 			filters: {
+				operation_type: frm.doc.operation_type || "",
 				container_type: frm.doc.container_type || "",
 				container_name: frm.doc.container_name || "",
-				item_type: ["in", reconciliationItemTypes[frm.doc.operation_type] || []],
-				pending_amount: [">", 0],
 			},
 		}));
 		frm.set_query("recovery_destination_name", () => ({ filters: { enabled: 1 } }));

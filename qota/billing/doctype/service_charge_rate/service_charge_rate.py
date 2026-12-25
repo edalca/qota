@@ -11,12 +11,15 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import add_days, cint, formatdate, getdate
 
-from qota.common.money import get_currency_quantum, to_decimal
+from qota.billing.doctype.billing_settings.billing_settings import get_currency_quantum
+from qota.common.money import to_decimal
+from qota.service_management.doctype.contract_service.contract_service import category_on_date
 from qota.service_management.doctype.service_category.service_category import require_category_member
+from qota.common.transactions import block_document_rename, block_finalized_document_trash
 
 
 RATE_SCOPES = ("General", "Service Type", "Service Category")
-RECONNECTION_REASONS = ("Arrears", "Subscriber Request", "Infraction")
+RECONNECTION_REASONS = ("Arrears", "Administrative")
 CALCULATION_MODES = ("Fixed Amount", "Daily Fixed Amount", "Daily Percentage")
 DAILY_CALCULATION_MODES = ("Daily Fixed Amount", "Daily Percentage")
 MODIFICATION_SETTING_BY_CATEGORY = {
@@ -53,7 +56,7 @@ class ServiceChargeRate(Document):
 		service_category: DF.Link | None
 		service_type: DF.Link | None
 		status: DF.Literal["Draft", "Active", "Superseded", "Cancelled"]
-		suspension_reason: DF.Literal["", "Arrears", "Subscriber Request", "Infraction"]
+		suspension_reason: DF.Literal["", "Arrears", "Administrative"]
 	# end: auto-generated types
 
 	def validate(self) -> None:
@@ -63,6 +66,10 @@ class ServiceChargeRate(Document):
 		if not self.is_new() and self.docstatus == 1:
 			return
 		self._validate_history_under_lock(for_submit=False)
+
+	def before_update_after_submit(self) -> None:
+		if self.charge_category == "Reconnection":
+			frappe.throw(_("Submit a new rate to change reconnection terms."))
 
 	def on_submit(self) -> None:
 		previous = self._validate_history_under_lock(for_submit=True)
@@ -77,6 +84,7 @@ class ServiceChargeRate(Document):
 		self.db_set("status", "Active")
 
 	def before_cancel(self) -> None:
+		self._lock_scope_history(exclude_name=self.name)
 		self._validate_cancellation_allowed()
 
 	def on_cancel(self) -> None:
@@ -128,13 +136,17 @@ class ServiceChargeRate(Document):
 			)
 
 		if self.charge_category == "Reconnection":
+			if self.scope == "General" or not self.service_type:
+				frappe.throw(_("Select a service type for the reconnection rate."))
+			if (self.suspension_reason == "Administrative") != bool(self.administrative_reason):
+				frappe.throw(_("An administrative reason is required only for administrative suspensions."))
 			if self.suspension_reason not in RECONNECTION_REASONS:
 				frappe.throw(
 					_("Suspension Reason is required for Reconnection rates ({0}).").format(
 						", ".join(RECONNECTION_REASONS)
 					)
 				)
-		elif self.suspension_reason:
+		elif self.suspension_reason or self.administrative_reason:
 			frappe.throw(
 				_("Suspension Reason is only permitted for Reconnection charge rates, not '{0}'.").format(
 					_(self.charge_category)
@@ -165,8 +177,10 @@ class ServiceChargeRate(Document):
 			frappe.throw(_("Effective To cannot precede Effective From."))
 
 		quantum, _prec = get_currency_quantum()
+		if self.charge_category == "Reconnection" and self.amount in (None, ""):
+			frappe.throw(_("A valid non-negative rate amount is required."))
 		raw_amount = Decimal(str(self.amount if self.amount is not None else 0))
-		if raw_amount < 0:
+		if not raw_amount.is_finite() or raw_amount < 0:
 			frappe.throw(_("Service Charge Rate amount cannot be negative."))
 		if self.calculation_mode == "Daily Percentage":
 			if raw_amount > Decimal("100"):
@@ -192,6 +206,7 @@ class ServiceChargeRate(Document):
 			  AND COALESCE(service_type, '') = %s
 			  AND COALESCE(service_category, '') = %s
 			  AND COALESCE(suspension_reason, '') = %s
+			  AND COALESCE(administrative_reason, '') = %s
 			  AND name != %s
 			ORDER BY effective_from ASC, name ASC
 			FOR UPDATE
@@ -203,6 +218,7 @@ class ServiceChargeRate(Document):
 				self.service_type or "",
 				self.service_category or "",
 				self.suspension_reason or "",
+				self.administrative_reason or "",
 				exclude_name or "",
 			),
 			as_dict=True,
@@ -210,6 +226,24 @@ class ServiceChargeRate(Document):
 
 	def _validate_history_under_lock(self, *, for_submit: bool) -> dict | None:
 		existing = self._lock_scope_history(exclude_name=self.name or "")
+		if for_submit and self.charge_category == "Reconnection":
+			# A new scope or revision cannot displace a formalized valuation.
+			used = frappe.db.sql(
+				"""
+				SELECT c.name, c.contract_service, c.reconnection_order_date, r.scope FROM `tabService Status Cycle` c
+				JOIN `tabService Charge Rate` r ON r.name = c.reconnection_charge_rate
+				WHERE c.reconnection_order_date >= %s AND r.service_type = %s
+				  AND r.suspension_reason = %s AND COALESCE(r.administrative_reason, '') = %s
+				  AND (r.scope = %s AND COALESCE(r.service_category, '') = %s
+				       OR (%s = 'Service Category' AND r.scope = 'Service Type'))
+				FOR UPDATE
+				""", (self.effective_from, self.service_type, self.suspension_reason,
+					self.administrative_reason or "", self.scope, self.service_category or "",
+					self.scope),
+			)
+			for cycle, service, request_date, scope in used:
+				if scope == self.scope or category_on_date(service, request_date) == self.service_category:
+					frappe.throw(_("This rate would change the valuation of reconnection {0}.").format(cycle))
 		if not existing:
 			return None
 
@@ -243,6 +277,7 @@ class ServiceChargeRate(Document):
 			  AND COALESCE(service_type, '') = %s
 			  AND COALESCE(service_category, '') = %s
 			  AND COALESCE(suspension_reason, '') = %s
+			  AND COALESCE(administrative_reason, '') = %s
 			  AND effective_from > %s
 			  AND name != %s
 			LIMIT 1
@@ -255,6 +290,7 @@ class ServiceChargeRate(Document):
 				self.service_type or "",
 				self.service_category or "",
 				self.suspension_reason or "",
+				self.administrative_reason or "",
 				self.effective_from,
 				self.name,
 			),
@@ -271,12 +307,53 @@ class ServiceChargeRate(Document):
 			("Service Charge", "service_charge_rate"),
 			("Service Status Cycle", "reconnection_charge_rate"),
 		):
-			if frappe.db.exists(doctype, {fieldname: self.name, "docstatus": ["!=", 2]}):
+			if frappe.db.get_value(doctype, {fieldname: self.name, "docstatus": ["!=", 2]}, "name", for_update=True):
 				frappe.throw(
 					_("Cannot cancel Service Charge Rate {0} because submitted {1} documents reference it.").format(
 						self.name, _(doctype)
 					)
 				)
+
+	def before_rename(self, old=None, new=None, merge=False):
+		block_document_rename(self, old, new, merge=merge)
+
+	def on_trash(self):
+		block_finalized_document_trash(self)
+
+
+def get_daily_surcharge_rates(charge_types) -> tuple[dict, dict]:
+	"""Load submitted daily rates and their charge type metadata by type."""
+	if not charge_types:
+		return {}, {}
+	types = frappe.get_all(
+		"Service Charge Type", filters={"name": ["in", sorted(charge_types)]},
+		fields=["name", "charge_name", "charge_category", "surcharge_mode", "is_active"],
+	)
+	rates = frappe.get_all(
+		"Service Charge Rate",
+		filters={"charge_type": ["in", sorted(charge_types)], "docstatus": 1,
+				 "calculation_mode": ["in", ["Daily Fixed Amount", "Daily Percentage"]]},
+		fields=["name", "charge_type", "charge_category", "calculation_mode", "scope", "service_type",
+				"service_category", "suspension_reason", "effective_from", "effective_to", "amount"],
+		order_by="effective_from desc, name desc",
+	)
+	grouped = {}
+	for rate in rates:
+		grouped.setdefault((rate.charge_type, rate.calculation_mode), []).append(rate)
+	return {row.name: row for row in types}, grouped
+
+
+def get_daily_surcharge_rate_candidates(rates, service_type, service_category):
+	"""Select the possible dated daily rate tiers for a service."""
+	return [
+		rate for rate in rates
+		if (not rate.suspension_reason and (
+			rate.scope == "General"
+			or (rate.service_type == service_type and (
+				rate.scope == "Service Type" or rate.service_category == service_category
+			))
+		))
+	]
 
 
 def resolve_service_charge_rate(
@@ -286,14 +363,17 @@ def resolve_service_charge_rate(
 	service_type: str | None = None,
 	service_category: str | None = None,
 	suspension_reason: str | None = None,
+	administrative_reason: str | None = None,
+	lock: bool = False,
 	calculation_mode: str | None = None,
+	rate_catalog: tuple[dict, dict] | None = None,
 ) -> dict:
 	"""
 	Resolve the effective submitted Service Charge Rate using hierarchy:
 	Service Category > Service Type > General.
 	Raises MissingServiceChargeRate if no valid rate covers `target_date`.
 	"""
-	ct = frappe.db.get_value(
+	ct = rate_catalog[0].get(charge_type) if rate_catalog is not None else frappe.db.get_value(
 		"Service Charge Type",
 		charge_type,
 		["name", "charge_name", "charge_category", "surcharge_mode", "is_active"],
@@ -309,6 +389,10 @@ def resolve_service_charge_rate(
 			frappe.throw(
 				_("Valid Suspension Reason is required to resolve a Reconnection charge rate.")
 			)
+		if not service_type or (suspension_reason == "Administrative") != bool(administrative_reason):
+			frappe.throw(_("Select the service type and the original suspension reason."))
+		if lock:
+			frappe.db.sql("SELECT name FROM `tabService Charge Type` WHERE name=%s LOCK IN SHARE MODE", (charge_type,))
 		effective_reason = suspension_reason
 	else:
 		effective_reason = ""
@@ -328,33 +412,49 @@ def resolve_service_charge_rate(
 		candidate_tiers.append(("Service Category", service_type, service_category))
 	if service_type:
 		candidate_tiers.append(("Service Type", service_type, ""))
-	candidate_tiers.append(("General", "", ""))
+	if not effective_reason:
+		candidate_tiers.append(("General", "", ""))
 
 	mode_filter_sql = " AND COALESCE(calculation_mode, 'Fixed Amount') = %s" if calculation_mode else ""
 
 	for scope_name, st_val, sc_val in candidate_tiers:
-		params = [ct.name, scope_name, st_val, sc_val, effective_reason, dt, dt]
+		params = [ct.name, scope_name, st_val, sc_val, effective_reason, administrative_reason or "", dt, dt]
 		if calculation_mode:
 			params.append(calculation_mode)
-		rows = frappe.db.sql(
-			f"""
-			SELECT name, charge_type, charge_category, calculation_mode, scope, service_type, service_category,
-			       suspension_reason, effective_from, effective_to, amount
-			FROM `tabService Charge Rate`
-			WHERE docstatus = 1
-			  AND charge_type = %s
-			  AND scope = %s
-			  AND COALESCE(service_type, '') = %s
-			  AND COALESCE(service_category, '') = %s
-			  AND COALESCE(suspension_reason, '') = %s
-			  AND effective_from <= %s
-			  AND (effective_to IS NULL OR effective_to >= %s)
-			  {mode_filter_sql}
-			ORDER BY effective_from DESC, name DESC
-			""",
-			tuple(params),
-			as_dict=True,
-		)
+		if rate_catalog is not None:
+			rows = [
+				row for row in rate_catalog[1].get((charge_type, calculation_mode), ())
+				if row.scope == scope_name
+				and (row.service_type or "") == st_val
+				and (row.service_category or "") == sc_val
+				and (row.suspension_reason or "") == effective_reason
+				and (row.get("administrative_reason") or "") == (administrative_reason or "")
+				and row.effective_from <= dt
+				and (not row.effective_to or row.effective_to >= dt)
+			]
+		else:
+			rows = frappe.db.sql(
+				f"""
+				SELECT name, charge_type, charge_category, calculation_mode, scope, service_type, service_category,
+				       suspension_reason, administrative_reason, effective_from, effective_to, amount
+				FROM `tabService Charge Rate`
+				WHERE docstatus = 1
+				  AND charge_type = %s
+				  AND scope = %s
+				  AND COALESCE(service_type, '') = %s
+				  AND COALESCE(service_category, '') = %s
+				  AND COALESCE(suspension_reason, '') = %s
+			  AND COALESCE(administrative_reason, '') = %s
+				  AND effective_from <= %s
+				  AND (effective_to IS NULL OR effective_to >= %s)
+				  {mode_filter_sql}
+				ORDER BY effective_from DESC, name DESC
+				{"LOCK IN SHARE MODE" if lock else ""}
+				""",
+				tuple(params),
+				as_dict=True,
+			)
+
 		if len(rows) > 1:
 			frappe.throw(
 				_(
@@ -367,7 +467,16 @@ def resolve_service_charge_rate(
 				)
 			)
 		if len(rows) == 1:
+			if rows[0].amount is None or rows[0].amount < 0:
+				frappe.throw(_("A valid non-negative rate amount is required."))
 			return rows[0]
+
+	if effective_reason:
+		frappe.throw(
+			_("Configure a submitted reconnection rate for {0}, {1}, effective on {2}.").format(
+				service_type, administrative_reason or _(effective_reason), formatdate(dt)
+			), exc=MissingServiceChargeRate,
+		)
 
 	frappe.throw(
 		_(
@@ -389,6 +498,8 @@ def resolve_and_validate_charge_amount(
 	service_type: str | None = None,
 	service_category: str | None = None,
 	suspension_reason: str | None = None,
+	administrative_reason: str | None = None,
+	lock: bool = False,
 	submitted_amount: float | Decimal | None = None,
 	use_submitted_amount: bool = False,
 	modification_reason: str | None = None,
@@ -403,6 +514,8 @@ def resolve_and_validate_charge_amount(
 		service_type=service_type,
 		service_category=service_category,
 		suspension_reason=suspension_reason,
+		administrative_reason=administrative_reason,
+		lock=lock,
 	)
 	quantum, _prec = get_currency_quantum()
 	default_amt = to_decimal(rate.amount, quantum)
@@ -419,6 +532,8 @@ def resolve_and_validate_charge_amount(
 		final_amt = to_decimal(raw_submitted, quantum)
 
 	is_modified = 1 if final_amt != default_amt else 0
+	if is_modified and rate.charge_category == "Reconnection" and not default_amt:
+		frappe.throw(_("A free reconnection cannot be charged."))
 	if is_modified and not allow_modification:
 		frappe.throw(
 			_("Modifying the default {0} charge amount ({1}) is disabled in Billing Settings.").format(
@@ -441,3 +556,21 @@ def resolve_and_validate_charge_amount(
 		"amount_modified_by": frappe.session.user if is_modified else None,
 		"modification_reason": reason_clean if is_modified else None,
 	}
+
+
+def compute_daily_surcharge_slice(
+	basis_amount: Decimal,
+	rate_value: Decimal,
+	days: int,
+	calculation_mode: str,
+) -> Decimal:
+	"""Compute an unrounded daily late-surcharge slice for a single rate/balance interval."""
+	if days <= 0 or basis_amount <= Decimal("0"):
+		return Decimal("0")
+	rate_dec = Decimal(str(rate_value))
+	days_dec = Decimal(days)
+	if calculation_mode == "Daily Percentage":
+		return basis_amount * (rate_dec / Decimal("100")) * days_dec
+	if calculation_mode == "Daily Fixed Amount":
+		return rate_dec * days_dec
+	raise ValueError(f"Unsupported daily surcharge calculation mode: {calculation_mode!r}")

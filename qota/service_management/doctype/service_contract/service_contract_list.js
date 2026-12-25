@@ -60,7 +60,7 @@ frappe.listview_settings["Service Contract"] = {
 };
 
 function open_category_service_operation(listview, selected) {
-	const method = "qota.service_management.doctype.service_contract.service_contract.bulk_category_service";
+	const method = "qota.service_management.doctype.contract_service.contract_service.bulk_category_service";
 	const dialog = new frappe.ui.Dialog({
 		title: __("Category Service Operations"),
 		fields: [

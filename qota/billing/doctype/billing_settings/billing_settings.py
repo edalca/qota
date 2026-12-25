@@ -3,11 +3,121 @@
 
 import calendar
 from datetime import date
+from decimal import Decimal
 
 import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import add_days, add_months, cint, formatdate, getdate, now_datetime
+from frappe.utils.data import get_currency_precision
+from frappe.utils.number_format import NumberFormat
+
+from qota.common.transactions import block_single_deletion
+
+
+def get_institutional_currency() -> str:
+	"""Return the institutional currency from System Defaults or Billing Settings."""
+	sys_currency = (frappe.db.get_default("currency") or "").strip()
+	billing_currency = (frappe.db.get_single_value("Billing Settings", "default_currency") or "").strip()
+	return sys_currency or billing_currency or "HNL"
+
+
+def get_global_currency_current() -> str:
+	"""Read the persisted site default without Frappe's defaults cache."""
+	rows = frappe.db.sql(
+		"""SELECT defvalue FROM `tabDefaultValue`
+		WHERE parent = '__default' AND defkey = 'currency'
+		ORDER BY creation, name LOCK IN SHARE MODE"""
+	)
+	return (rows[0][0] or "").strip() if rows else ""
+
+
+def get_settings_value_current(doctype: str, fieldname: str):
+	"""Read the current persisted value without exclusively locking the setting."""
+	rows = frappe.db.sql(
+		"SELECT value FROM `tabSingles` WHERE doctype = %s AND field = %s LOCK IN SHARE MODE",
+		(doctype, fieldname),
+	)
+	return rows[0][0] if rows else None
+
+
+def validate_institutional_currency_coherence(
+	candidate_doctype: str | None = None,
+	candidate_currency: str | None = None,
+	*,
+	current: bool = False,
+) -> str:
+	"""Validate coherence between System Settings and Billing Settings currency."""
+	if candidate_doctype == "System Settings":
+		sys_currency = (candidate_currency or "").strip()
+		billing_value = (
+			get_settings_value_current("Billing Settings", "default_currency")
+			if current
+			else frappe.db.get_single_value("Billing Settings", "default_currency")
+		)
+		billing_currency = (billing_value or "").strip()
+	elif candidate_doctype == "Billing Settings":
+		sys_currency = (
+			get_global_currency_current()
+			if current
+			else (frappe.db.get_default("currency") or "").strip()
+		)
+		billing_currency = (candidate_currency or "").strip()
+	else:
+		sys_currency = (
+			get_global_currency_current()
+			if current
+			else (frappe.db.get_default("currency") or "").strip()
+		)
+		billing_value = (
+			get_settings_value_current("Billing Settings", "default_currency")
+			if current
+			else frappe.db.get_single_value("Billing Settings", "default_currency")
+		)
+		billing_currency = (billing_value or "").strip()
+
+	if sys_currency and billing_currency and sys_currency != billing_currency:
+		frappe.throw(
+			_("Institutional currency mismatch between System Defaults ({0}) and Billing Settings ({1}).").format(
+				sys_currency,
+				billing_currency,
+			)
+		)
+	currency = sys_currency or billing_currency or "HNL"
+	if not frappe.db.exists("Currency", currency):
+		frappe.throw(_("Configured institutional currency {0} does not exist in Currency.").format(currency))
+	return currency
+
+
+def _precision_for_currency(currency: str, current: bool = False) -> int:
+	format_string, units = frappe.db.get_value(
+		"Currency", currency, ["number_format", "fraction_units"], cache=not current, for_update=current
+	) or (None, None)
+	if format_string:
+		return NumberFormat.from_string(format_string).precision
+	return max(0, -(Decimal(1) / Decimal(units or 100)).normalize().as_tuple().exponent)
+
+
+def get_currency_quantum(currency: str | None = None, *, current: bool = False) -> tuple[Decimal, int]:
+	"""Return the effective institutional precision with the currency catalog as fallback."""
+	if current:
+		precision = get_settings_value_current("System Settings", "currency_precision")
+		precision = int(precision) if precision not in (None, "") else None
+	else:
+		precision = get_currency_precision()
+	if precision is None:
+		precision = _precision_for_currency(currency or get_institutional_currency(), current=current)
+	return Decimal(1).scaleb(-precision), precision
+
+
+def validate_currency_coherence_on_save(doc, method=None) -> None:
+	"""Validate currency coherence when System Settings or Billing Settings is saved."""
+	candidate_currency = doc.currency if doc.doctype == "System Settings" else doc.default_currency
+	validate_institutional_currency_coherence(
+		candidate_doctype=doc.doctype,
+		candidate_currency=candidate_currency,
+		current=True,
+	)
 
 
 def _has_billing_cycle_manager_role() -> bool:
@@ -156,178 +266,35 @@ def compute_cycle_start_day_transition(
 	}
 
 
-def _find_open_billing_year(target_date: date) -> str:
-	"""Locate an open Billing Year covering target_date (or matching year)."""
-	by_name = frappe.db.get_value(
-		"Billing Year",
-		{
-			"is_closed": 0,
-			"start_date": ["<=", str(target_date)],
-			"end_date": [">=", str(target_date)],
-		},
-		"name",
-	)
-	if not by_name:
-		by_name = frappe.db.get_value(
-			"Billing Year",
-			{"year_name": target_date.year, "is_closed": 0},
-			"name",
-		)
-	if not by_name:
-		frappe.throw(
-			_("No open Billing Year found covering {0}. Please create or reopen the corresponding Billing Year first.").format(
-				formatdate(target_date)
-			)
-		)
-	return str(by_name)
-
-
-def _assert_cycle_change_preconditions() -> tuple[dict, int]:
-	"""Validate permissions and absence of conflicting cycles under lock."""
-	if not _has_billing_cycle_manager_role():
-		frappe.throw(_("Only Billing Manager or System Manager can change Cycle Start Day."), frappe.PermissionError)
-	frappe.has_permission("Billing Settings", "write", throw=True)
-	frappe.has_permission("Billing Cycle", "create", throw=True)
-
-	# Lock Billing Settings single row and all Billing Cycles to prevent concurrent incompatible changes
-	frappe.db.sql(
-		"SELECT field FROM `tabSingles` WHERE doctype = 'Billing Settings' AND field = 'cycle_start_day' FOR UPDATE"
-	)
-	cycles = frappe.db.sql(
-		"""
-		SELECT name, docstatus, status, start_date, end_date, is_transition_cycle
-		FROM `tabBilling Cycle`
-		WHERE docstatus != 2
-		ORDER BY end_date DESC, creation DESC
-		FOR UPDATE
-		""",
-		as_dict=True,
-	)
-
-	if not cycles:
-		frappe.throw(
-			_("No established Billing Cycles exist yet. Edit Cycle Start Day directly on Billing Settings.")
-		)
-
-	blocking = [c for c in cycles if c.docstatus == 0 or c.status == "Queue"]
-	if blocking:
-		frappe.throw(
-			_(
-				"Cannot change Cycle Start Day while Draft or queued Billing Cycles exist ({0}). "
-				"Submit, finish, or delete them first."
-			).format(", ".join(c.name for c in blocking))
-		)
-
-	prev_day = cint(frappe.db.get_single_value("Billing Settings", "cycle_start_day") or 1)
-	return cycles[0], prev_day
-
-
-@frappe.whitelist(methods=["POST"])
-def preview_cycle_start_day_change(
-	new_cycle_start_day: int | str,
-	effective_date: str | None = None,
-) -> dict:
-	"""Preview the transition and first ordinary period for a Cycle Start Day change."""
-	if not _has_billing_cycle_manager_role():
-		frappe.throw(_("Only Billing Manager or System Manager can preview Cycle Start Day changes."), frappe.PermissionError)
-	frappe.has_permission("Billing Settings", "read", throw=True)
-
-	cycles = frappe.get_all(
-		"Billing Cycle",
-		filters={"docstatus": ["!=", 2]},
-		fields=["name", "docstatus", "status", "start_date", "end_date"],
-		order_by="end_date desc, creation desc",
-		limit=1,
-	)
-	if not cycles:
-		frappe.throw(_("No established Billing Cycles exist yet. Edit Cycle Start Day directly on Billing Settings."))
-
-	last_cycle = cycles[0]
-	prev_day = cint(frappe.db.get_single_value("Billing Settings", "cycle_start_day") or 1)
-	preview = compute_cycle_start_day_transition(
-		new_cycle_start_day=cint(new_cycle_start_day),
-		previous_cycle_start_day=prev_day,
-		last_end_date=last_cycle.end_date,
-		effective_date=effective_date or None,
-	)
-	preview["last_cycle"] = last_cycle.name
-	preview["user"] = frappe.session.user
-	return preview
-
-
-@frappe.whitelist(methods=["POST"])
-def change_cycle_start_day(
-	new_cycle_start_day: int | str,
+def set_cycle_start_day_controlled(
+	new_cycle_start_day: int,
+	*,
+	previous_cycle_start_day: int,
+	effective_date: str,
 	reason: str,
-	effective_date: str | None = None,
-) -> dict:
-	"""Controlled operation to change Cycle Start Day and create the contiguous transition Billing Cycle."""
-	clean_reason = (reason or "").strip()
-	if not clean_reason:
-		frappe.throw(_("A Reason is required to change Cycle Start Day."))
-
-	got_lock = frappe.db.sql("SELECT GET_LOCK('qota_cycle_start_day_change', 0)")[0][0]
-	if not got_lock:
-		frappe.throw(_("Another Cycle Start Day change is currently in progress. Please retry in a moment."))
-
+	transition_cycle_name: str | None = None,
+) -> None:
+	"""Owner operation to persist a controlled Cycle Start Day change under caller's L1a -> L18 lock."""
+	frappe.has_permission("Billing Settings", "write", throw=True)
+	frappe.flags.in_controlled_cycle_change = True
 	try:
-		last_cycle, prev_day = _assert_cycle_change_preconditions()
-		plan = compute_cycle_start_day_transition(
-			new_cycle_start_day=cint(new_cycle_start_day),
-			previous_cycle_start_day=prev_day,
-			last_end_date=last_cycle.end_date,
-			effective_date=effective_date or None,
+		settings = frappe.get_doc("Billing Settings")
+		settings.cycle_start_day = cint(new_cycle_start_day)
+		settings.save()
+		settings.add_comment(
+			"Info",
+			_(
+				"Cycle Start Day changed from {0} to {1} (effective {2}). Transition cycle: {3}. Reason: {4}"
+			).format(
+				cint(previous_cycle_start_day),
+				cint(new_cycle_start_day),
+				formatdate(effective_date),
+				transition_cycle_name or _("None"),
+				reason,
+			),
 		)
-
-		transition_cycle_name = None
-		if plan["transition_needed"]:
-			t_start = getdate(plan["transition_start"])
-			billing_year = _find_open_billing_year(t_start)
-			cycle = frappe.new_doc("Billing Cycle")
-			cycle.fiscal_year = billing_year
-			cycle.fiscal_month = calendar.month_name[t_start.month]
-			cycle.billing_basis = "All"
-			cycle.start_date = plan["transition_start"]
-			cycle.end_date = plan["transition_end"]
-			cycle.posting_date = str(getdate())
-			cycle.edit_posting_date = 0
-			cycle.is_transition_cycle = 1
-			cycle.previous_cycle_start_day = prev_day
-			cycle.applied_cycle_start_day = plan["new_cycle_start_day"]
-			cycle.transition_effective_date = plan["effective_date"]
-			cycle.cycle_change_reason = clean_reason
-			cycle.cycle_change_user = frappe.session.user
-			cycle.cycle_change_at = now_datetime()
-			cycle.insert()
-			transition_cycle_name = cycle.name
-
-		frappe.flags.in_controlled_cycle_change = True
-		try:
-			settings = frappe.get_doc("Billing Settings")
-			settings.cycle_start_day = plan["new_cycle_start_day"]
-			settings.save()
-			settings.add_comment(
-				"Info",
-				_(
-					"Cycle Start Day changed from {0} to {1} (effective {2}). Transition cycle: {3}. Reason: {4}"
-				).format(
-					prev_day,
-					plan["new_cycle_start_day"],
-					formatdate(plan["effective_date"]),
-					transition_cycle_name or _("None"),
-					clean_reason,
-				),
-			)
-		finally:
-			frappe.flags.in_controlled_cycle_change = False
-
-		frappe.db.commit()
-		plan["transition_cycle"] = transition_cycle_name
-		plan["user"] = frappe.session.user
-		plan["reason"] = clean_reason
-		return plan
 	finally:
-		frappe.db.sql("SELECT RELEASE_LOCK('qota_cycle_start_day_change')")
+		frappe.flags.in_controlled_cycle_change = False
 
 
 class BillingSettings(Document):
@@ -372,6 +339,9 @@ class BillingSettings(Document):
 		truncate_discount_decimals: DF.Check
 		water_service_label: DF.Data
 	# end: auto-generated types
+
+	def on_trash(self):
+		block_single_deletion(self)
 
 	def before_validate(self):
 		if not self.contract_discount_selection_priority:

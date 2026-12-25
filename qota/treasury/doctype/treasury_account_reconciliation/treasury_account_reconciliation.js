@@ -4,8 +4,9 @@
 const accountReconciliationReferences = [
 	"Income Receipt",
 	"Expense Receipt",
+	"Bank Deposit",
+	"Bank Deposit Refund",
 	"Treasury Transfer",
-	"Payment Verification",
 	"Treasury Reconciliation Item",
 	"Treasury Reconciliation Operation",
 ];
@@ -13,12 +14,11 @@ const accountReconciliationReferences = [
 async function setCountMode(frm) {
 	if (frm.doc.docstatus !== 0 || !frm.doc.target_name) return;
 	const { target_type, target_name } = frm.doc;
-	const account = target_type === "Treasury Account"
-		? await frappe.db.get_value(target_type, target_name, "account_type")
-		: null;
-	const mode = account?.message?.account_type === "Bank"
-		? "Total Amount"
-		: await frappe.db.get_single_value("Treasury Settings", "cash_count_mode");
+	const { message: mode } = await frappe.call({
+		method: "qota.treasury.doctype.treasury_account_reconciliation.treasury_account_reconciliation.get_reconciliation_count_mode",
+		args: { target_type, target_name },
+		type: "GET",
+	});
 	if (frm.doc.target_type === target_type && frm.doc.target_name === target_name) {
 		await frm.set_value("count_mode", mode || "Total Amount");
 	}

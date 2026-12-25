@@ -14,6 +14,7 @@ from qota.common.money import to_decimal
 from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import get_container_balances
 
 ACCOUNT = "Treasury Account"
+BANK_ACCOUNT = "Bank Account"
 POINT = "Collection Point"
 CYCLE = "Treasury Enablement Cycle"
 LEDGER = "Treasury Ledger Entry"
@@ -25,7 +26,7 @@ RECONCILIATION = "Treasury Reconciliation Operation"
 ACCOUNT_RECONCILIATION = "Treasury Account Reconciliation"
 ZERO = Decimal("0")
 MULTI_CONTAINER_REFERENCES = {
-	"Payment Receipt", "Payment Verification", ADVANCE, "Fund Settlement", TRANSFER,
+	"Payment Receipt", "Bank Deposit", "Bank Deposit Refund", ADVANCE, "Fund Settlement", TRANSFER,
 }
 
 
@@ -46,19 +47,29 @@ def visible_containers(filters=None):
 	filters = filters or {}
 	point = filters.get("collection_point")
 	account = filters.get("treasury_account")
+	bank_account = filters.get("bank_account")
 	if point:
 		require_container(POINT, point)
 	if account:
 		require_container(ACCOUNT, account)
+	if bank_account:
+		require_container(BANK_ACCOUNT, bank_account)
+	has_specific = bool(point or account or bank_account)
 	return {
 		POINT: {row.name: POINT for row in read_rows(POINT, ["name"], {"name": point} if point else {})}
-		if point or not account
+		if (point or not has_specific)
 		else {},
 		ACCOUNT: {
 			row.name: row.account_type
 			for row in read_rows(ACCOUNT, ["name", "account_type"], {"name": account} if account else {})
 		}
-		if account or not point
+		if (account or not has_specific)
+		else {},
+		BANK_ACCOUNT: {
+			row.name: BANK_ACCOUNT
+			for row in read_rows(BANK_ACCOUNT, ["name"], {"name": bank_account} if bank_account else {})
+		}
+		if (bank_account or not has_specific)
 		else {},
 	}
 
@@ -210,27 +221,16 @@ def _reference_context_visible(doctype, name, containers):
 			can_see_container(containers, doc.get(f"{side}_type"), doc.get(f"{side}_name"))
 			for side in ("origin", "destination")
 		)
-	if doctype == "Payment Verification":
-		return (
-			not doc.treasury_account or can_see_container(containers, ACCOUNT, doc.treasury_account)
-		) and _can_read_reference("Payment Receipt", doc.payment_receipt, containers)
+	if doctype in ("Bank Deposit", "Bank Deposit Refund"):
+		return not doc.bank_account or can_see_container(containers, BANK_ACCOUNT, doc.bank_account)
 	if doctype == "Payment Receipt":
 		endpoints = [
-			(POINT, doc.collection_point), (ACCOUNT, doc.destination_account), (POINT, doc.refund_collection_point),
-			(ACCOUNT, doc.refund_treasury_account), (doc.custodial_container_type, doc.custodial_container_name),
-			*((ACCOUNT, row.destination_account) for row in doc.payment_methods),
+			(POINT, doc.collection_point),
+			(BANK_ACCOUNT, doc.bank_account),
+			(POINT, doc.refund_collection_point),
+			(ACCOUNT, doc.refund_treasury_account),
+			(BANK_ACCOUNT, doc.refund_bank_account),
 		]
-		for row in doc.payment_methods:
-			if row.custodial_source_receipt:
-				if not frappe.has_permission("Payment Receipt", "read", doc=row.custodial_source_receipt):
-					return False
-				source = frappe.db.get_value(
-					"Payment Receipt", row.custodial_source_receipt,
-					["custodial_container_type", "custodial_container_name"],
-				)
-				if not source:
-					return False
-				endpoints.append(source)
 		return all(not endpoint or can_see_container(containers, kind, endpoint) for kind, endpoint in endpoints)
 	return can_see_container(containers, doc.origin_type, doc.origin_name) and (
 		not doc.complement_for or _fund_settlement_context_visible(doc.complement_for, containers)

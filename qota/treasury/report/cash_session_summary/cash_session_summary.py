@@ -10,8 +10,10 @@ import frappe
 from frappe import _
 from frappe.utils import getdate
 
+from qota.collections.doctype.payment_receipt.payment_receipt import get_cash_session_non_cash_totals
 from qota.common.money import to_decimal
 from qota.treasury.report.common import (
+	BANK_ACCOUNT,
 	LEDGER,
 	POINT,
 	SESSION,
@@ -46,8 +48,7 @@ _SESSION_FIELDS = [
 	"is_exceptional_closure",
 ]
 _FLOW_FIELDS = ["cash_session", "container_name", "movement_type", "physical_delta"]
-_CASH_RECEIPTS = {"Payment Receipt Cash", "Combined Payment Cash Reserve"}
-_OTHER_TENDERS = ("Bank Transfer", "Bank Deposit", "Card", "Check")
+_CASH_RECEIPTS = {"Payment Receipt Cash"}
 
 
 def execute(filters=None):
@@ -139,7 +140,10 @@ def _session_rows(sessions, movement_filters=(), *, include_non_cash=True):
 		# Cash Session authorizes its custody totals. This projection is limited
 		# to the already authorized sessions and does not return ledger documents.
 		movements = frappe.get_all(LEDGER, fields=_FLOW_FIELDS, filters=filters)
-	non_cash = _session_non_cash(by_session, quantums) if include_non_cash else {}
+	non_cash = (
+		get_cash_session_non_cash_totals(by_session, quantums, visible_containers()[BANK_ACCOUNT])
+		if include_non_cash else {}
+	)
 	flows = defaultdict(lambda: defaultdict(lambda: ZERO))
 	for movement in movements:
 		session = by_session[movement.cash_session]
@@ -191,35 +195,3 @@ def _session_rows(sessions, movement_filters=(), *, include_non_cash=True):
 		if not row.closed_at:
 			row.expected_closing_cash = row.counted_closing_cash = row.closing_difference = None
 	return sessions
-
-
-def _session_non_cash(sessions, quantums):
-	receipts = {
-		row.name: row.cash_session
-		for row in read_rows(
-			"Payment Receipt",
-			["name", "cash_session", "collection_point"],
-			{"docstatus": 1, "cash_session": ["in", list(sessions)]},
-		)
-		if row.get("cash_session") in sessions
-		and row.get("collection_point") == sessions[row.cash_session].collection_point
-	}
-	if not receipts:
-		return {}
-	accounts = visible_containers()["Treasury Account"]
-	rows = frappe.get_all(
-		"Payment Receipt Payment",
-		fields=["parent", "amount", "destination_account"],
-		filters={
-			"parent": ["in", list(receipts)],
-			"parenttype": "Payment Receipt",
-			"parentfield": "payment_methods",
-			"payment_method": ["in", _OTHER_TENDERS],
-		},
-	)
-	totals = defaultdict(lambda: ZERO)
-	for row in rows:
-		session = receipts[row.parent]
-		if not row.destination_account or row.destination_account in accounts:
-			totals[session] += to_decimal(row.amount, quantums[session])
-	return totals

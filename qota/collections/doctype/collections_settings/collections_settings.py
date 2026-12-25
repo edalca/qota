@@ -9,8 +9,7 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, flt
-
-from qota.treasury.doctype.treasury_settings.treasury_settings import is_treasury_enabled
+from qota.common.transactions import block_single_deletion
 
 
 class CollectionsSettings(Document):
@@ -29,7 +28,6 @@ class CollectionsSettings(Document):
 		default_annual_interest_rate: DF.Percent
 		down_payment_validity_days: DF.Int
 		enable_change_calculation: DF.Check
-		enable_payment_verification: DF.Check
 		installment_due_days: DF.Int
 		minimum_down_payment_percentage: DF.Percent
 		require_down_payment: DF.Check
@@ -65,6 +63,9 @@ class CollectionsSettings(Document):
 		if default_rate < 0:
 			frappe.throw(_("Default Annual Interest Rate cannot be negative."))
 
+	def on_trash(self):
+		block_single_deletion(self)
+
 
 def get_collections_settings() -> CollectionsSettings:
 	"""Return the Collections Settings Single with deterministic defaults when uninitialized."""
@@ -77,7 +78,6 @@ def get_collections_settings() -> CollectionsSettings:
 	if not has_saved_rows:
 		doc.allow_partial_payments = 0
 		doc.enable_change_calculation = 0
-		doc.enable_payment_verification = 0
 		doc.allow_balance_transfer = 0
 		doc.allow_own_contract_transfer = 0
 		doc.allow_third_party_transfer = 0
@@ -92,10 +92,3 @@ def get_collections_settings() -> CollectionsSettings:
 		doc.default_annual_interest_rate = 0
 		doc.allow_interest_capitalization_on_restructuring = 0
 	return doc
-
-
-def is_payment_verification_required(*, treasury_enabled: bool | None = None) -> bool:
-	"""Return True when non-cash payment receipts require operational verification."""
-	if treasury_enabled is None:
-		treasury_enabled = is_treasury_enabled()
-	return treasury_enabled or bool(cint(get_collections_settings().enable_payment_verification))

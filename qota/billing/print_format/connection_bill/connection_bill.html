@@ -1,3 +1,5 @@
+{% set currency = doc.get("currency") or frappe.db.get_default("currency") or frappe.db.get_single_value("Billing Settings", "default_currency") %}
+<style>@media print { .action-banner.print-hide { display: none !important; } tr { page-break-inside: avoid; } }</style>
 <style>
 * { -webkit-print-color-adjust: exact !important; color-adjust: exact !important; print-color-adjust: exact !important; }
 </style>
@@ -22,9 +24,10 @@
             </span>
         </div>
         <div style="margin-top: 8px; font-size: 11px; color: #636e72;">
+            {% if currency %}{{ _("Currency") | e }}: {{ currency | e }} &nbsp;|&nbsp;{% endif %}
             {{ _("Ref") | e }}: <strong>{{ doc.name | e }}</strong>
             &nbsp;&nbsp;|&nbsp;&nbsp;
-            {{ _("Date") | e }}: <strong>{{ (frappe.utils.format_date(doc.posting_date, "dd/MM/yyyy") if doc.posting_date else frappe.utils.format_date(frappe.utils.today(), "dd/MM/yyyy")) | e }}</strong>
+            {{ _("Date") | e }}: <strong>{{ (frappe.utils.format_date(doc.posting_date, "dd/MM/yyyy") if doc.posting_date else "—") | e }}</strong>
         </div>
     </div>
 
@@ -36,7 +39,7 @@
         </tr>
         <tr>
             <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Contract") | e }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ doc.service_contract | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (doc.service_contract or "—") | e }}</td>
             <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Service Category") | e }}</td>
             <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (doc.service_category or "—") | e }}</td>
         </tr>
@@ -83,11 +86,11 @@
             <td style="background: #fef5e7; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Status") | e }}</td>
             <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 700;">
                 {% if doc.status == "Paid" %}
-                    <span style="color: #00b894;">{{ _(doc.status) | e }}</span>
+                    <span style="color: #00b894;">{{ _(doc.status or "Draft", context="Connection Bill") | e }}</span>
                 {% elif doc.status == "Unpaid" %}
-                    <span style="color: #d63031;">{{ _(doc.status) | e }}</span>
+                    <span style="color: #d63031;">{{ _(doc.status or "Draft", context="Connection Bill") | e }}</span>
                 {% else %}
-                    {{ _(doc.status) | e }}
+                    {{ _(doc.status or "Draft", context="Connection Bill") | e }}
                 {% endif %}
             </td>
         </tr>

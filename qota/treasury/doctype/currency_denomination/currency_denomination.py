@@ -12,7 +12,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint
 
-from qota.common.money import (
+from qota.billing.doctype.billing_settings.billing_settings import (
 	get_currency_quantum,
 	get_settings_value_current,
 	get_institutional_currency,
@@ -74,6 +74,26 @@ def _ensure_active_denominations_remain(currency: str, exclude_name: str | None 
 def _is_compatible(value, quantum: Decimal) -> bool:
 	amount = Decimal(str(value))
 	return amount.is_finite() and amount > 0 and amount % quantum == 0
+
+
+def assert_active_denominations_configured(currency: str, precision: int) -> None:
+	"""Owner check ensuring at least one active, quantum-compatible denomination exists for `currency`."""
+	rows = frappe.db.sql(
+		"""
+		SELECT denomination_value
+		FROM `tabCurrency Denomination`
+		WHERE currency = %s AND is_active = 1
+		LOCK IN SHARE MODE
+		""",
+		(currency,),
+	)
+	quantum = Decimal(1).scaleb(-cint(precision))
+	if not any(_is_compatible(value, quantum) for (value,) in rows):
+		frappe.throw(
+			_(
+				"At least one active Currency Denomination for {0} must be configured before using By Denomination mode."
+			).format(currency)
+		)
 
 
 class CurrencyDenomination(Document):

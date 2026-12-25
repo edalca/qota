@@ -1,7 +1,7 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
-"""Named MariaDB checks for DP-TRE-08 institutional fund settlements."""
+"""Named MariaDB checks for institutional fund settlements."""
 
 import json
 import os
@@ -14,7 +14,7 @@ from unittest.mock import patch
 import frappe
 
 from qota.common.dates import local_today
-from qota.common.money import get_institutional_currency
+from qota.billing.doctype.billing_settings.billing_settings import get_institutional_currency
 from qota.tests.treasury_concurrency_database import _run_two_threads_isolated
 from qota.treasury.doctype.cash_session.cash_session import close_session, open_cash_session
 from qota.treasury.doctype.expense_receipt.expense_receipt import ExpenseReceipt
@@ -73,7 +73,7 @@ class TreasuryFundSettlementDatabaseTests(unittest.TestCase):
 		for account in (self.origin, self.alternate):
 			frappe.get_doc({
 				"doctype": "Treasury Opening Balance", "target_type": "Treasury Account", "target_name": account,
-				"opening_amount": 10000, "justification": "Initial balance for DP-TRE-08",
+				"opening_amount": 10000, "justification": "Initial balance for fund settlement tests",
 				"posting_date": local_today(),
 			}).insert().submit()
 
@@ -217,6 +217,36 @@ class TreasuryFundSettlementDatabaseTests(unittest.TestCase):
 		self._assert_balance(self.origin, 5000)
 		self._assert_balance(self.alternate, 10800)
 
+	def test_total_settlement_cannot_leave_a_submitted_expense_unclaimed(self):
+		advance = self._advance(100)
+		omitted = self._expense(advance, 20)
+		selected = self._expense(advance, 100)
+		with self.assertRaises(frappe.ValidationError):
+			self._settlement(advance, selected).submit()
+		self.assertEqual(advance.reload().pending_amount, 100)
+		for expense in (omitted, selected):
+			self.assertFalse(expense.reload().fund_settlement)
+
+	def test_direct_expense_cancellation_preserves_the_original_amount(self):
+		from qota.treasury.doctype.expense_receipt.expense_receipt import cancel_expense_receipt_with_reason
+
+		doc = frappe.get_doc({
+			"doctype": "Expense Receipt", "posting_date": local_today(), "expense_category": self.category,
+			"treasury_beneficiary": self.beneficiary, "funding_source_type": "Treasury Account",
+			"treasury_account": self.origin, "payment_method": "Cash", "amount": 10, "description": "Travel",
+		}).insert().submit().reload()
+		doc.amount = 90
+		doc.cancellation_reason = "Correction"
+		with self.assertRaises(frappe.PermissionError):
+			doc.cancel()
+		self.assertEqual((doc.reload().docstatus, doc.amount), (1, 10))
+		self._assert_balance(self.origin, 9990)
+		cancel_expense_receipt_with_reason(doc.name, "Correction")
+		self._assert_balance(self.origin, 10000)
+		self.assertEqual(doc.reload().docstatus, 2)
+		self.assertEqual(frappe.db.get_value("Treasury Ledger Entry", doc.reversal_ledger_entry, "reverses_entry"),
+			doc.treasury_ledger_entry)
+
 	def test_partial_settlement_rejects_reused_expense_and_can_close_remaining_portion(self):
 		advance = self._advance()
 		first = self._expense(advance, 3000)
@@ -357,22 +387,42 @@ class TreasuryFundSettlementDatabaseTests(unittest.TestCase):
 		self._expect_rejection("remaining fund advance capacity", lambda: draft.reload().submit())
 
 	def test_bank_cannot_disburse_or_receive_a_new_return(self):
+		with self.assertRaises(frappe.ValidationError):
+			frappe.get_doc({
+				"doctype": "Treasury Account", "account_name": f"BadBank {self.tag}",
+				"account_type": "Bank", "enabled": 1,
+			}).insert()
 		bank = frappe.get_doc({
-			"doctype": "Treasury Account", "account_name": f"Bank {self.tag}",
-			"account_type": "Bank", "bank_name": "Test Bank", "enabled": 1,
+			"doctype": "Bank Account", "account_name": f"Bank {self.tag}",
+			"bank_name": "Test Bank", "account_number": f"BA-{self.tag[:8]}", "enabled": 1,
 		}).insert().name
-		self._expect_rejection("not allowed for this operation", lambda: self._draft(100, origin=bank))
-		self._expect_rejection("policies apply only to cash", lambda: self._policy(bank))
+		with self.assertRaises(frappe.ValidationError):
+			frappe.get_doc({
+				"doctype": "Fund Advance",
+				"posting_date": frappe.utils.today(),
+				"origin_type": "Bank Account",
+				"origin_name": bank,
+				"beneficiary": self.beneficiary,
+				"amount": 100,
+				"purpose": "Bank origin rejected",
+				"due_date": frappe.utils.today(),
+			}).insert()
 		advance = self._advance(100)
-		self._expect_rejection(
-			"not allowed for this operation", lambda: self._settlement(advance, return_destination=bank, reference=self.tag),
-		)
+		with self.assertRaises(frappe.ValidationError):
+			frappe.get_doc({
+				"doctype": "Fund Settlement",
+				"posting_date": frappe.utils.today(),
+				"fund_advance": advance.name,
+				"returned_amount": 100,
+				"return_destination_type": "Bank Account",
+				"return_destination_name": bank,
+				"return_reference": self.tag,
+			}).insert()
 
 	def test_historical_bank_advance_can_be_settled_at_a_cash_destination(self):
 		advance = self._advance(100)
-		# Model the recorded origin type of a disbursement made before the
-		# cash-only rule on this disposable database.
-		frappe.db.set_value("Treasury Account", self.origin, {"account_type": "Bank", "bank_name": "Historical Bank"})
+		# Model the recorded origin type of a disbursement made before the cash-only rule on this disposable database.
+		frappe.db.sql("UPDATE `tabTreasury Account` SET account_type = 'Bank' WHERE name = %s", (self.origin,))
 		self.assertNotIn(self.origin, [row["name"] for row in get_treasury_monitor()["capacity"]])
 		settlement = self._settlement(advance, return_destination=self.alternate, reference=self.tag)
 		receive_return_and_submit(settlement.name, 100)

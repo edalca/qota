@@ -7,13 +7,19 @@
  "field_order": [
   "header_section",
   "posting_date",
+  "income_purpose",
   "income_category",
   "treasury_beneficiary",
   "column_break_header",
   "status",
+  "destination_type",
   "treasury_account",
+  "bank_account",
   "payment_method",
   "reference_no",
+  "same_day_cutoff_classification",
+  "cutoff_determination_note",
+  "active_bank_reference_key",
   "financial_section",
   "currency",
   "currency_precision",
@@ -42,6 +48,16 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Posting Date",
+   "reqd": 1
+  },
+  {
+   "default": "General Institutional Income",
+   "fieldname": "income_purpose",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Income Purpose",
+   "options": "General Institutional Income\nPOS Settlement Credit",
    "reqd": 1
   },
   {
@@ -75,13 +91,32 @@
    "read_only": 1
   },
   {
+   "default": "Treasury Account",
+   "fieldname": "destination_type",
+   "fieldtype": "Select",
+   "in_standard_filter": 1,
+   "label": "Destination Type",
+   "options": "Treasury Account\nBank Account",
+   "reqd": 1
+  },
+  {
+   "depends_on": "eval:doc.destination_type == 'Treasury Account'",
    "fieldname": "treasury_account",
    "fieldtype": "Link",
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Destination Account",
-   "options": "Treasury Account",
-   "reqd": 1
+   "mandatory_depends_on": "eval:doc.destination_type == 'Treasury Account'",
+   "options": "Treasury Account"
+  },
+  {
+   "depends_on": "eval:doc.destination_type == 'Bank Account'",
+   "fieldname": "bank_account",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Destination Bank Account",
+   "mandatory_depends_on": "eval:doc.destination_type == 'Bank Account'",
+   "options": "Bank Account"
   },
   {
    "default": "Cash",
@@ -97,6 +132,28 @@
    "fieldname": "reference_no",
    "fieldtype": "Data",
    "label": "Reference / Check No."
+  },
+  {
+   "depends_on": "eval:doc.destination_type == 'Bank Account'",
+   "fieldname": "same_day_cutoff_classification",
+   "fieldtype": "Select",
+   "label": "Same-Day Opening Cutoff Classification",
+   "options": "\nAfter Cutoff"
+  },
+  {
+   "depends_on": "eval:doc.destination_type == 'Bank Account' && doc.same_day_cutoff_classification == 'After Cutoff'",
+   "fieldname": "cutoff_determination_note",
+   "fieldtype": "Small Text",
+   "label": "Cutoff Determination Note"
+  },
+  {
+   "fieldname": "active_bank_reference_key",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Active Bank Reference Key",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1
   },
   {
    "fieldname": "financial_section",

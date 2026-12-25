@@ -8,6 +8,7 @@ from frappe.model.document import Document
 from frappe.utils import add_days, flt, fmt_money, formatdate, getdate, today
 
 from qota.service_management.doctype.contract_service.contract_service import suspend_service
+from qota.common.transactions import block_document_rename, block_finalized_document_trash
 
 
 _LEGACY_MSG = _(
@@ -408,3 +409,9 @@ class ServiceSuspension(Document):
 		reading.remarks = _("Closure reading (Suspension {0})").format(self.name)
 		reading.insert(ignore_permissions=True)
 		reading.submit()
+
+	def before_rename(self, old=None, new=None, merge=False):
+		block_document_rename(self, old, new, merge=merge)
+
+	def on_trash(self):
+		block_finalized_document_trash(self)

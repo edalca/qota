@@ -4,7 +4,7 @@
 frappe.ui.form.on("Billing Regularization", {
 	setup(frm) {
 		frm.set_query("service_contract", () => ({
-			filters: { docstatus: 1, status: ["not in", ["Closed", "Cancelled"]] },
+			filters: { docstatus: 1, status: frm.doc.mode === "Period Exclusion" ? ["!=", "Cancelled"] : ["not in", ["Closed", "Cancelled"]] },
 		}));
 		for (const field of ["first_billing_cycle", "last_billing_cycle"]) {
 			frm.set_query(field, () => ({ filters: { docstatus: ["!=", 2] } }));
@@ -26,6 +26,18 @@ frappe.ui.form.on("Billing Regularization", {
 	},
 
 	refresh(frm) {
+		const { service_rate, reason, evidence } = frm.doc;
+		// Only the exact generated pair on a rate adjustment.
+		if (service_rate && reason === "Confirmed retroactive tariff"
+			&& evidence === `Service Rate ${service_rate}`) {
+			if (!frm.doc.docstatus) {
+				frm.set_df_property("reason", "description", __("Confirmed retroactive tariff"));
+				frm.set_df_property("evidence", "description", frappe.utils.escape_html(__("Service Rate {0}", [service_rate])));
+				// Keep editable historical source text visible.
+			}
+			frm.fields_dict.reason.$wrapper.find(".control-value").text(__("Confirmed retroactive tariff"));
+			frm.fields_dict.evidence.$wrapper.find(".control-value").text(__("Service Rate {0}", [service_rate]));
+		}
 		const canAuthorize = frappe.user.has_role("System Manager")
 			|| frappe.user.has_role(frm.doc.mode === "Debt Waiver" ? "Collections Manager" : "Billing Manager");
 		if (!canAuthorize) return;

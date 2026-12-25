@@ -29,9 +29,7 @@
   "min_overdue_refinancing_count",
   "min_overdue_refinancing_amount",
   "other_reasons_section",
-  "allow_suspension_on_request",
-  "column_break_other_reasons",
-  "allow_suspension_for_infraction",
+  "allowed_reasons",
   "suspension_schedule_section",
   "grace_period_days",
   "min_suspension_notice_days",
@@ -45,10 +43,6 @@
   "service_charges_tab",
   "charge_policies_section",
   "requires_connection_charge",
-  "reconnection_charges_section",
-  "reconnection_charge_on_arrears",
-  "reconnection_charge_on_infraction",
-  "reconnection_charge_on_request",
   "fine_policies_section",
   "allows_fines",
   "late_payment_charges_section",
@@ -68,20 +62,20 @@
    "label": "General"
   },
   {
-   "fieldname": "service_name",
-   "fieldtype": "Data",
-   "in_list_view": 1,
-   "label": "Service Name",
-   "reqd": 1,
-   "unique": 1
-  },
-  {
    "default": "1",
    "fieldname": "is_active",
    "fieldtype": "Check",
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Is Active"
+  },
+  {
+   "fieldname": "service_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Service Name",
+   "reqd": 1,
+   "unique": 1
   },
   {
    "fieldname": "description",
@@ -214,25 +208,15 @@
    "depends_on": "eval:doc.is_suspendable==1",
    "fieldname": "other_reasons_section",
    "fieldtype": "Section Break",
-   "label": "Other Suspension Reasons"
+   "label": "Administrative Suspensions"
   },
   {
-   "default": "1",
+   "fieldname": "allowed_reasons",
+   "fieldtype": "Table MultiSelect",
+   "label": "Allowed Administrative Reasons",
+   "options": "Service Policy Reason",
    "depends_on": "eval:doc.is_suspendable==1",
-   "fieldname": "allow_suspension_on_request",
-   "fieldtype": "Check",
-   "label": "Allow Suspension on Subscriber Request"
-  },
-  {
-   "fieldname": "column_break_other_reasons",
-   "fieldtype": "Column Break"
-  },
-  {
-   "default": "1",
-   "depends_on": "eval:doc.is_suspendable==1",
-   "fieldname": "allow_suspension_for_infraction",
-   "fieldtype": "Check",
-   "label": "Allow Suspension for Infraction"
+   "read_only": 0
   },
   {
    "depends_on": "eval:doc.is_suspendable==1",
@@ -315,33 +299,6 @@
    "fieldname": "requires_connection_charge",
    "fieldtype": "Check",
    "label": "Requires Connection Charge"
-  },
-  {
-   "depends_on": "eval:doc.is_suspendable==1",
-   "fieldname": "reconnection_charges_section",
-   "fieldtype": "Section Break",
-   "label": "Reconnection"
-  },
-  {
-   "default": "1",
-   "depends_on": "eval:doc.is_suspendable==1 && (doc.allow_suspension_for_arrears==1 || doc.allow_suspension_for_refinancing_arrears==1)",
-   "fieldname": "reconnection_charge_on_arrears",
-   "fieldtype": "Check",
-   "label": "Charge Reconnection on Arrears"
-  },
-  {
-   "default": "1",
-   "depends_on": "eval:doc.is_suspendable==1 && doc.allow_suspension_for_infraction==1",
-   "fieldname": "reconnection_charge_on_infraction",
-   "fieldtype": "Check",
-   "label": "Charge Reconnection on Infraction"
-  },
-  {
-   "default": "0",
-   "depends_on": "eval:doc.is_suspendable==1 && doc.allow_suspension_on_request==1",
-   "fieldname": "reconnection_charge_on_request",
-   "fieldtype": "Check",
-   "label": "Charge Reconnection on Subscriber Request"
   },
   {
    "fieldname": "fine_policies_section",
@@ -434,7 +391,7 @@
    "link_fieldname": "service_type"
   }
  ],
- "modified": "2026-11-26 22:50:00.000000",
+ "modified": "2026-12-20 01:41:00",
  "modified_by": "Administrator",
  "module": "Service Management",
  "name": "Service Type",

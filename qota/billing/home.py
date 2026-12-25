@@ -8,9 +8,24 @@ from decimal import Decimal
 
 import frappe
 from frappe.query_builder.functions import Count
-from frappe.utils import add_days, cint, getdate
+from frappe.utils import add_days, cint
 
-from qota.billing.engine import missing_meter_reading
+from qota.billing.doctype.billing_cycle.billing_cycle import (
+	can_issue_missing_bills,
+	earliest_billing_date,
+	get_recent_visible_cycles,
+	get_visible_due_cycles,
+	generate_bills_and_link_advances,
+	require_missing_bill_issuer,
+)
+from qota.billing.doctype.billing_regularization.billing_regularization import (
+	get_visible_cycle_regularization_metrics,
+	get_visible_period_exclusions,
+)
+from qota.billing.doctype.meter_reading.meter_reading import (
+	count_pending_periodic_readings,
+	missing_meter_reading,
+)
 from qota.billing.periods import (
 	BILLED,
 	EXCLUDED,
@@ -20,15 +35,14 @@ from qota.billing.periods import (
 	active_service_days,
 	billing_period,
 )
-from qota.billing.utils import _BILL_ACTION_ROLES, _require_billing_actor, generate_bills_and_link_advances
 from qota.common.dates import local_today
 from qota.common.home import can_read_fields, read_rows
-from qota.common.money import get_currency_quantum, get_institutional_currency, to_decimal
-
-_CYCLE_FIELDS = (
-	"name", "fiscal_year", "fiscal_month", "start_date", "end_date", "docstatus", "status", "billing_basis",
-	"earliest_billing_date", "reading_window_days_applied", "reading_window_start", "is_transition_cycle",
+from qota.billing.doctype.billing_settings.billing_settings import (
+	get_currency_quantum,
+	get_institutional_currency,
 )
+from qota.common.money import to_decimal
+
 _BILL_FIELDS = ("name", "service_contract", "docstatus", "billing_cycle", "fiscal_year", "fiscal_month", "start_date", "end_date")
 _CONTRACT_FILTERS = {"docstatus": 1, "status": ["in", ["Active", "Suspended"]]}
 _PAGE_SIZE = 40
@@ -36,10 +50,6 @@ _PAGE_SIZE = 40
 
 def _period(cycle):
 	return billing_period(cycle.start_date, cycle.end_date, cycle=cycle.name, year=cycle.fiscal_year, month=cycle.fiscal_month)
-
-
-def _earliest(cycle):
-	return getdate(cycle.earliest_billing_date or add_days(cycle.end_date, cint(cycle.reading_window_days_applied) + 1))
 
 
 def _children(doctype, parenttype, parents, parentfield, fields, **kwargs):
@@ -64,28 +74,7 @@ def _complete_rows(doctype, fields, filters):
 
 
 def _exclusions(contracts):
-	if not contracts:
-		return []
-	items = ("service_contract", "billing_cycle", "billing_year", "fiscal_month", "result")
-	if not can_read_fields("Billing Regularization", ("mode", "docstatus")) or not can_read_fields(
-		"Billing Regularization Item", items, parent_doctype="Billing Regularization",
-	):
-		return None
-	parents = frappe.get_list("Billing Regularization",
-		filters={"docstatus": 1, "mode": "Period Exclusion"}, pluck="name", order_by=None, limit_page_length=0)
-	children = _children("Billing Regularization Item", "Billing Regularization", parents, "items", items,
-		service_contract=["in", contracts], result="Processed")
-	regularization = frappe.qb.DocType("Billing Regularization")
-	item = frappe.qb.DocType("Billing Regularization Item")
-	total = (frappe.qb.from_(item).join(regularization).on(item.parent == regularization.name)
-		.select(Count(item.name)).where(
-			regularization.docstatus == 1).where(regularization.mode == "Period Exclusion")
-		.where(item.parenttype == "Billing Regularization").where(item.parentfield == "items")
-		.where(item.service_contract.isin(contracts)).where(item.result == "Processed")).run()[0][0]
-	if children is None or len(children) != total:
-		return None
-	return [frappe._dict(name=row.parent, service_contract=row.service_contract, billing_cycle=row.billing_cycle,
-		fiscal_year=row.billing_year, fiscal_month=row.fiscal_month) for row in children]
+	return get_visible_period_exclusions(contracts)
 
 
 def _evidence(contracts, *, needs_consumption=True):
@@ -143,14 +132,10 @@ def _candidates(end, contract=None):
 def _visible_year(cycle, *, open_only=False):
 	filters = {"name": cycle.fiscal_year}
 	if open_only:
-		filters["is_closed"] = 0
+		from qota.billing.doctype.billing_year.billing_year import open_year_filters
+
+		filters.update(open_year_filters())
 	return bool(read_rows("Billing Year", ("name",), filters))
-
-
-def _selected_cycles(today):
-	return read_rows("Billing Cycle", _CYCLE_FIELDS,
-		{"docstatus": ["!=", 2], "start_date": ["<=", today]},
-		order_by="start_date desc, name desc", limit_page_length=2)
 
 
 def _bill_matches(row, cycle):
@@ -195,26 +180,7 @@ def _distribution(bills, quantum):
 
 
 def _regularization_metrics(cycle):
-	fields = ("name", "mode", "service_rate", "docstatus")
-	rows = read_rows("Billing Regularization", fields, {"docstatus": 1}, order_by=None, limit_page_length=0)
-	if rows is None:
-		return {}
-	by_name = {row.name: row for row in rows}
-	items = ("service_contract", "billing_cycle", "billing_year", "fiscal_month", "result")
-	candidates = _children("Billing Regularization Item", "Billing Regularization", by_name, "items", items,
-		billing_year=cycle.fiscal_year, fiscal_month=cycle.fiscal_month,
-		result=["in", ["Processed", "No Economic Difference"]])
-	adjustments = _children("Billing Regularization Item", "Billing Regularization", [
-		row.name for row in rows if row.mode == "Billing Adjustment" and row.service_rate
-	], "items", ("service_contract", "delta", "result", "executed_at"),
-		result="Processed", delta=["!=", 0],
-		executed_at=["between", [f"{cycle.start_date} 00:00:00", f"{cycle.end_date} 23:59:59.999999"]])
-	metrics = {}
-	if candidates is not None:
-		metrics["regularizations"] = len({row.parent for row in candidates if not row.billing_cycle or row.billing_cycle == cycle.name})
-	if adjustments is not None:
-		metrics["rate_adjustments"] = len({row.service_contract for row in adjustments})
-	return metrics
+	return get_visible_cycle_regularization_metrics(cycle)
 
 
 def _period_pending(cycle, contracts, evidence):
@@ -249,7 +215,7 @@ def get_home():
 	currency = get_institutional_currency()
 	quantum, precision = get_currency_quantum(currency)
 	result = {"metrics": {}, "currency": currency, "currency_precision": precision, "period": None}
-	cycles = _selected_cycles(today)
+	cycles = get_recent_visible_cycles(today)
 	if not cycles or not _visible_year(cycle := cycles[0]):
 		return result
 	result["period"] = {"cycle": cycle.name, "start": cycle.start_date, "end": cycle.end_date}
@@ -264,7 +230,7 @@ def get_home():
 		result["distribution"] = _distribution(bills, quantum)
 	metrics.update(_regularization_metrics(cycle))
 
-	if _earliest(cycle) > today or cycle.docstatus != 1 or not _visible_year(cycle, open_only=True):
+	if earliest_billing_date(cycle) > today or cycle.docstatus != 1 or not _visible_year(cycle, open_only=True):
 		return result
 	contracts = _candidates(cycle.end_date)
 	if contracts is None or not can_read_fields("Meter Reading", ("consumption", "reading_date", "billing_cycle", "docstatus")):
@@ -300,20 +266,9 @@ def _continuity(contract=None, from_date=None, to_date=None):
 		"Meter Reading", ("docstatus", "consumption", "reading_date", "billing_cycle"),
 	):
 		return None
-	years = read_rows("Billing Year", ("name",), {"is_closed": 0}, order_by=None, limit_page_length=0)
-	if years is None:
-		return None
-	filters = {"docstatus": 1, "status": ["in", ["Pending", "Completed"]],
-		"fiscal_year": ["in", [row.name for row in years]]}
-	if from_date:
-		filters["end_date"] = [">=", getdate(from_date)]
-	if to_date:
-		filters["start_date"] = ["<=", getdate(to_date)]
-	cycles = read_rows("Billing Cycle", _CYCLE_FIELDS, filters,
-		order_by="start_date, name", limit_page_length=0) if years else []
+	cycles = get_visible_due_cycles(from_date, to_date, local_today())
 	if cycles is None:
 		return None
-	cycles = [cycle for cycle in cycles if _earliest(cycle) <= local_today()]
 	if not cycles:
 		return []
 	contracts = _candidates(cycles[-1].end_date, contract)
@@ -348,7 +303,7 @@ def get_continuity(offset=None, contract=None, from_date=None, to_date=None):
 		"pending": len(gaps),
 		"contracts": len({row["contract"] for row in gaps}),
 		"issues": sum(bool(row["issue"]) for row in gaps),
-		"can_generate": _can_generate(),
+		"can_generate": can_issue_missing_bills(),
 	}
 	if offset is not None:
 		start = max(0, cint(offset))
@@ -360,83 +315,10 @@ def get_continuity(offset=None, contract=None, from_date=None, to_date=None):
 	return result
 
 
-def _can_generate():
-	return (
-		bool(set(frappe.get_roles()).intersection(_BILL_ACTION_ROLES))
-		and frappe.has_permission("Monthly Bill", "create") and frappe.has_permission("Monthly Bill", "submit")
-	)
-
-
 @frappe.whitelist(methods=["POST"])
 def generate_missing_bills(contract=None, from_date=None, to_date=None):
-	_require_billing_actor()
-	frappe.has_permission("Monthly Bill", "create", throw=True)
-	frappe.has_permission("Monthly Bill", "submit", throw=True)
+	require_missing_bill_issuer()
 	gaps = _continuity(contract, from_date, to_date)
 	if gaps is None:
 		raise frappe.PermissionError
 	return generate_bills_and_link_advances(gaps)
-
-
-def get_pending_readings():
-	"""Count service/cycle pairs whose reading window has opened and still need metering."""
-	cycles = read_rows("Billing Cycle", _CYCLE_FIELDS, {
-		"docstatus": ["!=", 2], "reading_window_days_applied": [">", 0],
-		"reading_window_start": ["<=", local_today()],
-	}, order_by="end_date, name", limit_page_length=0)
-	if cycles is None:
-		return None
-	years = read_rows("Billing Year", ("name",), {"is_closed": 0}, limit_page_length=0, order_by=None)
-	if years is None:
-		return None
-	open_years = {row.name for row in years}
-	cycles = [cycle for cycle in cycles if cycle.fiscal_year in open_years]
-	if not cycles:
-		return {"count": 0, "services": [], "cycle": None}
-	contracts = _candidates(cycles[-1].end_date)
-	if contracts is None:
-		return None
-	evidence = _evidence(contracts, needs_consumption=False)
-	if evidence is None:
-		return None
-
-	metered = {}
-	for cycle in cycles:
-		period = _period(cycle)
-		for contract in contracts:
-			if contract.start_date > cycle.end_date:
-				continue
-			proof = evidence[contract.name]
-			if proof.classify(period, existing_only=True)["state"] in (BILLED, EXCLUDED):
-				continue
-			try:
-				days = {service.name: active_service_days(service, cycle.start_date, cycle.end_date)
-					for service in proof.services}
-			except BillingIssueError:
-				return None
-			bases = {day["billing_basis"] for active in days.values() for day in active}
-			if cycle.billing_basis not in ("All", "", None) and bases != {cycle.billing_basis}:
-				continue
-			metered.update({(name, cycle.name): (cycle, metered_days) for name, active in days.items()
-				if (metered_days := [day for day in active if day["billing_basis"] == "Metered"])})
-	if not metered:
-		return {"count": 0, "services": [], "cycle": None}
-	filters = {"contract_service": ["in", sorted({name for name, _ in metered})], "docstatus": 1}
-	fields = ("contract_service", "reading_type", "billing_cycle", "reading_date")
-	periodic = _complete_rows("Meter Reading", fields, {**filters,
-		"billing_cycle": ["in", [cycle.name for cycle in cycles]], "reading_type": "Periodic"})
-	operational = _complete_rows("Meter Reading", fields, {**filters, "reading_type": ["!=", "Periodic"],
-		"reading_date": ["between", [cycles[0].start_date, cycles[-1].end_date]]})
-	if periodic is None or operational is None:
-		return None
-	periodic = {(row.contract_service, row.billing_cycle) for row in periodic}
-	operational = _group(operational, "contract_service")
-	missing = []
-	for key, (cycle, days) in metered.items():
-		name, _ = key
-		closing = [row for row in operational[name] if cycle.start_date <= row.reading_date <= cycle.end_date]
-		if missing_meter_reading(days, cycle.end_date, key in periodic, closing):
-			missing.append(key)
-	missing_cycles = {cycle for _, cycle in missing}
-	return {"count": len(missing), "services": sorted({name for name, _ in missing}),
-		"cycle": next(iter(missing_cycles)) if len(missing_cycles) == 1 else None}

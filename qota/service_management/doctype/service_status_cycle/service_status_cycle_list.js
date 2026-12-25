@@ -14,6 +14,7 @@ frappe.listview_settings["Service Status Cycle"] = {
 
 function open_create_cycles_by_contract_dialog(listview) {
 	let serviceRows = [];
+	let request = 0;
 
 	const dialog = new frappe.ui.Dialog({
 		title: __("Create Service Status Cycles by Contract"),
@@ -34,10 +35,23 @@ function open_create_cycles_by_contract_dialog(listview) {
 			{
 				fieldname: "suspension_reason",
 				fieldtype: "Select",
-				label: __("Suspension Reason"),
-				options: "Arrears\nSubscriber Request\nInfraction",
+				label: __("Suspension Class"),
+				options: "Arrears\nAdministrative",
 				default: "Arrears",
 				reqd: 1,
+				onchange: refresh_services_preview,
+			},
+			{
+				fieldname: "administrative_reason",
+				fieldtype: "Link",
+				label: __("Administrative Reason"),
+				options: "Suspension Reason",
+				depends_on: "eval:doc.suspension_reason=='Administrative'",
+				mandatory_depends_on: "eval:doc.suspension_reason=='Administrative'",
+				get_query: () => ({
+					query: "qota.service_management.doctype.service_status_cycle.service_status_cycle.administrative_reason_query",
+					filters: { service_contract: dialog.get_value("service_contract"), order_date: dialog.get_value("suspension_order_date") },
+				}),
 				onchange: refresh_services_preview,
 			},
 			{
@@ -60,6 +74,7 @@ function open_create_cycles_by_contract_dialog(listview) {
 				fieldname: "suspension_notes",
 				fieldtype: "Small Text",
 				label: __("Suspension Notes"),
+				mandatory_depends_on: "eval:doc.suspension_reason=='Administrative'",
 			},
 			{ fieldtype: "Section Break", label: __("Eligible Active Services") },
 			{ fieldname: "services_html", fieldtype: "HTML" },
@@ -85,6 +100,7 @@ function open_create_cycles_by_contract_dialog(listview) {
 					service_contract: values.service_contract,
 					contract_services: selectedServices,
 					suspension_reason: values.suspension_reason,
+					administrative_reason: values.suspension_reason === "Administrative" ? values.administrative_reason : "",
 					suspension_order_date: values.suspension_order_date,
 					scheduled_suspension_date: values.scheduled_suspension_date,
 					source_service_charges: fineMap,
@@ -109,13 +125,14 @@ function open_create_cycles_by_contract_dialog(listview) {
 	});
 
 	function refresh_services_preview() {
+		const current = ++request;
 		const wrapper = dialog.fields_dict.services_html.wrapper;
 		const contract = dialog.get_value("service_contract");
 		const reason = dialog.get_value("suspension_reason");
 		const orderDate = dialog.get_value("suspension_order_date");
 		const schedDate = dialog.get_value("scheduled_suspension_date");
 		wrapper.replaceChildren();
-		if (!contract || !reason) {
+		if (!contract || !reason || (reason === "Administrative" && !dialog.get_value("administrative_reason"))) {
 			const p = document.createElement("p");
 			p.className = "text-muted";
 			p.textContent = __("Select a Service Contract and Suspension Reason to list eligible services.");
@@ -127,10 +144,12 @@ function open_create_cycles_by_contract_dialog(listview) {
 			args: {
 				service_contract: contract,
 				suspension_reason: reason,
+				administrative_reason: reason === "Administrative" ? dialog.get_value("administrative_reason") : "",
 				suspension_order_date: orderDate,
 				scheduled_suspension_date: schedDate,
 			},
 			callback(r) {
+				if (current !== request) return;
 				serviceRows = r.message || [];
 				wrapper.replaceChildren();
 				if (!serviceRows.length) {

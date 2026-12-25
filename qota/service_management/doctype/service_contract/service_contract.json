@@ -235,6 +235,11 @@
   },
   {
    "group": "Billing & Collections",
+   "link_doctype": "Historical Debt Balance",
+   "link_fieldname": "service_contract"
+  },
+  {
+   "group": "Billing & Collections",
    "link_doctype": "Debt Ledger Entry",
    "link_fieldname": "service_contract"
   },
@@ -254,7 +259,7 @@
    "link_fieldname": "service_contract"
   }
  ],
- "modified": "2026-11-24 12:20:00",
+ "modified": "2026-12-21 00:14:02.669720",
  "modified_by": "Administrator",
  "module": "Service Management",
  "name": "Service Contract",

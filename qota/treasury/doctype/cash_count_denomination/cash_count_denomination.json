@@ -32,7 +32,8 @@
   {
    "fetch_from": "denomination.denomination_type",
    "fieldname": "denomination_type",
-   "fieldtype": "Data",
+   "fieldtype": "Select",
+   "options": "Bill\nCoin",
    "in_list_view": 1,
    "label": "Type",
    "read_only": 1
@@ -65,7 +66,7 @@
  "index_web_pages_for_search": 1,
  "istable": 1,
  "links": [],
- "modified": "2026-12-01 19:08:51.000000",
+ "modified": "2026-12-23 00:21:47.392095",
  "modified_by": "Administrator",
  "module": "Treasury",
  "name": "Cash Count Denomination",

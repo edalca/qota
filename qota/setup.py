@@ -58,7 +58,14 @@ def sync_legacy_service_outputs():
 		frappe.reload_doc("service_management", "report", "service_suspensions", force=True)
 
 	for name in ("Service Contract", "Delinquency Notice", "Service Suspension Notice", "Service Reconnection Order"):
-		if frappe.db.exists("Print Format", {"name": name, "module": "Governance", "standard": "Yes"}):
+		stored = frappe.db.get_value(
+			"Print Format", {"name": name, "standard": "Yes"}, ["module", "pdf_generator"], as_dict=True,
+		)
+		if stored and (
+			stored.module == "Governance"
+			or (name == "Service Reconnection Order" and stored.module == "Service Management"
+				and stored.pdf_generator != "wkhtmltopdf")
+		):
 			frappe.reload_doc("service_management", "print_format", frappe.scrub(name), force=True)
 
 
@@ -72,14 +79,10 @@ def ensure_native_charge_types():
 
 
 def ensure_weekdays():
-	"""Seed the fixed Monday–Sunday catalog."""
-	from qota.service_management.service_policy_weekdays import WEEKDAY_NAMES
+	"""Seed the fixed Monday–Sunday catalog via its owning controller."""
+	from qota.service_management.doctype.weekday.weekday import ensure_weekdays as _ensure_weekdays
 
-	for weekday in WEEKDAY_NAMES:
-		if not frappe.db.exists("Weekday", weekday):
-			doc = frappe.get_doc({"doctype": "Weekday", "weekday_name": weekday})
-			doc.flags.seeding_weekday = True
-			doc.insert(ignore_permissions=True)
+	_ensure_weekdays()
 
 
 def ensure_roles():

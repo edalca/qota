@@ -12,7 +12,7 @@ from frappe.client import insert as api_insert, set_value as api_set_value
 
 from qota.service_management import phone_capture as capture
 from qota.service_management import phone_region_assignment as assignment
-from qota.phones import validate_phone
+from qota.service_management.phones import validate_phone
 from qota.tests.phones import example
 
 
@@ -190,7 +190,7 @@ class PhoneDatabaseTests(unittest.TestCase):
 		invalids=[self.historical('123456789'),self.historical('223456789'),self.historical('323456789')]
 		confirmed=self.historical(example('US'),'US')
 		before={name:frappe.get_doc('Subscriber',name).as_dict() for name in [valid,*invalids,confirmed]}
-		with patch.object(assignment,'_pending',self.scoped_pending),patch('qota.service_management.doctype.subscriber.subscriber.Subscriber.save',side_effect=AssertionError('No ordinary saves')):
+		with patch('qota.service_management.doctype.subscriber.subscriber._pending_missing_phone_region_subscribers',self.scoped_pending),patch('qota.service_management.doctype.subscriber.subscriber.Subscriber.save',side_effect=AssertionError('No ordinary saves')):
 			review=assignment.preview_assignment();self.assertEqual((review['eligible'],review['valid'],review['invalid']),(4,1,3))
 			with self.assertRaises(frappe.ValidationError):assignment.apply_assignment(review['token'],False)
 			result=assignment.apply_assignment(review['token'],True)
@@ -210,7 +210,7 @@ class PhoneDatabaseTests(unittest.TestCase):
 
 	def test_assignment_detects_intervening_operator_region_and_default_changes(self):
 		self.default('HN');name=self.historical(self.number)
-		with patch.object(assignment,'_pending',self.scoped_pending):
+		with patch('qota.service_management.doctype.subscriber.subscriber._pending_missing_phone_region_subscribers',self.scoped_pending):
 			review=assignment.preview_assignment()
 			frappe.db.set_value('Subscriber',name,'primary_phone_region','MX')
 			with self.assertRaises(frappe.ValidationError):assignment.apply_assignment(review['token'],True)
@@ -220,7 +220,7 @@ class PhoneDatabaseTests(unittest.TestCase):
 
 	def test_assignment_failure_rolls_back_and_same_confirmation_recovers(self):
 		self.default('HN');names=[self.historical(self.number),self.historical('123456789')]
-		with patch.object(assignment,'_pending',self.scoped_pending):
+		with patch('qota.service_management.doctype.subscriber.subscriber._pending_missing_phone_region_subscribers',self.scoped_pending):
 			review=assignment.preview_assignment();frappe.db.savepoint('phone_assignment')
 			with patch.object(frappe.model.document.Document,'db_insert',side_effect=RuntimeError('Synthetic interruption')):
 				with self.assertRaises(RuntimeError):assignment.apply_assignment(review['token'],True)

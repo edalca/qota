@@ -7,9 +7,10 @@ from frappe.model.document import Document
 from frappe.utils import flt
 
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
-	clear_and_delete_debt,
 	make_debt_ledger_entry,
+	void_unsettled_debt_for_source,
 )
+from qota.common.transactions import block_document_rename, block_finalized_document_trash
 
 
 _LEGACY_MSG = _(
@@ -55,5 +56,23 @@ class ServiceFine(Document):
 			frappe.throw(
 				_("Cancel Service Suspension {0} before cancelling this fine.").format(linked)
 			)
-		clear_and_delete_debt(self.doctype, self.name)
+		void_unsettled_debt_for_source(self.doctype, self.name)
 		self.db_set("status", "Cancelled")
+
+	def before_rename(self, old=None, new=None, merge=False):
+		block_document_rename(self, old, new, merge=merge)
+
+	def on_trash(self):
+		block_finalized_document_trash(self)
+
+
+def on_debt_effect(doc, method=None) -> None:
+	if doc.reference_doctype != "Service Fine" or not doc.reference_name or doc.docstatus == 2:
+		return
+	source = frappe.db.get_value(
+		"Service Fine", doc.reference_name, ["docstatus", "status"], as_dict=True, for_update=True,
+	)
+	if source and source.docstatus == 1:
+		status = "Paid" if doc.status == "Paid" else "Unpaid"
+		if source.status != status:
+			frappe.db.set_value("Service Fine", doc.reference_name, "status", status, update_modified=False)

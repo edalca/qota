@@ -50,18 +50,21 @@ class NavigationStructureTest(unittest.TestCase):
                 sections[current].append(row['link_to'])
         self.assertEqual(sections['root'], ['Service Management', 'Subscriber', 'Premises', 'Service Contract'])
         self.assertEqual(sections['Operations'], ['Service Status Cycle', 'Service Incident Report', 'Meter Reading'])
-        self.assertEqual(sections['Services'], ['Service Type', 'Service Category', 'Service Rate', 'Service Charge Type', 'Service Charge Rate'])
+        self.assertEqual(sections['Services'], ['Service Type', 'Service Category', 'Service Rate', 'Suspension Reason', 'Service Charge Type', 'Service Charge Rate'])
         self.assertEqual(sections['Benefits'], ['Discount Rule', 'Benefit Discount'])
         self.assertNotIn('Contract Service', sum(sections.values(), []))
         billing = load('billing/sidebar/billing/billing.json')
         roots = [r['link_to'] for r in billing['items'] if r['type'] == 'Link' and not r.get('child')]
-        self.assertEqual(roots, ['Billing', 'Monthly Bill', 'Billing Regularization', 'Connection Bill', 'Service Charge'])
+        self.assertEqual(roots, ['Billing', 'Monthly Bill', 'Billing Regularization', 'Historical Debt Balance', 'Connection Bill', 'Service Charge'])
         self.assertNotIn('Billing Continuity Monitor', [r['label'] for r in billing['items']])
         collection = load('collections/sidebar/collection/collection.json')
         collection_roots = [r['link_to'] for r in collection['items'] if r['type'] == 'Link' and not r.get('child')]
         self.assertEqual(
             collection_roots,
-            ['Collection', 'Payment Receipt', 'Payment Verification', 'Debt Refinancing', 'Debt Ledger Entry', 'Payment Receipt Adjustment'],
+            [
+                'Collection', 'Payment Receipt', 'Bank Deposit', 'Bank Deposit Refund',
+                'Debt Refinancing', 'Debt Ledger Entry', 'Payment Receipt Adjustment',
+            ],
         )
         treasury = load('treasury/sidebar/treasury/treasury.json')
         treasury_sections = {'root': []}
@@ -74,7 +77,7 @@ class NavigationStructureTest(unittest.TestCase):
                 treasury_sections[current].append(row['link_to'])
         self.assertEqual(
             treasury_sections['root'],
-            ['Treasury', 'Cash Session', 'Collection Point', 'Treasury Account', 'Income Receipt', 'Expense Receipt'],
+            ['Treasury', 'Cash Session', 'Treasury Account', 'Income Receipt', 'Expense Receipt'],
         )
         self.assertEqual(
             treasury_sections['Operations'],
@@ -100,7 +103,7 @@ class NavigationStructureTest(unittest.TestCase):
         )
         self.assertEqual(
             treasury_sections['Settings'],
-            ['Collection User', 'Treasury Beneficiary', 'Currency Denomination', 'Income Category', 'Expense Category', 'Treasury Settings'],
+            ['Treasury Beneficiary', 'Currency Denomination', 'Income Category', 'Expense Category', 'Treasury Settings'],
         )
 
     def test_billing_workspace_contains_continuity_block(self):

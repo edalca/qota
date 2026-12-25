@@ -13,19 +13,30 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, get_datetime, getdate
 
+from qota.collections.doctype.bank_account.bank_account import (
+	advance_ledger_head as advance_bank_account_ledger_head,
+)
+from qota.collections.doctype.collection_point.collection_point import (
+	advance_ledger_head as advance_collection_point_ledger_head,
+)
 from qota.common.dates import format_period_mm_yyyy, local_now
 from qota.common.money import to_decimal
+from qota.treasury.doctype.treasury_account.treasury_account import (
+	advance_ledger_head as advance_treasury_account_ledger_head,
+)
 from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import (
 	get_active_enablement_cycle,
+	lock_enablement_transition,
+	validate_effective_time,
 	lock_active_enablement_cycle,
 )
-from qota.treasury.naming import next_treasury_document_name
+from qota.common.naming import next_document_name
 
 _LEDGER_INSERT_AUTH = object()
 
-ALLOWED_CONTAINER_TYPES: tuple[str, ...] = ("Collection Point", "Treasury Account")
+ALLOWED_CONTAINER_TYPES: tuple[str, ...] = ("Collection Point", "Treasury Account", "Bank Account")
 
-P08_MOVEMENT_SOURCES = {
+SOURCE_BOUND_MOVEMENTS: dict[str, tuple[str, str]] = {
 	"Transfer Reservation": ("Transfer", "Treasury Transfer"),
 	"Transfer Release": ("Transfer", "Treasury Transfer"),
 	"Transfer Out": ("Transfer", "Treasury Transfer"),
@@ -40,8 +51,6 @@ P08_MOVEMENT_SOURCES = {
 	"Reconciliation Reinstatement": ("Reconciliation", "Treasury Reconciliation Operation"),
 	"Reconciliation Reversal": ("Reconciliation", "Treasury Reconciliation Operation"),
 }
-_P08_POSTING_AUTH = object()
-_TRANSFER_POSTING_AUTH = object()
 _TRANSFER_EFFECTS = {
 	"Transfer Reservation": (False, 0, 1),
 	"Transfer Release": (False, 0, -1),
@@ -50,28 +59,32 @@ _TRANSFER_EFFECTS = {
 }
 
 ACTIVE_MOVEMENT_CATEGORIES: dict[str, str] = {
-	**{movement: source[0] for movement, source in P08_MOVEMENT_SOURCES.items()},
+	**{movement: source[0] for movement, source in SOURCE_BOUND_MOVEMENTS.items()},
 	"Opening Balance": "Opening Balance",
 	"Opening Cash Shortage": "Session Difference",
 	"Opening Cash Surplus": "Session Difference",
 	"Closing Cash Shortage": "Session Difference",
 	"Closing Cash Surplus": "Session Difference",
 	"Payment Receipt Cash": "Collection",
-	"Combined Payment Cash Reserve": "Collection",
-	"Combined Payment Reserve Release": "Collection",
-	"Combined Rejection Reserve Release": "Collection",
-	"Payment Verification Non-Cash": "Collection",
 	"Receipt Cancellation Refund": "Refund",
-	"Receipt Cancellation Custodial Hold": "Custody",
-	"Custodial Reapplication Release": "Custody",
-	"Custodial Refund": "Refund",
 	"Subscriber Advance Refund": "Refund",
 	"Subscriber Advance Refund Reversal": "Refund",
 	"Direct Income": "Income",
 	"Direct Income Reversal": "Income",
 	"Direct Expense": "Expense",
 	"Direct Expense Reversal": "Expense",
+	"Bank Deposit Confirmation": "Collection",
+	"Bank Deposit Confirmation Reversal": "Collection",
+	"Bank Deposit Refund": "Refund",
+	"Bank Deposit Refund Reversal": "Refund",
+	"POS Settlement Credit": "Income",
+	"POS Settlement Credit Reversal": "Income",
+	"POS Reversal Bank Debit": "Expense",
+	"POS Reversal Bank Debit Reversal": "Expense",
+	"Historical Bank Receipt Refund": "Refund",
 }
+
+_VERIFIED_SOURCE_CALL = object()
 
 
 def on_doctype_update() -> None:
@@ -92,7 +105,7 @@ def on_doctype_update() -> None:
 
 class TreasuryLedgerEntry(Document):
 	def autoname(self) -> None:
-		self.name = next_treasury_document_name(self)
+		self.name = next_document_name(self)
 
 	def db_insert(self, *args, **kwargs):
 		if self.flags.get("ledger_insert_auth") is not _LEDGER_INSERT_AUTH:
@@ -269,6 +282,7 @@ def get_container_balances(
 		"available_balance": available,
 		"has_opening_balance": has_opening,
 		"entry_count": entry_count,
+		"ledger_head": head_name,
 	}
 
 
@@ -297,44 +311,115 @@ def get_container_registered_balance_at_date(
 	return sum((to_decimal(delta, quantum) for _, delta in rows), Decimal(0)).quantize(quantum)
 
 
-def record_transfer_movement(
-	transfer_name: str, movement_type: str, occurred_at, *, posting_authority
-) -> Document:
-	"""Append the canonical effect of a locked pending transfer."""
-	if posting_authority is not _TRANSFER_POSTING_AUTH:
+def validate_movement_time(cycle, kind, name, day, *, effective_at=None, session=None, label=None):
+	"""Read immutable opening evidence under the participant locks, including same-transaction opens."""
+	rows = frappe.db.sql(
+		"""SELECT posting_date, confirmed_at FROM `tabTreasury Opening Balance`
+		WHERE enablement_cycle = %s AND target_type = %s AND target_name = %s
+		AND docstatus = 1 AND status = 'Confirmed' LOCK IN SHARE MODE""",
+		(cycle.name, kind, name), as_dict=True,
+	)
+	if len(rows) != 1 or not rows[0].confirmed_at:
+		frappe.throw(_("A confirmed Treasury Opening Balance is required."))
+	start = None
+	if session:
+		start = frappe.db.get_value(
+			"Cash Session", {"name": session, "collection_point": name, "enablement_cycle": cycle.name},
+			"opened_at", for_update=True,
+		)
+		if not start:
+			frappe.throw(_("The Cash Session does not match the Treasury cycle and collection point."))
+	validate_effective_time(
+		cycle, day, effective_at=effective_at, opening=rows[0], session_start=start, label=label,
+	)
+
+
+def record_transfer_movement(transfer_name: str, movement_type: str, occurred_at) -> Document:
+	"""Append the canonical effect of a locked Treasury Transfer decision."""
+	if movement_type not in _TRANSFER_EFFECTS:
 		frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
 	destination, physical_factor, reserve_factor = _TRANSFER_EFFECTS[movement_type]
 	source = frappe.db.get_value(
-		"Treasury Transfer", transfer_name,
+		"Treasury Transfer",
+		transfer_name,
 		[
-			"docstatus", "status", "enablement_cycle", "amount", "reservation_entry", "emitted_by",
-			"emitted_at", "origin_type", "origin_name", "origin_session",
-			"destination_type", "destination_name", "destination_session",
+			"docstatus",
+			"status",
+			"enablement_cycle",
+			"amount",
+			"reservation_entry",
+			"origin_entry",
+			"destination_entry",
+			"release_entry",
+			"emitted_by",
+			"emitted_at",
+			"decided_at",
+			"decided_by",
+			"origin_type",
+			"origin_name",
+			"origin_session",
+			"destination_type",
+			"destination_name",
+			"destination_session",
 		],
-		as_dict=True, for_update=True,
+		as_dict=True,
+		for_update=True,
 	)
-	if not source or cint(source.docstatus) != 1 or source.status != "Pending Receipt":
+	states = {
+		"Transfer Reservation": ("Pending Receipt",),
+		"Transfer Release": ("Cancelled", "Rejected"),
+		"Transfer Out": ("Received",),
+		"Transfer In": ("Received",),
+	}
+	if not source or source.status not in states[movement_type] or cint(source.docstatus) != (2 if source.status == "Cancelled" else 1):
 		frappe.throw(_("Treasury movement does not match its source document."))
 	if movement_type == "Transfer Reservation":
-		if source.emitted_by != frappe.session.user or get_datetime(source.emitted_at) != get_datetime(occurred_at):
+		if (
+			source.reservation_entry
+			or source.emitted_by != frappe.session.user
+			or get_datetime(source.emitted_at) != get_datetime(occurred_at)
+		):
 			frappe.throw(_("Treasury movement does not match its source document."))
 	else:
-		reservation = frappe.db.get_value(
-			"Treasury Ledger Entry", source.reservation_entry,
-			["idempotency_key", "transfer_reserve_delta", "physical_delta"],
-			as_dict=True, for_update=True,
-		) if source.reservation_entry else None
+		if (
+			source.decided_by != frappe.session.user or get_datetime(source.decided_at) != get_datetime(occurred_at)
+			or source.origin_entry or source.destination_entry or source.release_entry
+		):
+			frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
+		if movement_type == "Transfer In" and not frappe.db.get_value(
+			"Treasury Ledger Entry", {"idempotency_key": f"TTR:{transfer_name}:Transfer Out"}, "name", for_update=True
+		):
+			frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
+		if movement_type in ("Transfer Out", "Transfer In") and (
+			source.release_entry or source.emitted_by == frappe.session.user
+		):
+			frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
+		if movement_type == "Transfer Release" and (source.origin_entry or source.destination_entry):
+			frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
+		reservation = (
+			frappe.db.get_value(
+				"Treasury Ledger Entry",
+				source.reservation_entry,
+				["idempotency_key", "transfer_reserve_delta", "physical_delta", "enablement_cycle", "container_name", "container_type"],
+				as_dict=True,
+				for_update=True,
+			)
+			if source.reservation_entry
+			else None
+		)
 		if (
 			not reservation
 			or reservation.idempotency_key != f"TTR:{transfer_name}:Transfer Reservation"
 			or Decimal(str(reservation.transfer_reserve_delta)) != Decimal(str(source.amount))
+			or reservation.enablement_cycle != source.enablement_cycle
+			or reservation.container_type != source.origin_type or reservation.container_name != source.origin_name
 			or reservation.physical_delta
 		):
 			frappe.throw(_("This transfer does not have its original reservation."))
 
 	side, other = ("destination", "origin") if destination else ("origin", "destination")
 	amount = Decimal(str(source.amount))
-	return record_treasury_movement(
+	return _record_treasury_movement_internal(
 		container_type=source[f"{side}_type"],
 		container_name=source[f"{side}_name"],
 		movement_type=movement_type,
@@ -349,7 +434,578 @@ def record_transfer_movement(
 		cash_session=source[f"{side}_session"],
 		counterparty_type=source[f"{other}_type"],
 		counterparty_name=source[f"{other}_name"],
-		posting_authority=_TRANSFER_POSTING_AUTH,
+		verified_source=_VERIFIED_SOURCE_CALL,
+	)
+
+
+def record_fund_advance_movement(
+	advance_name: str,
+	*,
+	cash_session: str | None = None,
+	reversing: bool = False,
+) -> Document:
+	"""Append the verified disbursement or reversal movement for a persisted Fund Advance."""
+	source = frappe.db.get_value(
+		"Fund Advance",
+		advance_name,
+		[
+			"docstatus",
+			"status",
+			"enablement_cycle",
+			"currency_precision",
+			"origin_type",
+			"origin_name",
+			"origin_session",
+			"amount",
+			"pending_amount",
+			"posting_date",
+			"treasury_beneficiary",
+			"purpose",
+			"cancellation_reason",
+			"treasury_ledger_entry",
+			"reversal_ledger_entry",
+		],
+		as_dict=True,
+		for_update=True,
+	)
+	expected_docstatus = 2 if reversing else 1
+	expected_status = "Cancelled" if reversing else "Pending Settlement"
+	if (
+		not source
+		or cint(source.docstatus) != expected_docstatus
+		or source.status != expected_status
+		or source.origin_type not in ("Collection Point", "Treasury Account")
+		or not source.origin_name
+	):
+		frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
+
+	quantum = Decimal(1).scaleb(-cint(source.currency_precision))
+	amount = to_decimal(source.amount, quantum)
+	pending = to_decimal(source.pending_amount, quantum)
+	if amount <= 0 or (reversing and pending != 0) or (not reversing and pending != amount):
+		frappe.throw(_("Treasury movement does not match its source document."))
+	if reversing and not source.treasury_ledger_entry:
+		frappe.throw(_("Treasury movement does not match its source document."))
+
+	eff_session = cash_session if reversing else (cash_session or source.origin_session)
+	if source.origin_type == "Collection Point":
+		if not eff_session or (not reversing and eff_session != source.origin_session):
+			frappe.throw(_("A valid open Cash Session is required for Collection Point fund advances."))
+		sess = frappe.db.get_value(
+			"Cash Session",
+			eff_session,
+			["docstatus", "status", "collection_point", "enablement_cycle"],
+			as_dict=True,
+			for_update=True,
+		)
+		if (
+			not sess
+			or cint(sess.docstatus) != 1
+			or sess.status != "Open"
+			or sess.collection_point != source.origin_name
+			or sess.enablement_cycle != source.enablement_cycle
+		):
+			frappe.throw(_("A valid open Cash Session is required for Collection Point fund advances."))
+	else:
+		eff_session = None
+
+	return _record_treasury_movement_internal(
+		enablement_cycle=source.enablement_cycle,
+		container_type=source.origin_type,
+		container_name=source.origin_name,
+		movement_type="Fund Advance Reversal" if reversing else "Fund Advance Disbursement",
+		amount=amount,
+		physical_delta=amount if reversing else -amount,
+		posting_date=getdate(local_now()) if reversing else source.posting_date,
+		reference_doctype="Fund Advance",
+		reference_name=advance_name,
+		idempotency_key=f"FADV-{'CANCEL' if reversing else 'SUBMIT'}:{advance_name}",
+		cash_session=eff_session,
+		counterparty_type="Treasury Beneficiary",
+		counterparty_name=source.treasury_beneficiary,
+		is_reversal=int(reversing),
+		reverses_entry=source.treasury_ledger_entry if reversing else None,
+		remarks=source.cancellation_reason if reversing else source.purpose,
+		verified_source=_VERIFIED_SOURCE_CALL,
+	)
+
+
+def record_fund_settlement_return_movement(
+	settlement_name: str,
+	*,
+	cash_session: str | None = None,
+	reversing: bool = False,
+) -> Document:
+	"""Append the verified physical cash return or reversal movement for a persisted Fund Settlement."""
+	source = frappe.db.get_value(
+		"Fund Settlement",
+		settlement_name,
+		[
+			"docstatus",
+			"status",
+			"enablement_cycle",
+			"currency_precision",
+			"return_amount",
+			"return_destination_type",
+			"return_destination_name",
+			"return_session",
+			"return_reference",
+			"return_ledger_entry",
+			"posting_date",
+			"treasury_beneficiary",
+			"cancellation_reason",
+		],
+		as_dict=True,
+		for_update=True,
+	)
+	expected_docstatus = 2 if reversing else 1
+	expected_status = "Cancelled" if reversing else "Submitted"
+	if (
+		not source
+		or cint(source.docstatus) != expected_docstatus
+		or source.status != expected_status
+		or source.return_destination_type not in ("Collection Point", "Treasury Account")
+		or not source.return_destination_name
+	):
+		frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
+
+	quantum = Decimal(1).scaleb(-cint(source.currency_precision))
+	amount = to_decimal(source.return_amount, quantum)
+	if amount <= 0 or (reversing and not source.return_ledger_entry):
+		frappe.throw(_("Treasury movement does not match its source document."))
+
+	eff_session = cash_session if reversing else (cash_session or source.return_session)
+	if source.return_destination_type == "Collection Point":
+		if not eff_session or (not reversing and eff_session != source.return_session):
+			frappe.throw(_("A valid open Cash Session is required for Collection Point settlement returns."))
+		sess = frappe.db.get_value(
+			"Cash Session",
+			eff_session,
+			["docstatus", "status", "collection_point", "enablement_cycle"],
+			as_dict=True,
+			for_update=True,
+		)
+		if (
+			not sess
+			or cint(sess.docstatus) != 1
+			or sess.status != "Open"
+			or sess.collection_point != source.return_destination_name
+			or sess.enablement_cycle != source.enablement_cycle
+		):
+			frappe.throw(_("A valid open Cash Session is required for Collection Point settlement returns."))
+	else:
+		eff_session = None
+
+	return _record_treasury_movement_internal(
+		enablement_cycle=source.enablement_cycle,
+		container_type=source.return_destination_type,
+		container_name=source.return_destination_name,
+		movement_type="Fund Settlement Return Reversal" if reversing else "Fund Settlement Return",
+		amount=amount,
+		physical_delta=-amount if reversing else amount,
+		posting_date=getdate(local_now()) if reversing else source.posting_date,
+		reference_doctype="Fund Settlement",
+		reference_name=settlement_name,
+		idempotency_key=f"FSET-{'CANCEL' if reversing else 'SUBMIT'}:{settlement_name}",
+		cash_session=eff_session,
+		counterparty_type="Treasury Beneficiary",
+		counterparty_name=source.treasury_beneficiary,
+		is_reversal=int(reversing),
+		reverses_entry=source.return_ledger_entry if reversing else None,
+		remarks=source.cancellation_reason if reversing else source.return_reference,
+		verified_source=_VERIFIED_SOURCE_CALL,
+	)
+
+
+def record_reconciliation_operation_movement(
+	operation_name: str,
+	allocation_name: str,
+	*,
+	reversing: bool = False,
+) -> Document:
+	"""Append the verified ledger movement for one allocation of a persisted Treasury Reconciliation Operation."""
+	op = frappe.db.get_value(
+		"Treasury Reconciliation Operation",
+		operation_name,
+		[
+			"docstatus",
+			"status",
+			"operation_type",
+			"enablement_cycle",
+			"currency_precision",
+			"posting_date",
+			"container_type",
+			"container_name",
+			"recovery_destination_type",
+			"recovery_destination_name",
+			"cash_session",
+			"reversal_cash_session",
+			"reason",
+			"cancellation_reason",
+		],
+		as_dict=True,
+		for_update=True,
+	)
+	expected_docstatus = 2 if reversing else 1
+	if (
+		not op
+		or cint(op.docstatus) != expected_docstatus
+		or op.operation_type not in ("Recovery", "Surplus Recognition", "Compensation", "Reinstatement")
+	):
+		frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
+
+	alloc = frappe.db.get_value(
+		"Treasury Reconciliation Allocation",
+		{
+			"name": allocation_name,
+			"parent": operation_name,
+			"parenttype": "Treasury Reconciliation Operation",
+		},
+		["name", "reconciliation_item", "amount", "resolution_applied", "treasury_ledger_entry"],
+		as_dict=True,
+		for_update=True,
+	)
+	if not alloc or bool(cint(alloc.resolution_applied)) != bool(reversing):
+		frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
+
+	item = frappe.db.get_value(
+		"Treasury Reconciliation Item",
+		alloc.reconciliation_item,
+		["item_type", "container_type", "container_name", "enablement_cycle"],
+		as_dict=True,
+		for_update=True,
+	)
+	if (
+		not item
+		or (item.container_type, item.container_name, item.enablement_cycle)
+		!= (op.container_type, op.container_name, op.enablement_cycle)
+		or (op.operation_type == "Compensation" and item.item_type != "Cash Surplus")
+	):
+		frappe.throw(_("Treasury movement does not match its source document."))
+
+	quantum = Decimal(1).scaleb(-cint(op.currency_precision))
+	amount = to_decimal(alloc.amount, quantum)
+	if amount <= 0 or (reversing and not alloc.treasury_ledger_entry):
+		frappe.throw(_("Treasury movement does not match its source document."))
+
+	if op.operation_type == "Recovery":
+		target_type, target_name = op.recovery_destination_type, op.recovery_destination_name
+	else:
+		target_type, target_name = op.container_type, op.container_name
+
+	physical = amount if op.operation_type in ("Recovery", "Reinstatement") else Decimal(0)
+	surplus = -amount if item.item_type == "Cash Surplus" else Decimal(0)
+	eff_date = getdate(local_now()) if reversing else op.posting_date
+
+	return _record_treasury_movement_internal(
+		container_type=target_type,
+		container_name=target_name,
+		movement_type="Reconciliation Reversal" if reversing else f"Reconciliation {op.operation_type}",
+		amount=amount,
+		physical_delta=-physical if reversing else physical,
+		surplus_reserve_delta=-surplus if reversing else surplus,
+		enablement_cycle=op.enablement_cycle,
+		posting_date=eff_date,
+		cash_session=op.reversal_cash_session if reversing else op.cash_session,
+		reference_doctype="Treasury Reconciliation Operation",
+		reference_name=operation_name,
+		line_key=alloc.name,
+		idempotency_key=f"TRO:{'CANCEL' if reversing else 'SUBMIT'}:{operation_name}:{alloc.name}",
+		is_reversal=int(reversing),
+		reverses_entry=alloc.treasury_ledger_entry if reversing else None,
+		remarks=op.cancellation_reason if reversing else op.reason,
+		verified_source=_VERIFIED_SOURCE_CALL,
+	)
+
+
+def record_expense_receipt_movement(receipt_name: str, *, reversing: bool = False) -> Document:
+	"""Append the verified outflow or reversal movement for a persisted Expense Receipt."""
+	source = frappe.db.get_value(
+		"Expense Receipt",
+		receipt_name,
+		[
+			"docstatus",
+			"is_historical_migrated",
+			"enablement_cycle",
+			"currency_precision",
+			"funding_source_type",
+			"treasury_account",
+			"bank_account",
+			"expense_purpose",
+			"amount",
+			"posting_date",
+			"description",
+			"cancellation_reason",
+			"treasury_ledger_entry",
+		],
+		as_dict=True,
+		for_update=True,
+	)
+	expected_docstatus = 2 if reversing else 1
+	if (
+		not source
+		or cint(source.docstatus) != expected_docstatus
+		or cint(source.is_historical_migrated)
+		or source.funding_source_type not in ("Treasury Account", "Bank Account")
+	):
+		frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
+
+	container_type = "Bank Account" if source.funding_source_type == "Bank Account" else "Treasury Account"
+	container_name = source.bank_account if container_type == "Bank Account" else source.treasury_account
+	purpose = (source.expense_purpose or "General Institutional Expense").strip()
+	if purpose == "POS Reversal Bank Debit" and container_type != "Bank Account":
+		frappe.throw(_("Treasury movement does not match its source document."))
+	if reversing and not source.treasury_ledger_entry:
+		frappe.throw(_("Treasury movement does not match its source document."))
+
+	quantum = Decimal(1).scaleb(-cint(source.currency_precision))
+	amt_dec = to_decimal(source.amount, quantum)
+	if reversing:
+		movement_type = (
+			"POS Reversal Bank Debit Reversal"
+			if purpose == "POS Reversal Bank Debit"
+			else "Direct Expense Reversal"
+		)
+	else:
+		movement_type = "POS Reversal Bank Debit" if purpose == "POS Reversal Bank Debit" else "Direct Expense"
+
+	return _record_treasury_movement_internal(
+		enablement_cycle=source.enablement_cycle,
+		container_type=container_type,
+		container_name=container_name,
+		movement_category="Expense",
+		movement_type=movement_type,
+		amount=amt_dec,
+		physical_delta=amt_dec if reversing else -amt_dec,
+		posting_date=None if reversing else source.posting_date,
+		reference_doctype="Expense Receipt",
+		reference_name=receipt_name,
+		idempotency_key=f"ERC-{'CANCEL' if reversing else 'SUBMIT'}:{receipt_name}",
+		is_reversal=int(reversing),
+		reverses_entry=source.treasury_ledger_entry if reversing else None,
+		remarks=source.cancellation_reason if reversing else source.description,
+		verified_source=_VERIFIED_SOURCE_CALL,
+	)
+
+
+def record_income_receipt_movement(
+	receipt_name: str,
+	*,
+	canonical_ref: str | None = None,
+	reversing: bool = False,
+) -> Document:
+	"""Append the verified inflow or reversal movement for a persisted Income Receipt."""
+	source = frappe.db.get_value(
+		"Income Receipt",
+		receipt_name,
+		[
+			"docstatus",
+			"enablement_cycle",
+			"currency_precision",
+			"destination_type",
+			"treasury_account",
+			"bank_account",
+			"income_purpose",
+			"amount",
+			"posting_date",
+			"description",
+			"cancellation_reason",
+			"treasury_ledger_entry",
+		],
+		as_dict=True,
+		for_update=True,
+	)
+	expected_docstatus = 2 if reversing else 1
+	if (
+		not source
+		or cint(source.docstatus) != expected_docstatus
+		or source.destination_type not in ("Treasury Account", "Bank Account")
+	):
+		frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
+
+	container_type = "Bank Account" if source.destination_type == "Bank Account" else "Treasury Account"
+	container_name = source.bank_account if container_type == "Bank Account" else source.treasury_account
+	purpose = (source.income_purpose or "General Institutional Income").strip()
+	if purpose == "POS Settlement Credit" and container_type != "Bank Account":
+		frappe.throw(_("Treasury movement does not match its source document."))
+	if reversing and not source.treasury_ledger_entry:
+		frappe.throw(_("Treasury movement does not match its source document."))
+
+	quantum = Decimal(1).scaleb(-cint(source.currency_precision))
+	amt_dec = to_decimal(source.amount, quantum)
+	if reversing:
+		movement_type = (
+			"POS Settlement Credit Reversal" if purpose == "POS Settlement Credit" else "Direct Income Reversal"
+		)
+	else:
+		movement_type = "POS Settlement Credit" if purpose == "POS Settlement Credit" else "Direct Income"
+
+	return _record_treasury_movement_internal(
+		enablement_cycle=source.enablement_cycle,
+		container_type=container_type,
+		container_name=container_name,
+		movement_category="Income",
+		movement_type=movement_type,
+		amount=amt_dec,
+		physical_delta=-amt_dec if reversing else amt_dec,
+		posting_date=None if reversing else source.posting_date,
+		reference_doctype="Income Receipt",
+		reference_name=receipt_name,
+		idempotency_key=f"IRC-{'CANCEL' if reversing else 'SUBMIT'}:{receipt_name}",
+		external_bank_credit_ref=None if reversing else (canonical_ref if container_type == "Bank Account" else None),
+		is_reversal=int(reversing),
+		reverses_entry=source.treasury_ledger_entry if reversing else None,
+		remarks=source.cancellation_reason if reversing else source.description,
+		verified_source=_VERIFIED_SOURCE_CALL,
+	)
+
+
+def record_bank_deposit_movement(
+	deposit_name: str,
+	*,
+	canonical_ref: str | None = None,
+	reversing: bool = False,
+	remarks: str | None = None,
+) -> Document:
+	"""Append the verified confirmation or reversal movement for a persisted Bank Deposit."""
+	source = frappe.db.get_value(
+		"Bank Deposit",
+		deposit_name,
+		[
+			"docstatus",
+			"status",
+			"bank_account",
+			"deposit_date",
+			"reference_no",
+			"amount",
+			"applied_amount",
+			"refunded_amount",
+			"currency_precision",
+			"confirmed_treasury_mode",
+			"enablement_cycle",
+			"active_reference_key",
+			"treasury_ledger_entry",
+			"remarks",
+			"cancellation_reason",
+		],
+		as_dict=True,
+		for_update=True,
+	)
+	if not source or not source.bank_account:
+		frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
+
+	quantum = Decimal(1).scaleb(-cint(source.currency_precision or 2))
+	amt_dec = to_decimal(source.amount, quantum)
+	if reversing:
+		if (
+			cint(source.docstatus) != 2
+			or source.confirmed_treasury_mode != "Posted to Cycle"
+			or not source.treasury_ledger_entry
+			or to_decimal(source.applied_amount, quantum) != 0
+			or to_decimal(source.refunded_amount, quantum) != 0
+		):
+			frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
+		eff_ref = None
+		post_date = getdate(local_now())
+		eff_remarks = remarks or source.cancellation_reason
+	else:
+		if (
+			cint(source.docstatus) != 1
+			or source.status != "Confirmed"
+			or source.confirmed_treasury_mode != "Posted to Cycle"
+			or not source.enablement_cycle
+			or not source.active_reference_key
+			or (canonical_ref and canonical_ref != source.active_reference_key)
+		):
+			frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
+		eff_ref = source.active_reference_key
+		post_date = getdate(source.deposit_date)
+		eff_remarks = remarks or source.remarks or _("Confirmed Bank Deposit {0}").format(source.reference_no)
+
+	return _record_treasury_movement_internal(
+		enablement_cycle=source.enablement_cycle,
+		container_type="Bank Account",
+		container_name=source.bank_account,
+		movement_category="Collection",
+		movement_type="Bank Deposit Confirmation Reversal" if reversing else "Bank Deposit Confirmation",
+		amount=amt_dec,
+		physical_delta=-amt_dec if reversing else amt_dec,
+		posting_date=post_date,
+		reference_doctype="Bank Deposit",
+		reference_name=deposit_name,
+		idempotency_key=f"BDEP-{'CANCEL' if reversing else 'CONFIRM'}:{deposit_name}",
+		external_bank_credit_ref=eff_ref,
+		is_reversal=int(reversing),
+		reverses_entry=source.treasury_ledger_entry if reversing else None,
+		remarks=eff_remarks,
+		verified_source=_VERIFIED_SOURCE_CALL,
+	)
+
+
+def record_bank_deposit_refund_movement(
+	refund_name: str,
+	*,
+	reversing: bool = False,
+	remarks: str | None = None,
+) -> Document:
+	"""Append the verified refund outflow or erroneous-refund reversal for a persisted Bank Deposit Refund."""
+	source = frappe.db.get_value(
+		"Bank Deposit Refund",
+		refund_name,
+		[
+			"docstatus",
+			"status",
+			"refund_execution_state",
+			"bank_account",
+			"refund_date",
+			"amount",
+			"currency_precision",
+			"enablement_cycle",
+			"treasury_ledger_entry",
+			"reason",
+			"cancellation_reason",
+		],
+		as_dict=True,
+		for_update=True,
+	)
+	if not source or not source.bank_account:
+		frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
+
+	quantum = Decimal(1).scaleb(-cint(source.currency_precision or 2))
+	amt_dec = to_decimal(source.amount, quantum)
+	if reversing:
+		if (
+			cint(source.docstatus) != 2
+			or source.refund_execution_state != "Reversed"
+			or not source.treasury_ledger_entry
+		):
+			frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
+		post_date = getdate(local_now())
+		eff_remarks = remarks or source.cancellation_reason
+		cycle_name = source.enablement_cycle
+	else:
+		if cint(source.docstatus) != 1 or source.refund_execution_state != "Executed":
+			frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
+		post_date = getdate(source.refund_date)
+		eff_remarks = remarks or source.reason
+		cycle_name = source.enablement_cycle
+
+	return _record_treasury_movement_internal(
+		enablement_cycle=cycle_name,
+		container_type="Bank Account",
+		container_name=source.bank_account,
+		movement_category="Refund",
+		movement_type="Bank Deposit Refund Reversal" if reversing else "Bank Deposit Refund",
+		amount=amt_dec,
+		physical_delta=amt_dec if reversing else -amt_dec,
+		posting_date=post_date,
+		reference_doctype="Bank Deposit Refund",
+		reference_name=refund_name,
+		idempotency_key=f"BDR-{'CANCEL' if reversing else 'SUBMIT'}:{refund_name}",
+		is_reversal=int(reversing),
+		reverses_entry=source.treasury_ledger_entry if reversing else None,
+		remarks=eff_remarks,
+		verified_source=_VERIFIED_SOURCE_CALL,
 	)
 
 
@@ -490,52 +1146,28 @@ def _validate_movement_source_and_deltas(
 			)
 		)
 
-	if movement_type in ("Direct Expense", "Direct Expense Reversal"):
-		if container_type != "Treasury Account":
-			frappe.throw(
-				_("Direct institutional expenses cannot be executed from a Collection Point."),
-				frappe.ValidationError,
-			)
-		if reference_doctype != "Expense Receipt":
-			frappe.throw(_("Treasury movement does not match its source document."))
-		expect_rev = movement_type == "Direct Expense Reversal"
-		return None, (
-			lambda: bool(
-				amount_dec > zero
-				and phys_delta == (amount_dec if expect_rev else -amount_dec)
-				and verif_delta == zero
-				and cust_delta == zero
-				and surplus_delta == zero
-				and bool(cint(is_reversal)) == expect_rev
-				and (bool(reverses_entry) if expect_rev else not reverses_entry)
-			)
-		)
-
-	if movement_type in ("Direct Income", "Direct Income Reversal"):
-		if container_type != "Treasury Account" or reference_doctype != "Income Receipt":
-			frappe.throw(_("Treasury movement does not match its source document."))
-		expect_rev = movement_type == "Direct Income Reversal"
-		return None, (
-			lambda: bool(
-				amount_dec > zero
-				and phys_delta == (-amount_dec if expect_rev else amount_dec)
-				and verif_delta == zero
-				and cust_delta == zero
-				and surplus_delta == zero
-				and bool(cint(is_reversal)) == expect_rev
-				and (bool(reverses_entry) if expect_rev else not reverses_entry)
-			)
-		)
-
-	if movement_type in ("Payment Receipt Cash", "Combined Payment Cash Reserve"):
+	if movement_type == "Payment Receipt Cash":
 		if container_type != "Collection Point" or reference_doctype != "Payment Receipt" or not cash_session:
 			frappe.throw(_("Treasury movement does not match its source document."))
-		is_combined = movement_type == "Combined Payment Cash Reserve"
+		source = frappe.db.get_value(
+			"Payment Receipt",
+			reference_name,
+			["docstatus", "collection_point", "cash_session", "cash_portion_total", "cash_received_amount", "change_returned_amount"],
+			as_dict=True,
+			for_update=True,
+		)
 		return None, (
 			lambda: bool(
-				amount_dec > zero
+				source
+				and cint(source.docstatus) == 1
+				and source.collection_point == container_name
+				and source.cash_session == cash_session
+				and to_decimal(source.cash_received_amount, quantum) == cash_received
+				and to_decimal(source.change_returned_amount, quantum) == change_returned
+				and to_decimal(source.cash_portion_total, quantum) == amount_dec
+				and amount_dec > zero
 				and phys_delta == amount_dec
-				and verif_delta == (amount_dec if is_combined else zero)
+				and verif_delta == zero
 				and cust_delta == zero
 				and surplus_delta == zero
 				and not cint(is_reversal)
@@ -553,44 +1185,27 @@ def _validate_movement_source_and_deltas(
 			)
 		)
 
-	if movement_type in ("Combined Payment Reserve Release", "Combined Rejection Reserve Release"):
-		if container_type != "Collection Point" or reference_doctype != "Payment Verification":
-			frappe.throw(_("Treasury movement does not match its source document."))
-		return None, (
-			lambda: bool(
-				amount_dec > zero
-				and phys_delta == zero
-				and verif_delta == -amount_dec
-				and cust_delta == zero
-				and surplus_delta == zero
-				and not cint(is_reversal)
-				and not reverses_entry
-			)
-		)
-
-	if movement_type == "Payment Verification Non-Cash":
-		if container_type != "Treasury Account" or reference_doctype != "Payment Verification":
-			frappe.throw(_("Treasury movement does not match its source document."))
-		return None, (
-			lambda: bool(
-				amount_dec > zero
-				and phys_delta == amount_dec
-				and verif_delta == zero
-				and cust_delta == zero
-				and surplus_delta == zero
-				and not cint(is_reversal)
-				and not reverses_entry
-			)
-		)
-
 	if movement_type == "Receipt Cancellation Refund":
 		if reference_doctype != "Payment Receipt":
 			frappe.throw(_("Treasury movement does not match its source document."))
 		if container_type == "Collection Point" and not cash_session:
 			frappe.throw(_("A valid open Cash Session is required for Collection Point refunds."))
+		source = frappe.db.get_value(
+			"Payment Receipt",
+			reference_name,
+			["docstatus", "cash_portion_total", "cash_cancellation_disposition", "refund_source_type", "refund_source_name", "refund_cash_session"],
+			as_dict=True,
+			for_update=True,
+		)
 		return None, (
 			lambda: bool(
-				amount_dec > zero
+				source
+				and cint(source.docstatus) == 2
+				and source.cash_cancellation_disposition == "Cash Refund"
+				and source.refund_source_type == container_type and source.refund_source_name == container_name
+				and (source.refund_cash_session or None) == (cash_session or None)
+				and to_decimal(source.cash_portion_total, quantum) == amount_dec
+				and amount_dec > zero
 				and phys_delta == -amount_dec
 				and verif_delta == zero
 				and cust_delta == zero
@@ -599,44 +1214,31 @@ def _validate_movement_source_and_deltas(
 			)
 		)
 
-	if movement_type == "Receipt Cancellation Custodial Hold":
-		if reference_doctype != "Payment Receipt":
+	if movement_type == "Historical Bank Receipt Refund":
+		if container_type != "Bank Account" or reference_doctype != "Payment Receipt":
 			frappe.throw(_("Treasury movement does not match its source document."))
-		return None, (
-			lambda: bool(
-				amount_dec > zero
-				and phys_delta == zero
-				and verif_delta == zero
-				and cust_delta == amount_dec
-				and surplus_delta == zero
-			)
+		source = frappe.db.get_value(
+			"Payment Receipt",
+			reference_name,
+			["docstatus", "is_historical_migrated", "legacy_accreditation_verified", "historical_bank_disposition", "refund_bank_account", "historical_refund_date"],
+			as_dict=True,
+			for_update=True,
 		)
-
-	if movement_type == "Custodial Reapplication Release":
-		if reference_doctype != "Payment Receipt":
-			frappe.throw(_("Treasury movement does not match its source document."))
 		return None, (
 			lambda: bool(
-				amount_dec > zero
-				and phys_delta == zero
-				and verif_delta == zero
-				and cust_delta == -amount_dec
-				and surplus_delta == zero
-			)
-		)
-
-	if movement_type == "Custodial Refund":
-		if reference_doctype != "Payment Receipt":
-			frappe.throw(_("Treasury movement does not match its source document."))
-		if container_type == "Collection Point" and not cash_session:
-			frappe.throw(_("A valid open Cash Session is required for Collection Point refunds."))
-		return None, (
-			lambda: bool(
-				amount_dec > zero
+				source
+				and cint(source.docstatus) == 2
+				and cint(source.is_historical_migrated) == 1
+				and cint(source.legacy_accreditation_verified) == 1
+				and source.historical_bank_disposition == "Bank Refund"
+				and source.refund_bank_account == container_name
+				and posting_date and getdate(source.historical_refund_date) == getdate(posting_date)
+				and amount_dec > zero
 				and phys_delta == -amount_dec
 				and verif_delta == zero
-				and cust_delta == -amount_dec
+				and cust_delta == zero
 				and surplus_delta == zero
+				and cint(is_reversal) == 1
 			)
 		)
 
@@ -646,9 +1248,23 @@ def _validate_movement_source_and_deltas(
 		expect_rev = movement_type == "Subscriber Advance Refund Reversal"
 		if not expect_rev and container_type == "Collection Point" and not cash_session:
 			frappe.throw(_("A valid open Cash Session is required for Collection Point refunds."))
+		source = frappe.db.get_value(
+			"Advance Operation",
+			reference_name,
+			["docstatus", "operation_type", "funding_source_type", "funding_source_name", "amount", "posting_date"],
+			as_dict=True,
+			for_update=True,
+		)
 		return None, (
 			lambda: bool(
-				amount_dec > zero
+				source
+				and cint(source.docstatus) == (2 if expect_rev else 1)
+				and source.operation_type == "Refund"
+				and (posting_date is None if expect_rev else getdate(posting_date) == getdate(source.posting_date))
+				and source.funding_source_type == container_type
+				and source.funding_source_name == container_name
+				and to_decimal(source.amount, quantum) == amount_dec
+				and amount_dec > zero
 				and phys_delta == (amount_dec if expect_rev else -amount_dec)
 				and verif_delta == zero
 				and cust_delta == zero
@@ -658,7 +1274,7 @@ def _validate_movement_source_and_deltas(
 			)
 		)
 
-	frappe.throw(_("Treasury movement type {0} is not active.").format(movement_type))
+	frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
 
 
 def record_treasury_movement(
@@ -680,7 +1296,6 @@ def record_treasury_movement(
 	surplus_reserve_delta=0,
 	expense_hold_delta=0,
 	transfer_reserve_delta=0,
-	posting_authority=None,
 	cash_received=None,
 	change_returned=None,
 	cash_session: str | None = None,
@@ -691,8 +1306,117 @@ def record_treasury_movement(
 	reverses_entry: str | None = None,
 	actor_user: str | None = None,
 	remarks: str | None = None,
+	external_bank_credit_ref: str | None = None,
+	receipt=None,
 ) -> Document:
-	"""Validate invariants and append an immutable Treasury Ledger Entry inside the caller's transaction."""
+	"""Only opening balances, session differences and owner-bound collection effects use this route."""
+	if movement_type in ("Direct Expense", "Direct Expense Reversal") and container_type == "Collection Point":
+		frappe.throw(_("Direct institutional expenses cannot be executed from a Collection Point."))
+	prefix = {
+		"Payment Receipt Cash": "PREC-CASH",
+		"Receipt Cancellation Refund": "PREC-CANCEL-REF",
+		"Historical Bank Receipt Refund": "PREC-HIST-BANK-REF",
+		"Subscriber Advance Refund": "ADV-REFUND",
+		"Subscriber Advance Refund Reversal": "ADV-REFUND-REV",
+	}.get(movement_type)
+	if reference_doctype == "Advance Operation":
+		from qota.common.transactions import assert_execution_capability, canonical_payload_digest
+
+		if not receipt or receipt.doctype != reference_doctype or receipt.name != reference_name:
+			raise frappe.PermissionError
+		cap = assert_execution_capability(
+			receipt, operation="advance_refund", action="cancel" if is_reversal else "submit",
+			start=True, consume=True,
+		)
+		if cap.payload_digest != canonical_payload_digest((idempotency_key, amount)):
+			raise frappe.PermissionError
+	if reference_doctype == "Payment Receipt":
+		from qota.common.transactions import assert_execution_capability
+
+		if not receipt or receipt.doctype != reference_doctype or receipt.name != reference_name:
+			raise frappe.PermissionError
+		action = "submit" if movement_type == "Payment Receipt Cash" else "cancel"
+		cap = assert_execution_capability(receipt, action=action, operation=f"{action}_payment_receipt")
+		cap.consume_effect("Treasury Ledger Entry", (
+			movement_type, container_type, container_name, amount, physical_delta,
+			cash_session, posting_date, cash_received, change_returned,
+		))
+		if enablement_cycle or (posting_date and movement_type != "Historical Bank Receipt Refund"):
+			raise frappe.PermissionError
+	if prefix:
+		if (
+			idempotency_key != f"{prefix}:{reference_name}" or line_key != "MAIN"
+			or counterparty_type or counterparty_name or expense_hold_delta or external_bank_credit_ref
+			or actor_user or posting_datetime
+		):
+			frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
+	elif reference_doctype not in ("Cash Session", "Treasury Opening Balance"):
+		frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
+	return _record_treasury_movement_internal(
+		container_type=container_type,
+		container_name=container_name,
+		movement_type=movement_type,
+		amount=amount,
+		physical_delta=physical_delta,
+		reference_doctype=reference_doctype,
+		reference_name=reference_name,
+		idempotency_key=idempotency_key,
+		enablement_cycle=enablement_cycle,
+		movement_category=movement_category,
+		posting_date=posting_date,
+		posting_datetime=posting_datetime,
+		verification_reserve_delta=verification_reserve_delta,
+		custodial_reserve_delta=custodial_reserve_delta,
+		surplus_reserve_delta=surplus_reserve_delta,
+		expense_hold_delta=expense_hold_delta,
+		transfer_reserve_delta=transfer_reserve_delta,
+		cash_received=cash_received,
+		change_returned=change_returned,
+		cash_session=cash_session,
+		counterparty_type=counterparty_type,
+		counterparty_name=counterparty_name,
+		line_key=line_key,
+		is_reversal=is_reversal,
+		reverses_entry=reverses_entry,
+		actor_user=actor_user,
+		remarks=remarks,
+		external_bank_credit_ref=external_bank_credit_ref,
+		verified_source=None,
+	)
+
+
+def _record_treasury_movement_internal(
+	*,
+	container_type: str,
+	container_name: str,
+	movement_type: str,
+	amount,
+	physical_delta,
+	reference_doctype: str,
+	reference_name: str,
+	idempotency_key: str,
+	enablement_cycle: str | None = None,
+	movement_category: str | None = None,
+	posting_date=None,
+	posting_datetime=None,
+	verification_reserve_delta=0,
+	custodial_reserve_delta=0,
+	surplus_reserve_delta=0,
+	expense_hold_delta=0,
+	transfer_reserve_delta=0,
+	cash_received=None,
+	change_returned=None,
+	cash_session: str | None = None,
+	counterparty_type: str | None = None,
+	counterparty_name: str | None = None,
+	line_key: str = "MAIN",
+	is_reversal: int = 0,
+	reverses_entry: str | None = None,
+	actor_user: str | None = None,
+	remarks: str | None = None,
+	external_bank_credit_ref: str | None = None,
+	verified_source=None,
+) -> Document:
 	if container_type not in ALLOWED_CONTAINER_TYPES:
 		frappe.throw(_("Invalid container type: {0}.").format(container_type))
 	container_name = (container_name or "").strip()
@@ -717,12 +1441,7 @@ def record_treasury_movement(
 	if not reference_doctype or not reference_name:
 		frappe.throw(_("Reference DocType and Reference Name are required."))
 
-	container = frappe.db.get_value(
-		container_type, container_name, ["enabled"], as_dict=True, for_update=True
-	)
-	if not container:
-		frappe.throw(_("Container name is required."))
-
+	lock_enablement_transition(shared=True)
 	if not enablement_cycle:
 		active_cyc = lock_active_enablement_cycle()
 		if not active_cyc:
@@ -730,6 +1449,11 @@ def record_treasury_movement(
 		enablement_cycle = active_cyc["name"]
 
 	currency, precision, quantum = _cycle_precision(enablement_cycle, for_update=True)
+	container = frappe.db.get_value(
+		container_type, container_name, ["enabled"], as_dict=True, for_update=True
+	)
+	if not container:
+		frappe.throw(_("Container name is required."))
 	zero = Decimal("0").quantize(quantum)
 
 	def exact_amount(value):
@@ -784,32 +1508,67 @@ def record_treasury_movement(
 		"reverses_entry": reverses_entry or None,
 	}
 
-	p08_source = P08_MOVEMENT_SOURCES.get(movement_type)
+	if reverses_entry:
+		original = frappe.get_doc("Treasury Ledger Entry", reverses_entry, for_update=True)
+		if (
+			not cint(is_reversal) or original.is_reversal
+			or any(original.get(k) != effect[k] for k in (
+				"reference_doctype", "reference_name", "container_type", "container_name", "enablement_cycle",
+			))
+			or to_decimal(original.amount, quantum) != amount_dec
+			or any(to_decimal(original.get(k), quantum) != -effect[k] for k in effect if k.endswith("_delta"))
+		):
+			frappe.throw(_("Treasury movement does not match its source document."), frappe.PermissionError)
+
+	bound_source = SOURCE_BOUND_MOVEMENTS.get(movement_type)
 	if movement_type in _TRANSFER_EFFECTS:
 		existing_name = None
 
 		def validator():
 			_, physical_factor, reserve_factor = _TRANSFER_EFFECTS[movement_type]
 			return (
-				posting_authority is _TRANSFER_POSTING_AUTH
+				verified_source is _VERIFIED_SOURCE_CALL
 				and reference_doctype == "Treasury Transfer"
 				and amount_dec > zero
 				and phys_delta == physical_factor * amount_dec
 				and transfer_delta == reserve_factor * amount_dec
 				and verif_delta == cust_delta == surplus_delta == exp_delta == zero
-				and cash_rec_dec is None and change_ret_dec is None
-				and not is_reversal and not reverses_entry
+				and cash_rec_dec is None
+				and change_ret_dec is None
+				and not is_reversal
+				and not reverses_entry
 			)
-	elif p08_source:
+	elif bound_source:
 		existing_name = None
 
 		def validator():
 			return (
-				posting_authority is _P08_POSTING_AUTH
-				and reference_doctype == p08_source[1]
+				verified_source is _VERIFIED_SOURCE_CALL
+				and reference_doctype == bound_source[1]
 				and amount_dec > zero
 				and verif_delta == cust_delta == exp_delta == zero
 				and transfer_delta == zero
+			)
+	elif verified_source is _VERIFIED_SOURCE_CALL and movement_type in (
+		"Direct Income",
+		"Direct Income Reversal",
+		"Direct Expense",
+		"Direct Expense Reversal",
+		"Bank Deposit Confirmation",
+		"Bank Deposit Confirmation Reversal",
+		"Bank Deposit Refund",
+		"Bank Deposit Refund Reversal",
+		"POS Settlement Credit",
+		"POS Settlement Credit Reversal",
+		"POS Reversal Bank Debit",
+		"POS Reversal Bank Debit Reversal",
+	):
+		existing_name = None
+
+		def validator():
+			return (
+				amount_dec > zero
+				and verif_delta == cust_delta == surplus_delta == exp_delta == transfer_delta == zero
 			)
 	else:
 		if transfer_delta:
@@ -875,6 +1634,15 @@ def record_treasury_movement(
 
 	post_dt = get_datetime(posting_datetime) if posting_datetime else local_now()
 	post_date = getdate(posting_date) if posting_date else getdate(post_dt)
+	if movement_type == "Opening Balance":
+		validate_effective_time(active, post_date, effective_at=post_dt)
+	else:
+		# Opening count differences are posted before the session receives opened_at.
+		opening_count = movement_type in ("Opening Cash Shortage", "Opening Cash Surplus")
+		validate_movement_time(
+			active, container_type, container_name, post_date, effective_at=post_dt,
+			session=None if opening_count else cash_session,
+		)
 	_assert_period_not_locked(post_date)
 
 	if not cint(container.enabled):
@@ -964,6 +1732,9 @@ def record_treasury_movement(
 	entry.container_name = container_name
 	entry.treasury_account = container_name if container_type == "Treasury Account" else None
 	entry.collection_point = container_name if container_type == "Collection Point" else None
+	entry.bank_account = container_name if container_type == "Bank Account" else None
+	if external_bank_credit_ref:
+		entry.external_bank_credit_key = _allocate_external_bank_credit_key(external_bank_credit_ref)
 	entry.movement_category = movement_category
 	entry.movement_type = movement_type
 	entry.currency = currency
@@ -1007,12 +1778,185 @@ def record_treasury_movement(
 	finally:
 		entry.flags.pop("ledger_insert_auth", None)
 		entry.flags.pop("ignore_permissions", None)
-	# Publish the cursor under the same container lock as the append. A
-	# document save would rewrite the container configuration and children.
-	frappe.db.set_value(
-		container_type, container_name, "ledger_head", entry.name, update_modified=False
-	)
+	# Advance the container cursor via its owner's CAS operation under the already-held container lock.
+	prev_head = before.get("ledger_head")
+	if container_type == "Collection Point":
+		advance_collection_point_ledger_head(container_name, prev_head, entry.name)
+	elif container_type == "Treasury Account":
+		advance_treasury_account_ledger_head(container_name, prev_head, entry.name)
+	elif container_type == "Bank Account":
+		advance_bank_account_ledger_head(container_name, prev_head, entry.name)
 	return entry
+
+
+def _allocate_external_bank_credit_key(canonical_ref_key: str) -> str:
+	"""Allocate an immutable generation-suffixed unique external bank credit key (#G1..#GN).
+
+	Never mutates or clears keys on historical Treasury Ledger Entries. Authorizes generation
+	N+1 only when every prior generation has a verified linked reversal entry in TLE.
+	"""
+	base = (canonical_ref_key or "").strip()
+	if not base:
+		frappe.throw(_("Canonical bank reference key is required."))
+	prefix = f"{base}#G"
+	prior_rows = frappe.db.sql(
+		"""
+		SELECT name, external_bank_credit_key
+		FROM `tabTreasury Ledger Entry`
+		WHERE external_bank_credit_key LIKE %s
+		ORDER BY creation ASC, name ASC
+		FOR UPDATE
+		""",
+		(f"{prefix}%",),
+		as_dict=True,
+	)
+	max_gen = 0
+	for row in prior_rows:
+		key = row.external_bank_credit_key or ""
+		if not key.startswith(prefix):
+			continue
+		suffix = key[len(prefix):]
+		if not suffix.isdigit():
+			continue
+		gen = int(suffix)
+		if gen > max_gen:
+			max_gen = gen
+		rev = frappe.db.sql(
+			"""
+			SELECT name
+			FROM `tabTreasury Ledger Entry`
+			WHERE is_reversal = 1
+			  AND reverses_entry = %s
+			LIMIT 1
+			""",
+			(row.name,),
+		)
+		if not rev:
+			frappe.throw(
+				_(
+					"Bank statement reference is already recognized in active Treasury Ledger Entry {0}."
+				).format(row.name)
+			)
+	return f"{prefix}{max_gen + 1}"
+
+
+def on_treasury_transition_validation(doc, method=None, *, active_cycle_name=None, seal):
+	reserves = frappe.db.sql(
+		"""
+		SELECT
+			container_type,
+			container_name,
+			COALESCE(SUM(verification_reserve_delta), 0) AS verif,
+			COALESCE(SUM(custodial_reserve_delta), 0) AS cust,
+			COALESCE(SUM(surplus_reserve_delta), 0) AS surplus,
+			COALESCE(SUM(expense_hold_delta), 0) AS exp_hold,
+			COALESCE(SUM(transfer_reserve_delta), 0) AS transfer_hold
+		FROM `tabTreasury Ledger Entry`
+		WHERE enablement_cycle = %s
+		GROUP BY container_type, container_name
+		LOCK IN SHARE MODE
+		""",
+		(active_cycle_name,),
+		as_dict=True,
+	)
+	count = sum(
+		any(row[key] > 0 for key in ("verif", "cust", "surplus", "exp_hold", "transfer_hold"))
+		for row in reserves
+	)
+	reason = _("Destinations with outstanding reserves ({0})").format(count)
+	seal.record("Treasury Ledger Entry", ok=not count, reason=reason)
+
+
+def on_container_disable_validation(doc, method=None) -> None:
+	"""Veto disabling a Treasury Account or Bank Account while active reserves exist in the current cycle."""
+	active_cycle = lock_active_enablement_cycle("SHARE")
+	if not active_cycle:
+		return
+	balances = get_container_balances(doc.doctype, doc.name, active_cycle["name"], for_update=True)
+	if balances["encumbered_balance"] > 0:
+		frappe.throw(
+			_("Cannot disable {0} {1} while active reserves exist in the current cycle.").format(
+				_(doc.doctype), doc.name
+			)
+		)
+
+
+def on_bank_account_trash(doc, method=None) -> None:
+	"""Veto deleting a Bank Account referenced by any Treasury Ledger Entry."""
+	rows = frappe.db.sql(
+		"""
+		SELECT name
+		FROM `tabTreasury Ledger Entry`
+		WHERE container_type = 'Bank Account' AND container_name = %s
+		LIMIT 1 LOCK IN SHARE MODE
+		""",
+		(doc.name,),
+	)
+	if rows:
+		frappe.throw(
+			_("Cannot delete Bank Account {0} because it is referenced by Treasury Ledger Entry {1}.").format(
+				doc.name, rows[0][0]
+			)
+		)
+
+
+def on_collection_point_trash(doc, method=None) -> None:
+	"""Veto deleting a Collection Point referenced by any Treasury Ledger Entry."""
+	rows = frappe.db.sql(
+		"""
+		SELECT name
+		FROM `tabTreasury Ledger Entry`
+		WHERE container_type = 'Collection Point' AND container_name = %s
+		LIMIT 1 LOCK IN SHARE MODE
+		""",
+		(doc.name,),
+	)
+	if rows:
+		frappe.throw(
+			_("Cannot delete Collection Point {0} because it is referenced by Treasury Ledger Entry {1}.").format(
+				doc.name, rows[0][0]
+			)
+		)
+
+
+def summarize_session_cash_movements(session_name: str, quantum: Decimal) -> dict[str, str]:
+	"""Owner projection of physical cash movements posted under a Cash Session."""
+	zero = Decimal("0").quantize(quantum)
+	tle_rows = frappe.db.sql(
+		"""
+		SELECT physical_delta, movement_type
+		FROM `tabTreasury Ledger Entry`
+		WHERE cash_session = %s
+			AND movement_category != 'Session Difference'
+		LOCK IN SHARE MODE
+		""",
+		(session_name,),
+		as_dict=True,
+	)
+	inflows = zero
+	outflows = zero
+	detail_by_movement = {
+		"Transfer In": "transfer_inflows",
+		"Transfer Out": "transfer_outflows",
+		"Fund Advance Disbursement": "fund_advance_disbursements",
+		"Fund Advance Reversal": "fund_advance_reversals",
+		"Fund Settlement Return": "fund_settlement_returns",
+		"Fund Settlement Return Reversal": "fund_settlement_return_reversals",
+	}
+	movement_totals = dict.fromkeys(detail_by_movement.values(), zero)
+	for row in tle_rows:
+		delta = to_decimal(row["physical_delta"], quantum)
+		if delta > zero:
+			inflows = (inflows + delta).quantize(quantum)
+		elif delta < zero:
+			outflows = (outflows + abs(delta)).quantize(quantum)
+		if detail := detail_by_movement.get(row.movement_type):
+			movement_totals[detail] += -delta if row.movement_type == "Transfer Out" else delta
+	return {
+		"cash_inflows": str(inflows),
+		"cash_outflows": str(outflows),
+		**{key: str(value) for key, value in movement_totals.items()},
+	}
 
 
 @frappe.whitelist(methods=["GET"])

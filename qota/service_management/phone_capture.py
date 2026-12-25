@@ -1,9 +1,21 @@
-"""Document adapters and permission-checked, read-only capture helpers."""
+# Copyright (c) 2026, Edwin Carrillo and contributors
+# For license information, please see license.txt
+
+"""Document adapters and permission-checked, read-only telephone capture helpers."""
 
 import frappe
 from frappe import _
 
-from qota.phones import PhoneError, region_catalog, validate_international_for_region, validate_phone, validate_region
+from qota.service_management.doctype.institutional_settings.institutional_settings import (
+	get_default_phone_region,
+)
+from qota.service_management.phones import (
+	PhoneError,
+	region_catalog,
+	validate_international_for_region,
+	validate_phone,
+	validate_region,
+)
 
 INVALID_PHONE = "The telephone number is not valid for the selected country. Correct the number or leave the field empty to continue."
 
@@ -65,8 +77,10 @@ def capture_options(doctype):
 	if doctype not in ("Subscriber", "Institutional Settings"):
 		frappe.throw(_("Not permitted."), frappe.PermissionError)
 	frappe.has_permission(doctype, "read", throw=True)
-	return dict(regions=region_catalog(frappe.local.lang),
-		default_region=frappe.db.get_single_value("Institutional Settings", "default_phone_region") or "")
+	return dict(
+		regions=region_catalog(frappe.local.lang),
+		default_region=get_default_phone_region(lock=False),
+	)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -75,7 +89,8 @@ def inspect_capture(doctype, name):
 		frappe.throw(_("Not permitted."), frappe.PermissionError)
 	doc = frappe.get_doc(doctype, name)
 	doc.check_permission("read")
-	from qota.phones import stored_phone
+	from qota.service_management.doctype.subscriber.subscriber import stored_phone
+
 	try:
 		stored_phone(doc)
 		return dict(status="Valid")

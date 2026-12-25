@@ -1,12 +1,11 @@
 // Copyright (c) 2026, Edwin Carrillo and contributors
 // For license information, please see license.txt
 
-const qota_contract_method = "qota.service_management.doctype.service_contract.service_contract.";
+const qota_contract_service_method = "qota.service_management.doctype.contract_service.contract_service.";
 const qota_category_services = "qota.service_management.doctype.service_category.service_category.get_category_services";
 
 function can_assign_contract_service(frm) {
-	return frm.doc.docstatus === 1 && frm.doc.status === "Active" && frm.perm[0]?.write
-		&& frappe.model.can_write("Contract Service") && frappe.model.can_create("Contract Service");
+	return Boolean(frm.contract_desk_actions?.add_service);
 }
 
 frappe.ui.form.on("Service Contract", {
@@ -31,7 +30,7 @@ frappe.ui.form.on("Service Contract", {
 		frm.events.render_category_preview(frm);
 	},
 
-	refresh(frm) {
+	async refresh(frm) {
 		frm.events.render_category_preview(frm);
 		if (window.qota && qota.utils && qota.utils.set_premises_description) {
 			qota.utils.set_premises_description(frm);
@@ -63,89 +62,67 @@ frappe.ui.form.on("Service Contract", {
 			);
 		}
 
-		const terminal_statuses = ["Closed", "Cancelled"];
-		if (frm.doc.docstatus === 1 && !terminal_statuses.includes(frm.doc.status)) {
-			if (frappe.model.can_create("Billing Regularization")) {
-				if (
-					frappe.user.has_role("System Manager") ||
-					frappe.user.has_role("Billing Manager")
-				) {
-					frm.add_custom_button(
-						__("Exclude Billing Periods"),
-						() => frappe.new_doc("Billing Regularization", {
-							mode: "Period Exclusion",
-							service_contract: frm.doc.name,
-						}),
-						__("Actions"),
-					);
-				}
-				if (
-					frappe.user.has_role("System Manager") ||
-					frappe.user.has_role("Collections Manager")
-				) {
-					frm.add_custom_button(
-						__("Waive Debt"),
-						() => frappe.new_doc("Billing Regularization", {
-							mode: "Debt Waiver",
-							service_contract: frm.doc.name,
-						}),
-						__("Actions"),
-					);
-				}
-			}
-			if (frm.doc.status === "Active" && frm.perm[0]?.write && frappe.model.can_write("Contract Service")) {
-				frm.add_custom_button(
-					__("Change Category"), () => frm.events.open_category_change(frm), __("Actions"),
-				);
-				if (can_assign_contract_service(frm)) {
-					frm.add_custom_button(
-						__("Add Service"), () => frm.events.open_service_assignment(frm), __("Actions"),
-					);
-				}
-			}
-
-			if (
-				frappe.user.has_role("System Manager") ||
-				frappe.user.has_role("Governance Manager")
-			) {
-				frm.add_custom_button(
-					__("Close Contract"),
-					() => frm.events.open_close_contract_dialog(frm),
-					__("Actions"),
-				);
-			}
+		const doc = frm.doc;
+		const { message: actions } = await frappe.call({
+			method: "qota.service_management.doctype.service_contract.service_contract.get_contract_desk_actions",
+			args: { service_contract: doc.name },
+			type: "GET",
+		});
+		if (frm.doc !== doc || !actions) return;
+		frm.contract_desk_actions = actions;
+		if (!actions.open) return;
+		const { message: modes } = await frappe.call({
+			method: "qota.billing.doctype.billing_regularization.billing_regularization.get_contract_regularization_actions",
+			args: { service_contract: doc.name },
+			type: "GET",
+		});
+		if (frm.doc !== doc) return;
+		const labels = { "Period Exclusion": __("Exclude Billing Periods"), "Debt Waiver": __("Waive Debt") };
+		for (const mode of modes || []) {
+			frm.add_custom_button(
+				labels[mode],
+				() => frappe.new_doc("Billing Regularization", { mode, service_contract: doc.name }),
+				__("Actions"),
+			);
 		}
-
-		if (terminal_statuses.includes(frm.doc.status)) {
-			frm.set_intro(
-				__("This contract is {0}. No further actions can be performed.", [__(frm.doc.status)]),
-				"red",
+		if (actions.change_category) {
+			frm.add_custom_button(
+				__("Change Category"), () => frm.events.open_category_change(frm), __("Actions"),
+			);
+		}
+		if (actions.add_service) {
+			frm.add_custom_button(
+				__("Add Service"), () => frm.events.open_service_assignment(frm), __("Actions"),
+			);
+		}
+		if (actions.close) {
+			frm.add_custom_button(
+				__("Close Contract"), () => frm.events.open_close_contract_dialog(frm), __("Actions"),
 			);
 		}
 	},
 
 	premises(frm) {
-		if (frm.doc.premises) {
+		const premises = frm.doc.premises;
+		const request = Symbol();
+		frm.occupancy_request = request;
+		if (premises) {
 			frappe.call({
-				method: "frappe.client.get_value",
+				type: "GET",
+				method: "qota.service_management.doctype.service_contract.service_contract.check_premises_occupancy",
 				args: {
-					doctype: "Service Contract",
-					filters: {
-						premises: frm.doc.premises,
-						status: ["not in", ["Closed", "Cancelled"]],
-						docstatus: 1,
-						name: ["!=", frm.doc.name || ""],
-					},
-					fieldname: "name",
+					premises: frm.doc.premises,
+					exclude_contract: frm.doc.name || "",
 				},
 				callback(r) {
-					if (r.message && r.message.name) {
+					if (frm.occupancy_request !== request || frm.doc.premises !== premises) return;
+					if (r.message && r.message.occupied && r.message.occupying_contract) {
 						frappe.msgprint({
 							title: __("Duplicate Detected"),
 							indicator: "red",
 							message: __(
 								"Premises {0} is already occupied by active contract {1}.",
-								[frm.doc.premises, r.message.name],
+								[frm.doc.premises, r.message.occupying_contract],
 							),
 						});
 						frm.set_value("premises", "");
@@ -194,7 +171,7 @@ frappe.ui.form.on("Service Contract", {
 			primary_action_label: __("Assign Service"),
 			async primary_action(values) {
 				await frappe.call({
-					method: qota_contract_method + "add_contract_service",
+					method: qota_contract_service_method + "add_contract_service",
 					args: { service_contract: frm.doc.name, ...values }, freeze: true,
 				});
 				dialog.hide();
@@ -216,19 +193,13 @@ frappe.ui.form.on("Service Contract", {
 			],
 			primary_action_label: __("Review"),
 			async primary_action(values) {
-				const [{ message: members }, { message: services }] = await Promise.all([
-					frappe.call({
-						method: qota_category_services, type: "GET", args: { service_category: values.new_category },
-					}),
-					frappe.call({
-						method: qota_contract_method + "get_contract_services_overview", type: "GET",
-						args: { service_contract: frm.doc.name },
-					}),
-				]);
-				const included = new Set(members.map((row) => row.service_type));
-				const decisions = services.filter((service) =>
-					service.status !== "Terminated" && !service.requires_individual_rate && !included.has(service.service_type)
-				);
+				const { message: preview } = await frappe.call({
+					method: qota_contract_service_method + "preview_category_change_decisions",
+					type: "GET",
+					args: { service_contract: frm.doc.name, new_category: values.new_category },
+				});
+				const members = (preview && preview.members) || [];
+				const decisions = (preview && preview.decisions) || [];
 				const fields = [{ fieldname: "included", fieldtype: "HTML" }];
 				decisions.forEach((service, index) => {
 					fields.push({
@@ -237,7 +208,7 @@ frappe.ui.form.on("Service Contract", {
 						options: ["", { value: "Keep", label: __("Keep Service") },
 							{ value: "Terminate", label: __("Terminate") }], reqd: 1,
 					});
-					if (service.status === "Active" && service.billing_basis === "Metered") {
+					if (service.requires_closing_reading) {
 						fields.push({
 							fieldname: `reading_${index}`, fieldtype: "Float", label: __("Closing Meter Reading"),
 							depends_on: `eval:doc.action_${index} == 'Terminate'`,
@@ -253,7 +224,7 @@ frappe.ui.form.on("Service Contract", {
 							action: selection[`action_${index}`], final_reading: selection[`reading_${index}`],
 						}]));
 						await frappe.call({
-							method: qota_contract_method + "change_contract_category",
+							method: qota_contract_service_method + "change_contract_category",
 							args: { service_contract: frm.doc.name, ...values, decisions: requested }, freeze: true,
 						});
 						review.hide();
@@ -276,7 +247,7 @@ frappe.ui.form.on("Service Contract", {
 
 		frappe.call({
 			type: "GET",
-			method: "qota.service_management.doctype.service_contract.service_contract.get_contract_services_overview",
+			method: "qota.service_management.doctype.contract_service.contract_service.get_contract_services_overview",
 			args: { service_contract: frm.doc.name },
 			callback(r) {
 				const services = r.message || [];

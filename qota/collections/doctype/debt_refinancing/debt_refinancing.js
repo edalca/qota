@@ -2,6 +2,10 @@
 // For license information, please see license.txt
 
 frappe.ui.form.on("Debt Refinancing", {
+	setup() {
+		const field = frappe.meta.get_docfield("Refinancing Settled Debt", "entry_type");
+		field.formatter = (value) => frappe.utils.escape_html(__(value || ""));
+	},
 	refresh(frm) {
 		frm.set_query("previous_refinancing", () => ({
 			filters: {

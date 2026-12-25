@@ -6,9 +6,9 @@ from hashlib import sha256
 
 import frappe
 from frappe import _
-from frappe.model.document import Document
 from frappe.utils import cint, getdate
 
+from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import validate_effective_time
 from qota.common.dates import local_now, local_today
 from qota.common.files import validate_private_supporting_attachment
 from qota.common.money import to_decimal
@@ -18,26 +18,28 @@ from qota.treasury.doctype.fund_advance.fund_advance import (
 	exact_positive_amount,
 	get_complementary_advance_name,
 	get_fund_advance,
+	get_settleable_pending_amount,
+	validate_disbursed_complement,
 	lock_fund_beneficiary,
 	lock_fund_origin_headers,
 )
 from qota.treasury.doctype.treasury_account.treasury_account import get_authorized_treasury_account
 from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import lock_enablement_transition
 from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import (
-	ALLOWED_CONTAINER_TYPES,
-	_P08_POSTING_AUTH,
-	record_treasury_movement,
+	validate_movement_time,
+	record_fund_settlement_return_movement,
 )
 from qota.treasury.doctype.treasury_period_lock.treasury_period_lock import assert_period_open
 from qota.treasury.doctype.treasury_settings.treasury_settings import assert_treasury_enabled
-from qota.treasury.naming import next_treasury_document_name
+from qota.common.naming import next_document_name
+from qota.common.transactions import DocumentWithProtectedChildren, block_document_rename, block_finalized_document_trash, validate_child_row_provenance
 
 _RETURN_CONFIRMED = object()
 
 
-class FundSettlement(Document):
+class FundSettlement(DocumentWithProtectedChildren):
 	def autoname(self):
-		self.name = next_treasury_document_name(self)
+		self.name = next_document_name(self)
 
 	def check_if_latest(self):
 		# Acquire parent financial locks before the native save reads this
@@ -89,6 +91,7 @@ class FundSettlement(Document):
 				)
 
 	def validate(self):
+		validate_child_row_provenance(self, 'expenses', 'Fund Settlement Expense', frozen=self.docstatus in (1, 2))
 		previous = self.get_doc_before_save()
 		if previous and previous.fund_advance != self.fund_advance:
 			frappe.throw(_("The Fund Advance of a saved settlement is immutable."))
@@ -101,6 +104,7 @@ class FundSettlement(Document):
 		self.currency_precision = cint(cycle.currency_precision)
 		self.treasury_beneficiary = advance.treasury_beneficiary
 		self.posting_date = getdate(self.posting_date or local_today())
+		validate_effective_time(cycle, self.posting_date)
 		if not getdate(advance.posting_date) <= self.posting_date <= getdate(local_today()):
 			frappe.throw(_("Settlement Posting Date must be between the Fund Advance date and today."))
 		self._calculate_amounts(advance)
@@ -110,6 +114,7 @@ class FundSettlement(Document):
 		self.return_session = self.return_received_by = self.return_received_at = None
 		self.return_claim_key = self.return_ledger_entry = self.return_reversal_entry = None
 		self.cancellation_reason = None
+		self.cancelled_at = None
 		if self.return_amount:
 			self._validate_return_destination()
 		else:
@@ -118,9 +123,8 @@ class FundSettlement(Document):
 
 	def _calculate_amounts(self, advance):
 		quantum = Decimal(1).scaleb(-self.currency_precision)
-		pending = to_decimal(advance.pending_amount, quantum)
-		if cint(advance.docstatus) != 1 or not advance.treasury_ledger_entry or advance.complement_for or pending <= 0:
-			frappe.throw(_("Choose a disbursed Fund Advance with a pending balance."))
+		pending = get_settleable_pending_amount(advance, quantum)
+		self.pending_before_settlement = pending
 		if self.settlement_type == "Total":
 			self.settlement_amount = pending
 		elif self.settlement_type == "Partial":
@@ -132,8 +136,9 @@ class FundSettlement(Document):
 
 		complement_name = get_complementary_advance_name(self.name) if not self.is_new() else None
 		self.expense_total = self._expense_total(quantum, complement_name)
-		self.complement_required = max(Decimal(0), self.expense_total - self.settlement_amount)
-		self.return_amount = max(Decimal(0), self.settlement_amount - self.expense_total)
+		self.difference_amount = self.settlement_amount - self.expense_total
+		self.complement_required = max(Decimal(0), -self.difference_amount)
+		self.return_amount = max(Decimal(0), self.difference_amount)
 		if complement_name:
 			complement = get_fund_advance(complement_name, for_update=True)
 			if self.complement_required != to_decimal(complement.amount, quantum):
@@ -147,18 +152,16 @@ class FundSettlement(Document):
 			frappe.throw(_("Each Expense Receipt may appear once in the settlement."))
 		total = Decimal(0)
 		advances = (self.fund_advance, complement_name) if complement_name else (self.fund_advance,)
+		if self.settlement_type == "Total" and cint(self.docstatus) == 1:
+			from qota.treasury.doctype.expense_receipt.expense_receipt import require_all_funded_expenses
+
+			require_all_funded_expenses(advances, names)
 		for row in sorted(rows, key=lambda row: row.expense_receipt):
 			receipt = frappe.get_doc("Expense Receipt", row.expense_receipt, for_update=True)
-			receipt.check_permission("read")
-			if (
-				cint(receipt.docstatus) != 1 or receipt.funding_source_type != "Fund Advance"
-				or receipt.fund_advance not in advances or receipt.fund_settlement
-				or receipt.treasury_beneficiary != self.treasury_beneficiary
-				or receipt.enablement_cycle != self.enablement_cycle or receipt.currency != self.currency
-				or getdate(receipt.posting_date) > getdate(self.posting_date)
-			):
-				frappe.throw(_("Expense Receipt {0} is not available for this Fund Settlement.").format(receipt.name))
-			amount = exact_positive_amount(receipt.amount, quantum)
+			amount = receipt.get_available_settlement_amount(
+				advance_names=advances, beneficiary=self.treasury_beneficiary, cycle=self.enablement_cycle,
+				currency=self.currency, posting_date=self.posting_date, quantum=quantum,
+			)
 			row.currency = self.currency
 			row.amount = amount
 			total += amount
@@ -166,7 +169,7 @@ class FundSettlement(Document):
 
 	def _validate_return_destination(self):
 		if self.return_destination_type or self.return_destination_name:
-			if self.return_destination_type not in ALLOWED_CONTAINER_TYPES or not self.return_destination_name:
+			if self.return_destination_type not in ("Treasury Account", "Collection Point") or not self.return_destination_name:
 				frappe.throw(_("Select an authorized return destination."))
 			if self.return_destination_type == "Treasury Account":
 				get_authorized_treasury_account(
@@ -191,14 +194,10 @@ class FundSettlement(Document):
 			if not self.complementary_advance:
 				frappe.throw(_("Create and disburse the complementary Fund Advance before submitting."))
 			complement = get_fund_advance(self.complementary_advance, for_update=True)
-			if (
-				cint(complement.docstatus) != 1 or not complement.treasury_ledger_entry
-				or complement.treasury_beneficiary != self.treasury_beneficiary
-				or complement.enablement_cycle != self.enablement_cycle
-				or to_decimal(complement.pending_amount, quantum) != self.complement_required
-				or getdate(complement.posting_date) > self.posting_date
-			):
-				frappe.throw(_("The complementary Fund Advance must be fully disbursed before submitting the settlement."))
+			validate_disbursed_complement(
+				complement, beneficiary=self.treasury_beneficiary, cycle=self.enablement_cycle,
+				amount=self.complement_required, posting_date=self.posting_date, quantum=quantum,
+			)
 			if (complement.origin_type, complement.origin_name) not in self.flags.locked_advance_origins:
 				frappe.throw(_("The complementary disbursement has changed. Reload the Fund Settlement."))
 			self.complementary_advance = complement.name
@@ -227,6 +226,10 @@ class FundSettlement(Document):
 		self.return_received_by = frappe.session.user
 		session = self.flags.return_cash_session
 		self.return_session = session.name if session else None
+		validate_movement_time(
+			assert_treasury_enabled(), self.return_destination_type, self.return_destination_name,
+			self.posting_date, effective_at=now, session=self.return_session,
+		)
 		parts = (self.enablement_cycle, self.return_destination_type, self.return_destination_name, self.return_reference.casefold())
 		self.return_claim_key = sha256(frappe.as_json(parts).encode()).hexdigest()
 		if frappe.db.exists(self.doctype, {"return_claim_key": self.return_claim_key}):
@@ -257,6 +260,7 @@ class FundSettlement(Document):
 		self.docstatus = 2
 		self.status = "Cancelled"
 		self.cancellation_reason = reason
+		self.cancelled_at = previous.get("cancelled_at") or local_now()
 		# The append-only ledger and a linked complement retain their audit links.
 		# Both Fund Advances are reopened atomically below.
 		self.ignore_linked_doctypes = ("Treasury Ledger Entry", "Fund Advance")
@@ -267,23 +271,15 @@ class FundSettlement(Document):
 		self._apply_settlement(reversing=True)
 
 	def before_update_after_submit(self):
+		validate_child_row_provenance(self, 'expenses', 'Fund Settlement Expense', frozen=self.docstatus in (1, 2))
 		frappe.throw(_("Submitted Fund Settlements are immutable."))
 
 	def _record_return(self, *, reversing=False):
-		amount = to_decimal(self.return_amount, Decimal(1).scaleb(-self.currency_precision))
 		session = self.flags.return_cash_session
-		return record_treasury_movement(
-			enablement_cycle=self.enablement_cycle,
-			container_type=self.return_destination_type, container_name=self.return_destination_name,
-			movement_type="Fund Settlement Return Reversal" if reversing else "Fund Settlement Return",
-			amount=amount, physical_delta=-amount if reversing else amount,
-			posting_date=local_today() if reversing else self.posting_date,
-			reference_doctype=self.doctype, reference_name=self.name,
-			idempotency_key=f"FSET-{'CANCEL' if reversing else 'SUBMIT'}:{self.name}",
+		return record_fund_settlement_return_movement(
+			self.name,
 			cash_session=session.name if session else None,
-			counterparty_type="Treasury Beneficiary", counterparty_name=self.treasury_beneficiary,
-			is_reversal=int(reversing), reverses_entry=self.return_ledger_entry if reversing else None,
-			remarks=self.cancellation_reason if reversing else self.return_reference, posting_authority=_P08_POSTING_AUTH,
+			reversing=reversing,
 		)
 
 	def _apply_settlement(self, *, reversing=False):
@@ -297,6 +293,25 @@ class FundSettlement(Document):
 		for row in sorted(self.expenses, key=lambda row: row.expense_receipt):
 			receipt = frappe.get_doc("Expense Receipt", row.expense_receipt, for_update=True)
 			receipt.apply_fund_settlement(self, reversing=reversing)
+
+	def before_rename(self, old=None, new=None, merge=False):
+		block_document_rename(self, old, new, merge=merge)
+
+	def on_trash(self):
+		block_finalized_document_trash(self)
+
+
+def on_treasury_transition_validation(doc, method=None, *, active_cycle_name=None, seal):
+	rows = frappe.db.sql(
+		"""SELECT return_amount, complement_required FROM `tabFund Settlement`
+		WHERE docstatus = 0 AND (enablement_cycle = %s OR COALESCE(complementary_advance, '') != '')
+		LOCK IN SHARE MODE""", (active_cycle_name,),
+	)
+	count = len(rows)
+	reason = _("Pending settlements {0} (returns {1}, complementary payments {2})").format(
+		count, sum((r or 0) > 0 for r, _ in rows), sum((c or 0) > 0 for _, c in rows)
+	)
+	seal.record("Fund Settlement", ok=not count, reason=reason)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -315,14 +330,18 @@ def request_complementary_advance(settlement_name):
 	settlement.save()
 	if not settlement.complement_required:
 		frappe.throw(_("This settlement does not require a complementary advance."))
-	return create_complementary_advance(settlement).name
+	advance = create_complementary_advance(settlement)
+	settlement.db_set("complementary_advance", advance.name)
+	return advance.name
 
 
 @frappe.whitelist(methods=["POST"])
-def receive_return_and_submit(settlement_name, received_amount):
+def receive_return_and_submit(settlement_name, received_amount, expected_modified=None):
 	settlement = frappe.get_doc("Fund Settlement", settlement_name)
 	settlement.check_permission("submit")
 	if cint(settlement.docstatus) == 0 and settlement.return_amount:
+		if expected_modified and str(settlement.modified) != expected_modified:
+			frappe.throw(_("The Fund Settlement has changed. Review the return before confirming receipt."))
 		form_version = settlement.modified
 		settlement.flags.return_confirmation = (_RETURN_CONFIRMED, received_amount)
 		settlement._lock_scope(operating=True)
@@ -340,7 +359,10 @@ def receive_return_and_submit(settlement_name, received_amount):
 	if cint(settlement.docstatus) != 0 or not settlement.return_amount:
 		frappe.throw(_("Only a draft Fund Settlement requiring a return can receive funds."))
 	settlement.flags.return_confirmation = (_RETURN_CONFIRMED, received_amount)
-	settlement.submit()
+	from qota.common.transactions import isolated_savepoint
+
+	with isolated_savepoint("receive_fund_return"):
+		settlement.submit()
 	return settlement.name
 
 

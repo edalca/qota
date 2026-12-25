@@ -1,0 +1,25 @@
+{
+ "doctype": "DocType",
+ "name": "Service Policy Reason",
+ "module": "Service Management",
+ "engine": "InnoDB",
+ "owner": "Administrator",
+ "allow_rename": 0,
+ "modified": "2026-12-20 01:40:00",
+ "field_order": [
+  "administrative_reason"
+ ],
+ "fields": [
+  {
+   "fieldname": "administrative_reason",
+   "fieldtype": "Link",
+   "label": "Administrative Reason",
+   "options": "Suspension Reason",
+   "reqd": 1,
+   "in_list_view": 1
+  }
+ ],
+ "istable": 1,
+ "editable_grid": 1,
+ "permissions": []
+}

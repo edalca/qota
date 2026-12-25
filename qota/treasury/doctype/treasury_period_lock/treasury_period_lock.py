@@ -34,6 +34,16 @@ def _active_period_overlapping(from_date, to_date) -> str | None:
 	return rows[0][0] if rows else None
 
 
+def lock_period_sentinel_shared() -> None:
+	"""Acquire canonical level L0b shared sentinel lock without throwing on active period locks."""
+	if not frappe.db.exists("DocType", DOCTYPE):
+		return
+	frappe.db.sql(
+		"SELECT name FROM `tabDocType` WHERE name = %s LOCK IN SHARE MODE",
+		(DOCTYPE,),
+	)
+
+
 def assert_period_open(posting_date) -> None:
 	"""Keep the checked institutional date open until the operation commits."""
 	if not frappe.db.exists("DocType", DOCTYPE):
@@ -41,10 +51,7 @@ def assert_period_open(posting_date) -> None:
 	day = getdate(posting_date)
 	# Financial operations take compatible shared locks. Period administration
 	# takes the same row exclusively and never locks the treasury containers or cycle.
-	frappe.db.sql(
-		"SELECT name FROM `tabDocType` WHERE name = %s LOCK IN SHARE MODE",
-		(DOCTYPE,),
-	)
+	lock_period_sentinel_shared()
 	if period := _active_period_overlapping(day, day):
 		frappe.throw(_("Posting date {0} falls within active Treasury Period Lock {1}.").format(day, period))
 

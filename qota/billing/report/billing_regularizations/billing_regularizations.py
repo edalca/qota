@@ -4,6 +4,10 @@
 import frappe
 from frappe import _
 
+from qota.billing.doctype.billing_regularization.billing_regularization import (
+	get_regularization_report_rows,
+)
+
 
 def execute(filters=None):
 	filters = frappe._dict(filters or {})
@@ -32,49 +36,12 @@ def execute(filters=None):
 		_column("reversed_at", _("Reversed At"), "Datetime", 150),
 		_column("result_message", _("Result Explanation"), "Data", 300),
 	]
-	parent_filters = {"docstatus": ["in", [1, 2]]}
-	for field in ("mode", "service_rate"):
-		if filters.get(field):
-			parent_filters[field] = filters[field]
-	if limits := [filters.get("from_date"), filters.get("to_date")]:
-		if all(limits):
-			parent_filters["authorized_at"] = ["between", [limits[0], f"{limits[1]} 23:59:59"]]
-		elif limits[0]:
-			parent_filters["authorized_at"] = [">=", limits[0]]
-		elif limits[1]:
-			parent_filters["authorized_at"] = ["<=", f"{limits[1]} 23:59:59"]
-	parents = frappe.get_list(
-		"Billing Regularization", filters=parent_filters,
-		fields=["name", "mode", "authorized_by", "reversed_at"], limit_page_length=0,
-	)
-	if not parents:
-		return columns, []
-	index = {row.name: row for row in parents}
-	child_filters = {"parenttype": "Billing Regularization", "parent": ["in", sorted(index)]}
-	for field in ("service_contract", "result", "adjustment_debt"):
-		if filters.get(field):
-			child_filters[field] = filters[field]
-	rows = frappe.get_all(
-		"Billing Regularization Item", filters=child_filters, fields=["parent", *[
-			column["fieldname"] for column in columns if column["fieldname"] not in {
-				"regularization", "mode", "authorized_by", "reversed_at",
-			}
-		]], order_by="parent desc, idx asc",
-	)
-	visible = {
-		contract for contract in {row.service_contract for row in rows}
-		if frappe.has_permission("Service Contract", "read", contract)
-	}
-	for row in rows:
-		parent = index[row.parent]
-		row.update(
-			regularization=parent.name,
-			mode=_(parent.mode),
-			result=_(row.result),
-			authorized_by=parent.authorized_by,
-			reversed_at=parent.reversed_at,
-		)
-	return columns, [row for row in rows if row.service_contract in visible]
+	child_fields = [
+		column["fieldname"]
+		for column in columns
+		if column["fieldname"] not in {"regularization", "mode", "authorized_by", "reversed_at"}
+	]
+	return columns, get_regularization_report_rows(filters, child_fields)
 
 
 def _column(fieldname, label, fieldtype, width, options=None):

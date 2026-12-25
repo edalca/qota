@@ -1,10 +1,11 @@
 # Copyright (c) 2026, Edwin Carrillo and Contributors
 # For license information, please see license.txt
 
-"""Targeted P08 reconciliation tests for the isolated, explicitly connected site."""
+"""Targeted treasury reconciliation tests for the isolated, explicitly connected site."""
 
 from __future__ import annotations
 
+import os
 import unittest
 from decimal import Decimal
 from unittest.mock import patch
@@ -24,7 +25,6 @@ from qota.treasury.doctype.treasury_reconciliation_operation.treasury_reconcilia
 	cancel_reconciliation_operation_with_reason,
 )
 
-_SITE = "qota-p08-20261206a.localhost"
 _OPERATION = "Treasury Reconciliation Operation"
 _ITEM = "Treasury Reconciliation Item"
 _RECONCILIATION = "Treasury Account Reconciliation"
@@ -34,9 +34,21 @@ _ACCOUNT = "Treasury Account"
 
 
 class TreasuryReconciliationP08DatabaseTests(unittest.TestCase):
+	@classmethod
+	def setUpClass(cls):
+		site = os.environ.get("QOTA_TEST_SITE")
+		if not site or site == "qota.localhost" or not site.endswith(".localhost"):
+			raise RuntimeError("Configure a disposable QOTA_TEST_SITE before running these tests.")
+		if not getattr(frappe.local, "site", None):
+			frappe.init(site=site, sites_path="/home/frappe/frappe-bench/sites")
+			frappe.connect()
+			cls.addClassCleanup(frappe.destroy)
+		if frappe.local.site != site:
+			raise RuntimeError("The connected site is not the designated disposable site.")
+
 	def setUp(self):
-		if getattr(frappe.local, "site", None) != _SITE:
-			raise RuntimeError("P08 Treasury reconciliation tests require the explicitly connected disposable P08 site.")
+		if getattr(frappe.local, "site", None) in (None, "qota.localhost"):
+			raise RuntimeError("Treasury reconciliation tests require an explicitly connected disposable site.")
 		frappe.set_user("Administrator")
 		frappe.db.rollback()
 		self.tag = uuid4().hex[:10]
@@ -53,7 +65,7 @@ class TreasuryReconciliationP08DatabaseTests(unittest.TestCase):
 		frappe.get_doc({
 			"doctype": "User",
 			"email": email,
-			"first_name": "P08 Reconciliation",
+			"first_name": "Treasury Reconciliation",
 			"user_type": "System User",
 			"send_welcome_email": 0,
 			"roles": [{"role": role} for role in roles],
@@ -65,17 +77,25 @@ class TreasuryReconciliationP08DatabaseTests(unittest.TestCase):
 		frappe.get_doc({"doctype": "Collection User", "user": self.operator, "enabled": 1}).insert()
 		return frappe.get_doc({
 			"doctype": _POINT,
-			"point_name": f"P08 reconciliation {self.tag}",
+			"point_name": f"Treasury reconciliation {self.tag}",
 			"access_mode": "Open Access",
 			"enabled": 1,
 		}).insert().name
 
-	def _account(self, label="bank"):
+	def _account(self, label="cash"):
 		return frappe.get_doc({
 			"doctype": _ACCOUNT,
-			"account_name": f"P08 reconciliation {label} {self.tag}",
-			"account_type": "Bank",
+			"account_name": f"Reconciliation {label} {self.tag}",
+			"account_type": "Main Cash",
+			"enabled": 1,
+		}).insert().name
+
+	def _bank_account(self, label="bank"):
+		return frappe.get_doc({
+			"doctype": "Bank Account",
+			"account_name": f"Bank {label} {self.tag}",
 			"bank_name": "Test Bank",
+			"account_number": f"BA-{label}-{self.tag[:6]}",
 			"enabled": 1,
 		}).insert().name
 
@@ -83,19 +103,23 @@ class TreasuryReconciliationP08DatabaseTests(unittest.TestCase):
 		settings = frappe.get_single("Treasury Settings")
 		settings.enable_treasury = 1
 		settings.cash_count_mode = "Total Amount"
-		settings.status_change_reason = "P08 reconciliation test"
+		settings.status_change_reason = "Treasury reconciliation test"
 		settings.save()
 		self.cycle = settings.current_enablement_cycle
 
 	def _opening(self, kind, name, amount, date=None):
-		frappe.get_doc({
+		payload = {
 			"doctype": "Treasury Opening Balance",
 			"target_type": kind,
 			"target_name": name,
 			"posting_date": date or self.today,
 			"opening_amount": amount,
-			"justification": "P08 reconciliation test opening",
-		}).insert().submit()
+			"justification": "Reconciliation test opening",
+		}
+		if kind == "Bank Account":
+			payload["cutoff_date"] = date or self.today
+			payload["cutoff_reference"] = f"CUT-{self.tag[:6]}"
+		frappe.get_doc(payload).insert().submit()
 
 	def _cash_difference(self, point, opening, closing):
 		frappe.set_user(self.operator)
@@ -116,7 +140,7 @@ class TreasuryReconciliationP08DatabaseTests(unittest.TestCase):
 			"container_type": _POINT,
 			"container_name": point,
 			"posting_date": self.today,
-			"reason": "P08 reconciliation verified evidence",
+			"reason": "Treasury reconciliation verified evidence",
 			"allocations": [{"reconciliation_item": name, "amount": amount} for name, amount in allocations],
 			**fields,
 		})
@@ -273,7 +297,7 @@ class TreasuryReconciliationP08DatabaseTests(unittest.TestCase):
 			frappe.set_user("Administrator")
 
 		other_point = frappe.get_doc({
-			"doctype": _POINT, "point_name": f"P08 reconciliation foreign {self.tag}",
+			"doctype": _POINT, "point_name": f"Treasury reconciliation foreign {self.tag}",
 			"access_mode": "Open Access", "enabled": 1,
 		}).insert().name
 		self._opening(_POINT, other_point, 10)
@@ -320,7 +344,7 @@ class TreasuryReconciliationP08DatabaseTests(unittest.TestCase):
 			"doctype": "Treasury Period Lock",
 			"from_date": self.today,
 			"to_date": self.today,
-			"reason": "Temporary P08 test lock",
+			"reason": "Temporary test lock",
 		}).insert()
 		with self.assertRaises(frappe.ValidationError):
 			recovery.submit()
@@ -375,7 +399,7 @@ class TreasuryReconciliationP08DatabaseTests(unittest.TestCase):
 		def submit(name):
 			return lambda: frappe.get_doc(_OPERATION, name).submit().name
 
-		results = _run_two_threads_isolated(_SITE, *(submit(name) for name in names))
+		results = _run_two_threads_isolated(frappe.local.site, *(submit(name) for name in names))
 		self.assertEqual(sum(status == "ok" for status, _ in results), 1, results)
 		error_type, message = next(result for status, result in results if status == "err")
 		self.assertTrue(issubclass(error_type, frappe.ValidationError), results)

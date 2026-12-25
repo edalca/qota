@@ -9,12 +9,18 @@ from decimal import Decimal, InvalidOperation
 
 import frappe
 from frappe import _
-from frappe.model.document import Document
 from frappe.utils import cint, getdate
 
 from qota.common.dates import local_now, local_today
-from qota.common.money import get_currency_quantum, validate_institutional_currency_coherence
-from qota.treasury.doctype.collection_point.collection_point import lock_collection_points
+from qota.billing.doctype.billing_settings.billing_settings import (
+	get_currency_quantum,
+	validate_institutional_currency_coherence,
+)
+from qota.collections.doctype.bank_account.bank_account import (
+	get_authorized_bank_account,
+	lock_bank_accounts,
+)
+from qota.collections.doctype.collection_point.collection_point import lock_collection_points
 from qota.treasury.doctype.currency_denomination.currency_denomination import (
 	lock_cash_count_denominations,
 	validate_and_compute_denomination_rows,
@@ -25,6 +31,8 @@ from qota.treasury.doctype.treasury_account.treasury_account import (
 )
 from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import (
 	get_active_enablement_cycle,
+	lock_enablement_transition,
+	validate_effective_time,
 	lock_active_enablement_cycle,
 )
 from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import (
@@ -36,9 +44,10 @@ from qota.treasury.doctype.treasury_settings.treasury_settings import (
 	assert_treasury_enabled,
 	get_cash_count_mode,
 )
-from qota.treasury.naming import next_treasury_document_name
+from qota.common.naming import next_document_name
+from qota.common.transactions import DocumentWithProtectedChildren, block_document_rename, block_finalized_document_trash, validate_child_row_provenance
 
-ALLOWED_TARGET_TYPES: tuple[str, ...] = ("Treasury Account", "Collection Point")
+ALLOWED_TARGET_TYPES: tuple[str, ...] = ("Treasury Account", "Collection Point", "Bank Account")
 _CYCLE_ASSIGNMENT_AUTH = object()
 
 
@@ -60,19 +69,20 @@ def _parse_nonnegative_opening_decimal(value, quantum: Decimal) -> Decimal:
 	return raw_dec.quantize(quantum)
 
 
-class TreasuryOpeningBalance(Document):
+class TreasuryOpeningBalance(DocumentWithProtectedChildren):
 	def autoname(self) -> None:
-		self.name = next_treasury_document_name(self)
+		self.name = next_document_name(self)
 
 	def check_if_latest(self):
+		lock_enablement_transition(shared=True)
 		if not self.is_new() and self.target_type in ALLOWED_TARGET_TYPES:
 			# A native save locks the old document and its children here.
-			lock_target = (
-				lock_treasury_accounts
-				if self.target_type == "Treasury Account"
-				else lock_collection_points
-			)
-			lock_target([self.target_name])
+			if self.target_type == "Treasury Account":
+				lock_treasury_accounts([self.target_name])
+			elif self.target_type == "Bank Account":
+				lock_bank_accounts([self.target_name])
+			else:
+				lock_collection_points([self.target_name])
 			if self.denominations:
 				self._get_persisted_state()
 				lock_active_enablement_cycle("SHARE")
@@ -102,6 +112,7 @@ class TreasuryOpeningBalance(Document):
 			)
 
 	def validate(self) -> None:
+		validate_child_row_provenance(self, 'denominations', 'Cash Count Denomination', frozen=self.docstatus in (1, 2))
 		if self.amended_from:
 			frappe.throw(_("Treasury Opening Balance records cannot be amended."))
 
@@ -193,6 +204,7 @@ class TreasuryOpeningBalance(Document):
 		)
 
 	def on_trash(self) -> None:
+		block_finalized_document_trash(self)
 		prev = frappe.db.get_value(
 			"Treasury Opening Balance",
 			self.name,
@@ -210,16 +222,30 @@ class TreasuryOpeningBalance(Document):
 		self.target_type = (self.target_type or "").strip()
 		self.target_name = (self.target_name or "").strip()
 		if self.target_type not in ALLOWED_TARGET_TYPES:
-			frappe.throw(_("Target Type must be Treasury Account or Collection Point."))
+			frappe.throw(_("Target Type must be Treasury Account, Collection Point, or Bank Account."))
 		if not self.target_name:
 			frappe.throw(_("Target Container is required."))
 
 		self.treasury_account = self.target_name if self.target_type == "Treasury Account" else None
 		self.collection_point = self.target_name if self.target_type == "Collection Point" else None
+		self.bank_account = self.target_name if self.target_type == "Bank Account" else None
 
 		if not self.posting_date:
 			self.posting_date = local_today()
 		self.posting_date = getdate(self.posting_date)
+
+		if self.target_type == "Bank Account":
+			if not self.cutoff_date:
+				frappe.throw(_("Bank Statement Cutoff Date is required for a Bank Account opening balance."))
+			self.cutoff_date = getdate(self.cutoff_date)
+			if self.cutoff_date > getdate(local_today()):
+				frappe.throw(_("Bank Statement Cutoff Date cannot be in the future."))
+			self.cutoff_reference = " ".join((self.cutoff_reference or "").split())
+			if not self.cutoff_reference:
+				frappe.throw(_("Bank Statement Cutoff Reference is required for a Bank Account opening balance."))
+		else:
+			self.cutoff_date = None
+			self.cutoff_reference = None
 
 		self.justification = (self.justification or "").strip()
 		if len(self.justification) < 3:
@@ -232,6 +258,10 @@ class TreasuryOpeningBalance(Document):
 			if confirming
 			else lock_active_enablement_cycle(mode="SHARE")
 		)
+		if active_cycle:
+			validate_effective_time(active_cycle, self.posting_date)
+		if self.posting_date > local_today():
+			frappe.throw(_("Posting Date cannot be in the future."))
 		active_name = active_cycle["name"] if active_cycle else None
 		if persisted_cycle and persisted_cycle != active_name:
 			frappe.throw(
@@ -297,8 +327,22 @@ class TreasuryOpeningBalance(Document):
 				).format(self.target_type, self.target_name, self.enablement_cycle)
 			)
 
+	def before_rename(self, old=None, new=None, merge=False):
+		block_document_rename(self, old, new, merge=merge)
+
+	def before_update_after_submit(self):
+		validate_child_row_provenance(self, 'denominations', 'Cash Count Denomination', frozen=self.docstatus in (1, 2))
+
 
 def _validate_opening_target(target_type: str, target_name: str, *, for_update: bool) -> bool:
+	if target_type == "Bank Account":
+		get_authorized_bank_account(
+			target_name,
+			ptype="read",
+			for_update=for_update,
+			require_enabled=True,
+		)
+		return True
 	if target_type == "Treasury Account":
 		account = get_authorized_treasury_account(
 			target_name,
@@ -308,7 +352,7 @@ def _validate_opening_target(target_type: str, target_name: str, *, for_update: 
 		)
 		return account["account_type"] == "Bank"
 	if target_type != "Collection Point":
-		frappe.throw(_("Target Type must be Treasury Account or Collection Point."))
+		frappe.throw(_("Target Type must be Treasury Account, Collection Point, or Bank Account."))
 	if for_update:
 		lock_collection_points([target_name])
 	point = frappe.db.get_value(
@@ -346,3 +390,76 @@ def get_opening_balance_context(target_type: str, target_name: str) -> dict:
 	frappe.has_permission("Treasury Opening Balance", "create", throw=True)
 	is_bank = _validate_opening_target(target_type, target_name, for_update=False)
 	return _get_opening_count_context(is_bank, get_active_enablement_cycle())
+
+
+def get_confirmed_bank_opening_balance(
+	bank_account: str,
+	enablement_cycle: str,
+	*,
+	lock_mode: str | None = "SHARE",
+) -> dict | None:
+	"""Return the confirmed Treasury Opening Balance for `(bank_account, enablement_cycle)`."""
+	ba = (bank_account or "").strip()
+	cyc = (enablement_cycle or "").strip()
+	if not ba or not cyc:
+		return None
+	lock_sql = ""
+	if lock_mode == "SHARE":
+		lock_sql = " LOCK IN SHARE MODE"
+	elif lock_mode == "UPDATE":
+		lock_sql = " FOR UPDATE"
+	rows = frappe.db.sql(
+		f"""
+		SELECT name, enablement_cycle, target_type, target_name, bank_account,
+		       posting_date, cutoff_date, cutoff_reference, opening_amount,
+		       currency, currency_precision, treasury_ledger_entry, confirmed_at
+		FROM `tabTreasury Opening Balance`
+		WHERE enablement_cycle = %s
+		  AND target_type = 'Bank Account'
+		  AND target_name = %s
+		  AND docstatus = 1
+		  AND status = 'Confirmed'
+		LIMIT 1{lock_sql}
+		""",
+		(cyc, ba),
+		as_dict=True,
+	)
+	return rows[0] if rows else None
+
+
+def on_bank_account_trash(doc, method=None) -> None:
+	"""Veto deleting a Bank Account referenced by any Treasury Opening Balance (including cancelled)."""
+	rows = frappe.db.sql(
+		"""
+		SELECT name
+		FROM `tabTreasury Opening Balance`
+		WHERE target_type = 'Bank Account' AND target_name = %s
+		LIMIT 1 LOCK IN SHARE MODE
+		""",
+		(doc.name,),
+	)
+	if rows:
+		frappe.throw(
+			_("Cannot delete Bank Account {0} because it is referenced by Treasury Opening Balance {1}.").format(
+				doc.name, rows[0][0]
+			)
+		)
+
+
+def on_collection_point_trash(doc, method=None) -> None:
+	"""Veto deleting a Collection Point referenced by any Treasury Opening Balance."""
+	rows = frappe.db.sql(
+		"""
+		SELECT name
+		FROM `tabTreasury Opening Balance`
+		WHERE target_type = 'Collection Point' AND target_name = %s
+		LIMIT 1 LOCK IN SHARE MODE
+		""",
+		(doc.name,),
+	)
+	if rows:
+		frappe.throw(
+			_("Cannot delete Collection Point {0} because it is referenced by Treasury Opening Balance {1}.").format(
+				doc.name, rows[0][0]
+			)
+		)

@@ -10,6 +10,7 @@
   "charge_category",
   "scope",
   "suspension_reason",
+  "administrative_reason",
   "column_break_scope",
   "service_type",
   "service_category",
@@ -59,9 +60,20 @@
    "fieldname": "suspension_reason",
    "fieldtype": "Select",
    "in_list_view": 1,
-   "label": "Suspension Reason",
+   "label": "Suspension Class",
    "mandatory_depends_on": "eval:doc.charge_category=='Reconnection'",
-   "options": "\nArrears\nSubscriber Request\nInfraction"
+   "options": "\nArrears\nAdministrative",
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "administrative_reason",
+   "fieldtype": "Link",
+   "label": "Administrative Reason",
+   "options": "Suspension Reason",
+   "depends_on": "eval:doc.suspension_reason=='Administrative'",
+   "mandatory_depends_on": "eval:doc.suspension_reason=='Administrative'",
+   "in_standard_filter": 1,
+   "in_list_view": 1
   },
   {
    "fieldname": "column_break_scope",
@@ -162,7 +174,7 @@
  "index_web_pages_for_search": 1,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-11-26 22:55:00.000000",
+ "modified": "2026-12-20 01:41:00",
  "modified_by": "Administrator",
  "module": "Billing",
  "name": "Service Charge Rate",
@@ -251,10 +263,22 @@
  "sort_field": "effective_from",
  "sort_order": "DESC",
  "states": [
-  {"color": "Gray", "title": "Draft"},
-  {"color": "Green", "title": "Active"},
-  {"color": "Blue", "title": "Superseded"},
-  {"color": "Gray", "title": "Cancelled"}
+  {
+   "color": "Gray",
+   "title": "Draft"
+  },
+  {
+   "color": "Green",
+   "title": "Active"
+  },
+  {
+   "color": "Blue",
+   "title": "Superseded"
+  },
+  {
+   "color": "Gray",
+   "title": "Cancelled"
+  }
  ],
  "track_changes": 1
 }

@@ -14,11 +14,22 @@ from frappe.utils import cint, getdate
 
 from qota.common.dates import local_now, local_today
 from qota.common.files import validate_private_supporting_attachment
+from qota.common.naming import next_document_name
+from qota.common.transactions import (
+	DocumentWithProtectedChildren,
+	block_document_rename,
+	block_finalized_document_trash,
+	validate_child_row_provenance,
+)
 from qota.treasury.doctype.currency_denomination.currency_denomination import (
 	validate_and_compute_denomination_rows,
 )
-from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import lock_enablement_transition
-from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import get_container_registered_balance_at_date
+from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import (
+	lock_enablement_transition,
+)
+from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import (
+	get_container_registered_balance_at_date,
+)
 from qota.treasury.doctype.treasury_period_lock.treasury_period_lock import assert_period_open
 from qota.treasury.doctype.treasury_reconciliation_item.treasury_reconciliation_item import (
 	ALLOWED_CONTAINER_TYPES,
@@ -26,14 +37,17 @@ from qota.treasury.doctype.treasury_reconciliation_item.treasury_reconciliation_
 	exact_reconciliation_amount,
 	reconciliation_container_conditions,
 )
-from qota.treasury.doctype.treasury_settings.treasury_settings import assert_treasury_enabled, get_cash_count_mode
-from qota.treasury.naming import next_treasury_document_name
+from qota.treasury.doctype.treasury_settings.treasury_settings import (
+	assert_treasury_enabled,
+	get_cash_count_mode,
+)
 
 _CONTAINER_FIELDS = (("target_type", "target_name", False),)
 _REFERENCE_DOCTYPES = {
 	"Income Receipt",
 	"Expense Receipt",
-	"Payment Verification",
+	"Bank Deposit",
+	"Bank Deposit Refund",
 	"Treasury Transfer",
 	"Treasury Reconciliation Item",
 	"Treasury Reconciliation Operation",
@@ -48,11 +62,17 @@ def has_permission(doc, user=None, permission_type=None, **kwargs):
 	return can_read_reconciliation_containers(doc, _CONTAINER_FIELDS, user)
 
 
-class TreasuryAccountReconciliation(Document):
+class TreasuryAccountReconciliation(DocumentWithProtectedChildren):
+	def check_if_latest(self):
+		lock_enablement_transition(shared=True)
+		return super().check_if_latest()
+
 	def autoname(self):
-		self.name = next_treasury_document_name(self)
+		self.name = next_document_name(self)
 
 	def validate(self):
+		validate_child_row_provenance(self, 'denominations', 'Cash Count Denomination', frozen=self.docstatus in (1, 2))
+		validate_child_row_provenance(self, 'items', 'Treasury Account Reconciliation Item', frozen=self.docstatus in (1, 2))
 		previous = self.get_doc_before_save()
 		if previous:
 			previous.check_permission("write")
@@ -85,7 +105,8 @@ class TreasuryAccountReconciliation(Document):
 		if registered is None:
 			frappe.throw(_("A confirmed Treasury Opening Balance is required on or before the Posting Date."))
 
-		self._validate_evidence(quantum, is_bank=container.get("account_type") == "Bank")
+		is_bank = self.target_type == "Bank Account"
+		self._validate_evidence(quantum, is_bank=is_bank)
 		self.registered_balance = registered
 		self.difference = self.observed_balance - registered
 		self.result = "Matched" if self.difference == 0 else "Discrepancy Identified"
@@ -108,7 +129,7 @@ class TreasuryAccountReconciliation(Document):
 			if field not in {"docstatus", "modified", "modified_by", "cancellation_reason"}:
 				self.set(field, previous.get(field))
 		for table in ("denominations", "items"):
-			self.set(table, [row.as_dict() for row in previous.get(table)])
+			self.set(table, [dict(row.as_dict(), docstatus=self.docstatus) for row in previous.get(table)])
 
 		self._authorize_target()
 		lock_enablement_transition(shared=True)
@@ -122,11 +143,18 @@ class TreasuryAccountReconciliation(Document):
 		self.cancelled_by = frappe.session.user
 		self.cancelled_at = local_now()
 
+	def update_child_table(self, fieldname, df=None):
+		# Frappe writes the parent first, then deletes omitted rows before calling child.db_update.
+		if fieldname == "denominations" and frappe.db.get_value(self.doctype, self.name, "docstatus"):
+			validate_child_row_provenance(self, fieldname, "Cash Count Denomination", frozen=True)
+		return super().update_child_table(fieldname, df)
+
 	def _authorize_target(self):
 		if self.target_type not in ALLOWED_CONTAINER_TYPES or not self.target_name:
 			frappe.throw(_("Select a Treasury container."))
 		frappe.has_permission(self.target_type, "read", doc=self.target_name, throw=True)
 		self.treasury_account = self.target_name if self.target_type == "Treasury Account" else None
+		self.bank_account = self.target_name if self.target_type == "Bank Account" else None
 		self.collection_point = self.target_name if self.target_type == "Collection Point" else None
 
 	def _validate_evidence(self, quantum, *, is_bank):
@@ -139,7 +167,7 @@ class TreasuryAccountReconciliation(Document):
 		if is_bank and not (self.reference_no or self.supporting_attachment):
 			frappe.throw(_("Provide a bank statement reference or supporting attachment."))
 
-		self.count_mode = "Total Amount" if is_bank else get_cash_count_mode(current=True)
+		self.count_mode = _count_mode_for_target(self.target_type, current=True)
 		if self.count_mode == "By Denomination":
 			self.observed_balance = validate_and_compute_denomination_rows(
 				self.denominations, self.currency, "Reconciliation", quantum, allow_empty_zero=True
@@ -198,10 +226,7 @@ class TreasuryAccountReconciliation(Document):
 					(reference.origin_type, reference.origin_name),
 					(reference.destination_type, reference.destination_name),
 				}
-			case "Payment Verification":
-				if reference.status != "Approved":
-					return False
-			case "Income Receipt" | "Expense Receipt":
+			case "Income Receipt" | "Expense Receipt" | "Bank Deposit" | "Bank Deposit Refund":
 				if cint(reference.docstatus) != 1:
 					return False
 
@@ -218,6 +243,16 @@ class TreasuryAccountReconciliation(Document):
 			},
 		))
 
+	def before_rename(self, old=None, new=None, merge=False):
+		block_document_rename(self, old, new, merge=merge)
+
+	def on_trash(self):
+		block_finalized_document_trash(self)
+
+	def before_update_after_submit(self):
+		validate_child_row_provenance(self, 'denominations', 'Cash Count Denomination', frozen=self.docstatus in (1, 2))
+		validate_child_row_provenance(self, 'items', 'Treasury Account Reconciliation Item', frozen=self.docstatus in (1, 2))
+
 
 @frappe.whitelist(methods=["POST"])
 def cancel_account_reconciliation_with_reason(reconciliation_name: str, cancellation_reason: str) -> dict:
@@ -226,3 +261,45 @@ def cancel_account_reconciliation_with_reason(reconciliation_name: str, cancella
 	doc.cancellation_reason = cancellation_reason
 	doc.cancel()
 	return {"name": doc.name, "status": doc.status}
+
+
+def on_treasury_transition_validation(doc, method=None, *, active_cycle_name=None, seal):
+	count = frappe.db.sql(
+		"""SELECT COUNT(*) FROM `tabTreasury Account Reconciliation`
+		WHERE docstatus = 0 AND enablement_cycle = %s
+		LOCK IN SHARE MODE""", (active_cycle_name,),
+	)[0][0]
+	reason = _("Pending account reconciliations ({0})").format(count)
+	seal.record("Treasury Account Reconciliation", ok=not count, reason=reason)
+
+
+def on_bank_account_trash(doc, method=None) -> None:
+	"""Veto deleting a Bank Account referenced by any Treasury Account Reconciliation."""
+	rows = frappe.db.sql(
+		"""
+		SELECT name
+		FROM `tabTreasury Account Reconciliation`
+		WHERE target_type = 'Bank Account' AND target_name = %s
+		LIMIT 1 LOCK IN SHARE MODE
+		""",
+		(doc.name,),
+	)
+	if rows:
+		frappe.throw(
+			_("Cannot delete Bank Account {0} because it is referenced by Treasury Account Reconciliation {1}.").format(
+				doc.name, rows[0][0]
+			)
+		)
+
+
+def _count_mode_for_target(target_type, *, current=False):
+	return "Total Amount" if target_type == "Bank Account" else get_cash_count_mode(current=current)
+
+
+@frappe.whitelist(methods=["GET"])
+def get_reconciliation_count_mode(target_type: str, target_name: str) -> str:
+	frappe.has_permission("Treasury Account Reconciliation", "read", throw=True)
+	if target_type not in ALLOWED_CONTAINER_TYPES:
+		raise frappe.PermissionError
+	frappe.has_permission(target_type, "read", doc=target_name, throw=True)
+	return _count_mode_for_target(target_type)

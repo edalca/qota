@@ -1,6 +1,6 @@
 {
  "actions": [],
- "allow_rename": 1,
+ "allow_rename": 0,
  "creation": "2026-01-30 09:24:46.200265",
  "doctype": "DocType",
  "editable_grid": 1,

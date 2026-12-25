@@ -12,6 +12,9 @@
   "target_name",
   "treasury_account",
   "collection_point",
+  "bank_account",
+  "cutoff_date",
+  "cutoff_reference",
   "column_break_target",
   "status",
   "count_mode",
@@ -58,7 +61,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Target Type",
-   "options": "Treasury Account\nCollection Point",
+   "options": "Treasury Account\nCollection Point\nBank Account",
    "reqd": 1
   },
   {
@@ -87,6 +90,27 @@
    "options": "Collection Point",
    "read_only": 1,
    "search_index": 1
+  },
+  {
+   "fieldname": "bank_account",
+   "fieldtype": "Link",
+   "hidden": 1,
+   "label": "Bank Account",
+   "options": "Bank Account",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "depends_on": "eval:doc.target_type=='Bank Account'",
+   "fieldname": "cutoff_date",
+   "fieldtype": "Date",
+   "label": "Bank Statement Cutoff Date"
+  },
+  {
+   "depends_on": "eval:doc.target_type=='Bank Account'",
+   "fieldname": "cutoff_reference",
+   "fieldtype": "Data",
+   "label": "Bank Statement Cutoff Reference"
   },
   {
    "fieldname": "column_break_target",

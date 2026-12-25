@@ -13,6 +13,10 @@ frappe.ui.form.on("Service Status Cycle", {
 				status: "Active",
 			},
 		}));
+		frm.set_query("administrative_reason", () => ({
+			query: "qota.service_management.doctype.service_status_cycle.service_status_cycle.administrative_reason_query",
+			filters: { contract_service: frm.doc.contract_service, order_date: frm.doc.suspension_order_date },
+		}));
 		frm.set_query("source_service_charge", () => ({
 			filters: {
 				contract_service: frm.doc.contract_service || "__none__",
@@ -23,7 +27,7 @@ frappe.ui.form.on("Service Status Cycle", {
 	},
 
 	refresh(frm) {
-		if (["Suspension Executed", "Pending Reconnection Payment", "Reconnection Scheduled"].includes(frm.doc.status)
+		if (["Suspension Executed", "Reconnection Requested", "Pending Reconnection Payment", "Reconnection Scheduled"].includes(frm.doc.status)
 			&& frappe.model.can_read("Advance Ledger Entry") && frappe.model.can_read("Debt Ledger Entry")) {
 			frm.add_custom_button(__("Settlement Balances"), async () => {
 				const { message: amounts } = await frappe.call({
@@ -64,7 +68,7 @@ frappe.ui.form.on("Service Status Cycle", {
 				() => frm.events.open_issue_reconnection_dialog(frm),
 				__("Actions"),
 			);
-		} else if (frm.doc.status === "Pending Reconnection Payment") {
+		} else if (["Reconnection Requested", "Pending Reconnection Payment"].includes(frm.doc.status)) {
 			frm.add_custom_button(
 				__("Schedule Reconnection"),
 				() => frm.events.open_schedule_reconnection_dialog(frm),
@@ -88,13 +92,16 @@ frappe.ui.form.on("Service Status Cycle", {
 	},
 
 	contract_service(frm) {
+		frm.set_value("administrative_reason", "");
+		frm.set_value("source_service_charge", "");
 		if (!frm.doc.contract_service) return;
+		const selected = frm.doc.contract_service;
 		frappe.db.get_value(
 			"Contract Service",
 			frm.doc.contract_service,
 			["service_type", "service_category", "billing_basis"],
 			(r) => {
-				if (!r) return;
+				if (!r || selected !== frm.doc.contract_service) return;
 				frm.set_value("service_type", r.service_type || "");
 				frm.set_value("service_category", r.service_category || "");
 				frm.set_value("billing_basis", r.billing_basis || "");
@@ -104,9 +111,18 @@ frappe.ui.form.on("Service Status Cycle", {
 	},
 
 	suspension_reason(frm) {
-		if (frm.doc.suspension_reason !== "Infraction") {
-			frm.set_value("source_service_charge", "");
-		}
+		frm.set_value("administrative_reason", "");
+		frm.set_value("source_service_charge", "");
+		frm.trigger("refresh_eligibility_preview");
+	},
+
+	async administrative_reason(frm) {
+		frm.set_value("source_service_charge", "");
+		const name = frm.doc.administrative_reason;
+		const result = name && await frappe.db.get_value("Suspension Reason", name, "requires_unpaid_fine");
+		if (frm.doc.administrative_reason !== name) return;
+		frm.doc.requires_unpaid_fine = result?.message?.requires_unpaid_fine || 0;
+		frm.refresh_fields();
 		frm.trigger("refresh_eligibility_preview");
 	},
 
@@ -115,6 +131,7 @@ frappe.ui.form.on("Service Status Cycle", {
 	},
 
 	suspension_order_date(frm) {
+		frm.set_value("administrative_reason", "");
 		frm.trigger("refresh_eligibility_preview");
 	},
 
@@ -123,10 +140,16 @@ frappe.ui.form.on("Service Status Cycle", {
 	},
 
 	refresh_eligibility_preview(frm) {
+		const request = frm.preview_request = (frm.preview_request || 0) + 1;
 		if (frm.doc.docstatus !== 0 || !frm.doc.contract_service || !frm.doc.suspension_reason) {
 			return;
 		}
-		if (frm.doc.suspension_reason === "Infraction" && !frm.doc.source_service_charge) {
+		if (frm.doc.suspension_reason === "Administrative" && (!frm.doc.administrative_reason ||
+			(frm.doc.requires_unpaid_fine && !frm.doc.source_service_charge))) {
+			frm.clear_table("captured_obligations");
+			frm.refresh_field("captured_obligations");
+			frm.set_value("captured_obligations_total", 0);
+			frm.dashboard.clear_headline();
 			return;
 		}
 		frappe.call({
@@ -134,11 +157,13 @@ frappe.ui.form.on("Service Status Cycle", {
 			args: {
 				contract_service: frm.doc.contract_service,
 				suspension_reason: frm.doc.suspension_reason,
+				administrative_reason: frm.doc.administrative_reason || "",
 				suspension_order_date: frm.doc.suspension_order_date,
 				scheduled_suspension_date: frm.doc.scheduled_suspension_date,
 				source_service_charge: frm.doc.source_service_charge || "",
 			},
 			callback(r) {
+				if (request !== frm.preview_request) return;
 				const data = r.message || {};
 				frm.clear_table("captured_obligations");
 				let total = 0;
@@ -244,6 +269,29 @@ frappe.ui.form.on("Service Status Cycle", {
 	},
 
 	open_issue_reconnection_dialog(frm) {
+		let quote;
+		const showQuote = async () => {
+			const date = d.get_value("order_date");
+			quote = null;
+			d.get_primary_btn().prop("disabled", true);
+			const area = d.fields_dict.valuation.wrapper;
+			area.replaceChildren();
+			if (!date) return;
+			const response = await frappe.call({
+				method: "qota.service_management.doctype.service_status_cycle.service_status_cycle.preview_reconnection",
+				args: { cycle_name: frm.doc.name, order_date: date },
+			}).catch(() => null);
+			const message = response?.message;
+			if (!message || date !== d.get_value("order_date")) return;
+			quote = message;
+			const amount = quote.amount ? format_currency(quote.amount) : __("Free Reconnection");
+			area.textContent = [frm.doc.contract_service, __(frm.doc.suspension_reason),
+				frm.doc.administrative_reason, quote.rate_name, amount].filter(Boolean).join(" · ");
+			d.fields_dict.modify_amount.df.hidden = !allowModification || !quote.amount;
+			if (!quote.amount) d.set_value("modify_amount", 0);
+			d.fields_dict.modify_amount.refresh();
+			d.get_primary_btn().prop("disabled", false);
+		};
 		const allowModification = Boolean(frm.doc.__onload?.allow_charge_modification);
 		const d = new frappe.ui.Dialog({
 			title: __("Issue Reconnection Order"),
@@ -251,9 +299,13 @@ frappe.ui.form.on("Service Status Cycle", {
 				{
 					fieldname: "order_date",
 					fieldtype: "Date",
-					label: __("Reconnection Order Date"),
+					label: __("Reconnection Request Date"),
+					onchange: showQuote,
 					default: frappe.datetime.nowdate(),
 					reqd: 1,
+				},
+				{
+					fieldname: "valuation", fieldtype: "HTML",
 				},
 				{
 					fieldname: "modify_amount",
@@ -278,11 +330,13 @@ frappe.ui.form.on("Service Status Cycle", {
 			],
 			primary_action_label: __("Issue Reconnection Order"),
 			primary_action(values) {
+				if (!quote) return;
 				frappe.call({
 					method: "qota.service_management.doctype.service_status_cycle.service_status_cycle.issue_reconnection_order",
 					args: {
 						cycle_name: frm.doc.name,
 						order_date: values.order_date,
+						expected_rate: quote.rate_name,
 						custom_amount: values.modify_amount ? values.custom_amount : null,
 						modification_reason: values.modify_amount ? values.modification_reason : "",
 					},
@@ -297,6 +351,7 @@ frappe.ui.form.on("Service Status Cycle", {
 			},
 		});
 		d.show();
+		showQuote();
 	},
 
 	open_schedule_reconnection_dialog(frm) {
@@ -338,7 +393,6 @@ frappe.ui.form.on("Service Status Cycle", {
 					fieldname: "executed_date",
 					fieldtype: "Date",
 					label: __("Executed Reconnection Date"),
-					default: frm.doc.scheduled_reconnection_date || frappe.datetime.nowdate(),
 					reqd: 1,
 				},
 				{

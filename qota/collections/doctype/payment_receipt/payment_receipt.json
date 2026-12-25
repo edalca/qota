@@ -9,20 +9,23 @@
   "payment_date",
   "edit_posting_date",
   "status",
+  "receipt_operation_type",
   "registered_at",
-  "verified_at",
   "column_break_9",
   "mode_of_payment",
   "reference_no",
-  "destination_account",
-  "check_bank",
-  "check_date",
+  "bank_deposit",
+  "bank_account",
+  "bank_deposit_amount",
+  "pos_terminal",
+  "card_amount",
+  "pos_reference",
   "supporting_attachment",
-  "payment_verification",
   "collection_point",
   "cash_session",
-  "payment_methods_section",
-  "payment_methods",
+  "deposit_application_key",
+  "deposit_reversal_key",
+  "deposit_application_state",
   "service_contract_information_section",
   "service_contract",
   "subscriber",
@@ -73,23 +76,31 @@
   "amended_from",
   "cancellation_sb",
   "cancellation_reason",
-  "cancellation_fund_treatment",
+  "cash_cancellation_disposition",
   "refund_source_type",
   "refund_source_name",
   "refund_cash_session",
+  "card_cancellation_disposition",
+  "card_reversal_reference",
+  "historical_bank_disposition",
+  "refund_bank_account",
+  "historical_refund_reference",
+  "historical_refund_date",
+  "historical_refund_attachment",
+  "historical_same_day_cutoff_classification",
+  "historical_cutoff_determination_note",
   "column_break_cancel",
   "cancelled_by",
   "cancelled_at",
-  "custodial_container_type",
-  "custodial_container_name",
-  "custodial_remaining_amount",
-  "custodial_pending_amount",
-  "custodial_refund_entries",
+  "is_historical_migrated",
+  "legacy_mode_of_payment",
+  "legacy_origin_evidence",
+  "legacy_accreditation_verified",
+  "legacy_accreditation_evidence",
   "refund_treasury_account",
   "refund_collection_point",
   "cash_portion_total",
   "non_cash_portion_total",
-  "custodial_portion_total",
   "surplus_action",
   "subscriber_surplus_authorization",
   "column_break_gvnv",
@@ -99,7 +110,16 @@
   "advance_to_apply_amount",
   "advance_deposit_amount",
   "advance_authorized_destination",
-  "advance_eligible_concepts"
+  "advance_eligible_concepts",
+  "create_request_id",
+  "create_payload_hash",
+  "create_result_json",
+  "submit_request_id",
+  "submit_payload_hash",
+  "submit_result_json",
+  "cancel_request_id",
+  "cancel_payload_hash",
+  "cancel_result_json"
  ],
  "fields": [
   {
@@ -130,7 +150,17 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Status",
-   "options": "Draft\nPending Verification\nPaid\nCancelled",
+   "options": "Draft\nPaid\nCancelled",
+   "read_only": 1
+  },
+  {
+   "default": "Collection",
+   "fieldname": "receipt_operation_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Operation Type",
+   "options": "Collection\nCredit Application",
    "read_only": 1
   },
   {
@@ -142,65 +172,77 @@
    "read_only": 1
   },
   {
-   "depends_on": "eval:doc.verified_at",
-   "fieldname": "verified_at",
-   "fieldtype": "Datetime",
-   "label": "Verified At",
-   "no_copy": 1,
-   "read_only": 1
-  },
-  {
    "fieldname": "column_break_9",
    "fieldtype": "Column Break"
   },
   {
    "default": "Cash",
+   "depends_on": "eval:doc.receipt_operation_type !== 'Credit Application'",
    "fieldname": "mode_of_payment",
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Mode of Payment",
-   "options": "Cash\nBank Transfer\nBank Deposit\nCard\nCheck\nCombined",
-   "reqd": 1
+   "options": "\nCash\nBank Deposit\nCard\nCash and Bank Deposit\nCash and Card",
+   "reqd": 0
   },
   {
-   "depends_on": "eval:['Bank Transfer', 'Bank Deposit', 'Card', 'Check'].includes(doc.mode_of_payment)",
+   "depends_on": "eval:doc.reference_no && doc.is_historical_migrated",
    "fieldname": "reference_no",
    "fieldtype": "Data",
-   "label": "Reference No."
+   "label": "Reference No.",
+   "no_copy": 1,
+   "read_only": 1
   },
   {
-   "depends_on": "eval:['Bank Transfer', 'Bank Deposit', 'Card', 'Check'].includes(doc.mode_of_payment)",
-   "fieldname": "destination_account",
+   "depends_on": "eval:['Bank Deposit', 'Cash and Bank Deposit'].includes(doc.mode_of_payment)",
+   "fieldname": "bank_deposit",
    "fieldtype": "Link",
-   "label": "Destination Account",
-   "options": "Treasury Account"
+   "label": "Bank Deposit",
+   "options": "Bank Deposit"
   },
   {
-   "depends_on": "eval:doc.mode_of_payment == 'Check'",
-   "fieldname": "check_bank",
+   "depends_on": "eval:doc.bank_account",
+   "fieldname": "bank_account",
+   "fieldtype": "Link",
+   "label": "Bank Account",
+   "no_copy": 1,
+   "options": "Bank Account",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:['Bank Deposit', 'Cash and Bank Deposit'].includes(doc.mode_of_payment)",
+   "fieldname": "bank_deposit_amount",
+   "fieldtype": "Currency",
+   "label": "Bank Deposit Amount",
+   "read_only_depends_on": "eval:doc.mode_of_payment === 'Bank Deposit'"
+  },
+  {
+   "depends_on": "eval:['Card', 'Cash and Card'].includes(doc.mode_of_payment)",
+   "fieldname": "pos_terminal",
+   "fieldtype": "Link",
+   "label": "POS Terminal",
+   "options": "POS Terminal"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:['Card', 'Cash and Card'].includes(doc.mode_of_payment)",
+   "fieldname": "card_amount",
+   "fieldtype": "Currency",
+   "label": "Card Amount",
+   "read_only_depends_on": "eval:doc.mode_of_payment === 'Card'"
+  },
+  {
+   "depends_on": "eval:['Card', 'Cash and Card'].includes(doc.mode_of_payment)",
+   "fieldname": "pos_reference",
    "fieldtype": "Data",
-   "label": "Issuing Bank"
+   "label": "POS Authorization Reference"
   },
   {
-   "depends_on": "eval:doc.mode_of_payment == 'Check'",
-   "fieldname": "check_date",
-   "fieldtype": "Date",
-   "label": "Check Date"
-  },
-  {
-   "depends_on": "eval:['Bank Transfer', 'Bank Deposit', 'Card', 'Check'].includes(doc.mode_of_payment)",
+   "depends_on": "eval:['Card', 'Cash and Card'].includes(doc.mode_of_payment) || doc.supporting_attachment",
    "fieldname": "supporting_attachment",
    "fieldtype": "Attach",
    "label": "Supporting Attachment"
-  },
-  {
-   "depends_on": "eval:doc.payment_verification",
-   "fieldname": "payment_verification",
-   "fieldtype": "Link",
-   "label": "Payment Verification",
-   "no_copy": 1,
-   "options": "Payment Verification",
-   "read_only": 1
   },
   {
    "depends_on": "eval:doc.collection_point",
@@ -222,16 +264,34 @@
    "read_only": 1
   },
   {
-   "depends_on": "eval:doc.mode_of_payment == 'Combined' || (doc.payment_methods && doc.payment_methods.length > 1)",
-   "fieldname": "payment_methods_section",
-   "fieldtype": "Section Break",
-   "label": "Payment Breakdown"
+   "allow_on_submit": 1,
+   "fieldname": "deposit_application_key",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Deposit Application Key",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1
   },
   {
-   "fieldname": "payment_methods",
-   "fieldtype": "Table",
-   "label": "Payment Methods",
-   "options": "Payment Receipt Payment"
+   "allow_on_submit": 1,
+   "fieldname": "deposit_reversal_key",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Deposit Reversal Key",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "deposit_application_state",
+   "fieldtype": "Select",
+   "hidden": 1,
+   "label": "Deposit Application State",
+   "no_copy": 1,
+   "options": "\nApplied\nRestored",
+   "read_only": 1
   },
   {
    "fieldname": "service_contract_information_section",
@@ -245,8 +305,8 @@
    "in_standard_filter": 1,
    "label": "Service Contract",
    "options": "Service Contract",
-   "search_index": 1,
-   "reqd": 1
+   "reqd": 1,
+   "search_index": 1
   },
   {
    "fetch_from": "service_contract.subscriber",
@@ -394,10 +454,10 @@
    "read_only": 1
   },
   {
+   "depends_on": "eval:doc.available_credit_balance || doc.available_credit_applied || doc.unclassified_balance",
    "fieldname": "available_credit_section",
    "fieldtype": "Section Break",
-   "label": "Available Credit",
-   "depends_on": "eval:doc.available_credit_balance || doc.available_credit_applied || doc.unclassified_balance"
+   "label": "Available Credit"
   },
   {
    "fieldname": "available_credit_balance",
@@ -408,16 +468,16 @@
   {
    "fieldname": "available_credit_application",
    "fieldtype": "Select",
+   "hidden": 1,
    "label": "Available Credit Application",
    "options": "\nAutomatic\nManual",
-   "read_only": 1,
-   "hidden": 1
+   "read_only": 1
   },
   {
+   "depends_on": "eval:!doc.docstatus && doc.available_credit_application === 'Manual' && doc.available_credit_balance > 0",
    "fieldname": "requested_available_credit",
    "fieldtype": "Currency",
-   "label": "Available Credit to Apply",
-   "depends_on": "eval:!doc.docstatus && doc.available_credit_application === 'Manual' && doc.available_credit_balance > 0"
+   "label": "Available Credit to Apply"
   },
   {
    "fieldname": "available_credit_applied",
@@ -432,25 +492,25 @@
    "read_only": 1
   },
   {
+   "depends_on": "eval:doc.unclassified_balance > 0",
    "fieldname": "unclassified_balance",
    "fieldtype": "Currency",
    "label": "Unclassified Historical Balance",
-   "read_only": 1,
-   "depends_on": "eval:doc.unclassified_balance > 0"
+   "read_only": 1
   },
   {
    "fieldname": "surcharge_credit_applied",
    "fieldtype": "Currency",
+   "hidden": 1,
    "label": "Available Credit Applied to Late Surcharges",
-   "read_only": 1,
-   "hidden": 1
+   "read_only": 1
   },
   {
    "fieldname": "refinancing_credit_applied",
    "fieldtype": "Currency",
+   "hidden": 1,
    "label": "Available Credit Applied to Refinancing",
-   "read_only": 1,
-   "hidden": 1
+   "read_only": 1
   },
   {
    "fieldname": "debt_info_sb",
@@ -482,10 +542,10 @@
   {
    "fieldname": "late_surcharge_breakdown",
    "fieldtype": "Small Text",
-   "label": "Late Surcharge Breakdown",
    "hidden": 1,
-   "read_only": 1,
-   "no_copy": 1
+   "label": "Late Surcharge Breakdown",
+   "no_copy": 1,
+   "read_only": 1
   },
   {
    "bold": 1,
@@ -510,14 +570,15 @@
    "sticky": 1
   },
   {
+   "depends_on": "eval:!doc.docstatus || doc.settlement_snapshot",
    "fieldname": "total_settled",
    "fieldtype": "Currency",
    "label": "Total Settled",
-   "read_only": 1,
-   "depends_on": "eval:!doc.docstatus || doc.settlement_snapshot"
+   "read_only": 1
   },
   {
    "default": "0",
+   "depends_on": "eval:doc.receipt_operation_type !== 'Credit Application'",
    "fieldname": "net_cash_retained",
    "fieldtype": "Currency",
    "label": "Net Cash Received",
@@ -534,7 +595,7 @@
   },
   {
    "default": "0",
-   "depends_on": "eval:doc.docstatus && doc.mode_of_payment === 'Cash' && (doc.settlement_snapshot || doc.change_returned_amount > 0)",
+   "depends_on": "eval:doc.docstatus && ['Cash', 'Cash and Bank Deposit', 'Cash and Card'].includes(doc.mode_of_payment) && (doc.settlement_snapshot || doc.change_returned_amount > 0)",
    "fieldname": "cash_received_amount",
    "fieldtype": "Currency",
    "label": "Amount Received",
@@ -585,6 +646,7 @@
    "label": "Cancellation Details"
   },
   {
+   "allow_on_submit": 1,
    "fieldname": "cancellation_reason",
    "fieldtype": "Small Text",
    "label": "Cancellation Reason",
@@ -592,15 +654,17 @@
    "read_only": 1
   },
   {
-   "depends_on": "eval:doc.cancellation_fund_treatment",
-   "fieldname": "cancellation_fund_treatment",
+   "allow_on_submit": 1,
+   "depends_on": "eval:doc.cash_cancellation_disposition",
+   "fieldname": "cash_cancellation_disposition",
    "fieldtype": "Select",
-   "label": "Cancellation Fund Treatment",
+   "label": "Cash Cancellation Disposition",
    "no_copy": 1,
-   "options": "\nEffective Refund\nRetain in Custody",
+   "options": "\nCash Refund\nConvert to Available Credit",
    "read_only": 1
   },
   {
+   "allow_on_submit": 1,
    "depends_on": "eval:doc.refund_source_type",
    "fieldname": "refund_source_type",
    "fieldtype": "Select",
@@ -610,6 +674,7 @@
    "read_only": 1
   },
   {
+   "allow_on_submit": 1,
    "depends_on": "eval:doc.refund_source_name",
    "fieldname": "refund_source_name",
    "fieldtype": "Dynamic Link",
@@ -619,6 +684,7 @@
    "read_only": 1
   },
   {
+   "allow_on_submit": 1,
    "depends_on": "eval:doc.refund_cash_session",
    "fieldname": "refund_cash_session",
    "fieldtype": "Link",
@@ -628,10 +694,96 @@
    "read_only": 1
   },
   {
+   "allow_on_submit": 1,
+   "depends_on": "eval:doc.card_cancellation_disposition",
+   "fieldname": "card_cancellation_disposition",
+   "fieldtype": "Select",
+   "label": "Card Cancellation Disposition",
+   "no_copy": 1,
+   "options": "\nPOS Reversal\nConvert to Available Credit",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "depends_on": "eval:doc.card_reversal_reference",
+   "fieldname": "card_reversal_reference",
+   "fieldtype": "Data",
+   "label": "POS Reversal Reference",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "depends_on": "eval:doc.historical_bank_disposition",
+   "fieldname": "historical_bank_disposition",
+   "fieldtype": "Select",
+   "label": "Historical Bank Disposition",
+   "no_copy": 1,
+   "options": "\nBank Refund\nConvert to Available Credit",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "depends_on": "eval:doc.refund_bank_account",
+   "fieldname": "refund_bank_account",
+   "fieldtype": "Link",
+   "label": "Refund Bank Account",
+   "no_copy": 1,
+   "options": "Bank Account",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "depends_on": "eval:doc.historical_refund_reference",
+   "fieldname": "historical_refund_reference",
+   "fieldtype": "Data",
+   "label": "Historical Refund Reference",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "depends_on": "eval:doc.historical_refund_date",
+   "fieldname": "historical_refund_date",
+   "fieldtype": "Date",
+   "label": "Historical Refund Date",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "depends_on": "eval:doc.historical_refund_attachment",
+   "fieldname": "historical_refund_attachment",
+   "fieldtype": "Attach",
+   "label": "Historical Refund Attachment",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "depends_on": "eval:doc.historical_same_day_cutoff_classification",
+   "fieldname": "historical_same_day_cutoff_classification",
+   "fieldtype": "Select",
+   "label": "Same-Day Cutoff Classification",
+   "no_copy": 1,
+   "options": "\nAfter Cutoff",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "depends_on": "eval:doc.historical_cutoff_determination_note",
+   "fieldname": "historical_cutoff_determination_note",
+   "fieldtype": "Small Text",
+   "label": "Cutoff Determination Note",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
    "fieldname": "column_break_cancel",
    "fieldtype": "Column Break"
   },
   {
+   "allow_on_submit": 1,
    "fieldname": "cancelled_by",
    "fieldtype": "Link",
    "label": "Cancelled By",
@@ -640,6 +792,7 @@
    "read_only": 1
   },
   {
+   "allow_on_submit": 1,
    "fieldname": "cancelled_at",
    "fieldtype": "Datetime",
    "label": "Cancelled At",
@@ -647,51 +800,49 @@
    "read_only": 1
   },
   {
-   "depends_on": "eval:doc.custodial_container_type",
-   "fieldname": "custodial_container_type",
-   "fieldtype": "Select",
-   "label": "Custodial Container Type",
+   "default": "0",
+   "fieldname": "is_historical_migrated",
+   "fieldtype": "Check",
+   "hidden": 1,
+   "label": "Historical Migrated Receipt",
    "no_copy": 1,
-   "options": "\nCollection Point\nTreasury Account",
    "read_only": 1
   },
   {
-   "depends_on": "eval:doc.custodial_container_name",
-   "fieldname": "custodial_container_name",
-   "fieldtype": "Dynamic Link",
-   "label": "Custodial Container",
+   "depends_on": "eval:doc.legacy_mode_of_payment",
+   "fieldname": "legacy_mode_of_payment",
+   "fieldtype": "Data",
+   "label": "Legacy Mode of Payment",
    "no_copy": 1,
-   "options": "custodial_container_type",
+   "read_only": 1
+  },
+  {
+   "fieldname": "legacy_origin_evidence",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "label": "Historical Origin Evidence",
+   "no_copy": 1,
    "read_only": 1
   },
   {
    "default": "0",
-   "depends_on": "eval:doc.cancellation_fund_treatment == 'Retain in Custody'",
-   "fieldname": "custodial_remaining_amount",
-   "fieldtype": "Currency",
-   "label": "Custodial Remaining Amount",
-   "no_copy": 1,
-   "read_only": 1
-  },
-  {
-   "default": "-1",
-   "fieldname": "custodial_pending_amount",
-   "fieldtype": "Currency",
+   "fieldname": "legacy_accreditation_verified",
+   "fieldtype": "Check",
    "hidden": 1,
-   "label": "Pending Custodial Amount",
+   "label": "Legacy Accreditation Verified",
    "no_copy": 1,
    "read_only": 1
   },
   {
-   "fieldname": "custodial_refund_entries",
-   "fieldtype": "Long Text",
+   "fieldname": "legacy_accreditation_evidence",
+   "fieldtype": "Small Text",
    "hidden": 1,
-   "label": "Custodial Refund Entries",
+   "label": "Legacy Accreditation Evidence",
    "no_copy": 1,
-   "permlevel": 1,
    "read_only": 1
   },
   {
+   "allow_on_submit": 1,
    "fieldname": "refund_treasury_account",
    "fieldtype": "Link",
    "hidden": 1,
@@ -701,6 +852,7 @@
    "read_only": 1
   },
   {
+   "allow_on_submit": 1,
    "fieldname": "refund_collection_point",
    "fieldtype": "Link",
    "hidden": 1,
@@ -724,15 +876,6 @@
    "fieldtype": "Currency",
    "hidden": 1,
    "label": "Non-Cash Portion Total",
-   "no_copy": 1,
-   "read_only": 1
-  },
-  {
-   "default": "0",
-   "fieldname": "custodial_portion_total",
-   "fieldtype": "Currency",
-   "hidden": 1,
-   "label": "Custodial Portion Total",
    "no_copy": 1,
    "read_only": 1
   },
@@ -770,10 +913,10 @@
   {
    "fieldname": "settlement_snapshot",
    "fieldtype": "Long Text",
-   "label": "Settlement Snapshot",
    "hidden": 1,
-   "read_only": 1,
-   "no_copy": 1
+   "label": "Settlement Snapshot",
+   "no_copy": 1,
+   "read_only": 1
   },
   {
    "default": "0",
@@ -821,13 +964,97 @@
    "no_copy": 1,
    "options": "Payment Receipt Advance Concept",
    "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "create_request_id",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Create Request ID",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "create_payload_hash",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Create Payload Hash",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "create_result_json",
+   "fieldtype": "Code",
+   "hidden": 1,
+   "label": "Create Result JSON",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "submit_request_id",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Submit Request ID",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "submit_payload_hash",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Submit Payload Hash",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "submit_result_json",
+   "fieldtype": "Code",
+   "hidden": 1,
+   "label": "Submit Result JSON",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "cancel_request_id",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Cancel Request ID",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "cancel_payload_hash",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Cancel Payload Hash",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "cancel_result_json",
+   "fieldtype": "Code",
+   "hidden": 1,
+   "label": "Cancel Result JSON",
+   "no_copy": 1,
+   "read_only": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-11-27 20:59:04.751089",
+ "modified": "2026-12-19 01:00:00.000000",
  "modified_by": "Administrator",
  "module": "Collections",
  "name": "Payment Receipt",
@@ -937,10 +1164,6 @@
   {
    "color": "Green",
    "title": "Paid"
-  },
-  {
-   "color": "Blue",
-   "title": "Pending Verification"
   },
   {
    "color": "Orange",

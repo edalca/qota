@@ -13,17 +13,18 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, getdate
 
+from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import validate_movement_time
 from qota.common.dates import local_now, local_today
 from qota.common.files import validate_private_supporting_attachment
 from qota.common.money import to_decimal
+from qota.collections.doctype.bank_account.bank_account import lock_bank_accounts
 from qota.treasury.doctype.cash_session.cash_session import get_and_lock_active_cash_session
-from qota.treasury.doctype.collection_point.collection_point import lock_collection_points
+from qota.collections.doctype.collection_point.collection_point import lock_collection_points
 from qota.treasury.doctype.treasury_account.treasury_account import lock_treasury_accounts
 from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import lock_enablement_transition
 from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import (
-	_P08_POSTING_AUTH,
 	get_container_balances,
-	record_treasury_movement,
+	record_reconciliation_operation_movement,
 )
 from qota.treasury.doctype.treasury_period_lock.treasury_period_lock import assert_period_open
 from qota.treasury.doctype.treasury_reconciliation_item.treasury_reconciliation_item import (
@@ -35,7 +36,8 @@ from qota.treasury.doctype.treasury_reconciliation_item.treasury_reconciliation_
 	reconciliation_container_conditions,
 )
 from qota.treasury.doctype.treasury_settings.treasury_settings import assert_treasury_enabled
-from qota.treasury.naming import next_treasury_document_name
+from qota.common.naming import next_document_name
+from qota.common.transactions import DocumentWithProtectedChildren, block_document_rename, block_finalized_document_trash, validate_child_row_provenance
 
 _CONTAINER_FIELDS = (
 	("container_type", "container_name", False),
@@ -56,11 +58,16 @@ def has_permission(doc, user=None, permission_type=None, **kwargs):
 	return can_read_reconciliation_containers(doc, _CONTAINER_FIELDS, user)
 
 
-class TreasuryReconciliationOperation(Document):
+class TreasuryReconciliationOperation(DocumentWithProtectedChildren):
+	def check_if_latest(self):
+		lock_enablement_transition(shared=True)
+		return super().check_if_latest()
+
 	def autoname(self):
-		self.name = next_treasury_document_name(self)
+		self.name = next_document_name(self)
 
 	def validate(self):
+		validate_child_row_provenance(self, 'allocations', 'Treasury Reconciliation Allocation', frozen=self.docstatus in (1, 2))
 		previous = self.get_doc_before_save()
 		if previous:
 			previous.check_permission("write")
@@ -137,9 +144,13 @@ class TreasuryReconciliationOperation(Document):
 			if container_type:
 				frappe.has_permission(container_type, "read", doc=container_name, throw=True)
 		self.treasury_account = self.container_name if self.container_type == "Treasury Account" else None
+		self.bank_account = self.container_name if self.container_type == "Bank Account" else None
 		self.collection_point = self.container_name if self.container_type == "Collection Point" else None
 		self.recovery_treasury_account = (
 			self.recovery_destination_name if self.recovery_destination_type == "Treasury Account" else None
+		)
+		self.recovery_bank_account = (
+			self.recovery_destination_name if self.recovery_destination_type == "Bank Account" else None
 		)
 		self.recovery_collection_point = (
 			self.recovery_destination_name if self.recovery_destination_type == "Collection Point" else None
@@ -187,6 +198,10 @@ class TreasuryReconciliationOperation(Document):
 			assert_period_open(self.posting_date)
 		assert_period_open(effective_date)
 		if self.operation_type != "Write-off":
+			validate_movement_time(
+				cycle, movement_type, movement_name, effective_date,
+				session=self.reversal_cash_session if reversal else self.cash_session,
+			)
 			balances = get_container_balances(
 				movement_type, movement_name, self.enablement_cycle, for_update=True
 			)
@@ -207,6 +222,7 @@ class TreasuryReconciliationOperation(Document):
 			if self.operation_type == "Recovery" else container
 		)
 		points = {name for kind, name in (container, destination) if kind == "Collection Point"}
+		bank_accounts = {name for kind, name in (container, destination) if kind == "Bank Account"}
 		accounts = {name for kind, name in (container, destination) if kind == "Treasury Account"}
 		has_physical_movement = self.operation_type in ("Recovery", "Reinstatement")
 		if execute and has_physical_movement and destination[0] == "Collection Point":
@@ -214,6 +230,7 @@ class TreasuryReconciliationOperation(Document):
 				frappe.throw(_("Use today's Posting Date for recovery or reinstatement at a Collection Point."))
 			session = get_and_lock_active_cash_session(
 				destination[1], additional_points=points - {destination[1]},
+				bank_accounts=bank_accounts,
 				treasury_accounts=accounts, current=True,
 			)
 			if reversal:
@@ -221,7 +238,11 @@ class TreasuryReconciliationOperation(Document):
 			else:
 				self.cash_session = session.name
 		else:
-			if lock_collection_points(points) != sorted(points) or lock_treasury_accounts(accounts) != sorted(accounts):
+			if (
+				lock_collection_points(points) != sorted(points)
+				or lock_bank_accounts(bank_accounts) != sorted(bank_accounts)
+				or lock_treasury_accounts(accounts) != sorted(accounts)
+			):
 				frappe.throw(_("A selected Treasury container does not exist."))
 		if execute and self.operation_type != "Write-off" and not cint(
 			frappe.db.get_value(*destination, "enabled", for_update=True)
@@ -313,32 +334,22 @@ class TreasuryReconciliationOperation(Document):
 				entry = self._post_movement(row, item, amount, container_type, container_name, date, reversal)
 				# The ledger link is available after Frappe persists the submitted
 				# source. Publish it without reentering the parent's lifecycle.
-				row.db_set("reversal_ledger_entry" if reversal else "treasury_ledger_entry", entry.name)
+				fieldname = "reversal_ledger_entry" if reversal else "treasury_ledger_entry"
+				self._persist_child_fields(row, {fieldname: entry.name})
 			apply_reconciliation_resolution(item, amount, reversal=reversal)
-			row.db_set("resolution_applied", int(not reversal))
+			self._persist_child_fields(row, {"resolution_applied": int(not reversal)})
 
 	def _post_movement(self, row, item, amount, container_type, container_name, date, reversal):
-		physical = amount if self.operation_type in ("Recovery", "Reinstatement") else Decimal(0)
-		surplus = -amount if item.item_type == "Cash Surplus" else Decimal(0)
-		return record_treasury_movement(
-			container_type=container_type,
-			container_name=container_name,
-			movement_type="Reconciliation Reversal" if reversal else f"Reconciliation {self.operation_type}",
-			amount=amount,
-			physical_delta=-physical if reversal else physical,
-			surplus_reserve_delta=-surplus if reversal else surplus,
-			enablement_cycle=self.enablement_cycle,
-			posting_date=date,
-			cash_session=self.reversal_cash_session if reversal else self.cash_session,
-			reference_doctype=self.doctype,
-			reference_name=self.name,
-			line_key=row.name,
-			idempotency_key=f"TRO:{'CANCEL' if reversal else 'SUBMIT'}:{self.name}:{row.name}",
-			is_reversal=int(reversal),
-			reverses_entry=row.treasury_ledger_entry if reversal else None,
-			remarks=self.cancellation_reason if reversal else self.reason,
-			posting_authority=_P08_POSTING_AUTH,
-		)
+		return record_reconciliation_operation_movement(self.name, row.name, reversing=reversal)
+
+	def before_rename(self, old=None, new=None, merge=False):
+		block_document_rename(self, old, new, merge=merge)
+
+	def on_trash(self):
+		block_finalized_document_trash(self)
+
+	def before_update_after_submit(self):
+		validate_child_row_provenance(self, 'allocations', 'Treasury Reconciliation Allocation', frozen=self.docstatus in (1, 2))
 
 
 @frappe.whitelist(methods=["POST"])
@@ -348,3 +359,52 @@ def cancel_reconciliation_operation_with_reason(operation_name: str, cancellatio
 	doc.cancellation_reason = cancellation_reason
 	doc.cancel()
 	return {"name": doc.name, "status": doc.status}
+
+
+def on_treasury_transition_validation(doc, method=None, *, active_cycle_name=None, seal):
+	count = frappe.db.sql(
+		"""SELECT COUNT(*) FROM `tabTreasury Reconciliation Operation`
+		WHERE docstatus = 0 AND enablement_cycle = %s
+		LOCK IN SHARE MODE""", (active_cycle_name,),
+	)[0][0]
+	reason = _("Pending reconciliation operations ({0})").format(count)
+	seal.record("Treasury Reconciliation Operation", ok=not count, reason=reason)
+
+
+def on_bank_account_trash(doc, method=None) -> None:
+	"""Veto deleting a Bank Account referenced by any Treasury Reconciliation Operation."""
+	rows = frappe.db.sql(
+		"""
+		SELECT name
+		FROM `tabTreasury Reconciliation Operation`
+		WHERE (container_type = 'Bank Account' AND container_name = %s)
+		   OR (recovery_destination_type = 'Bank Account' AND recovery_destination_name = %s)
+		LIMIT 1 LOCK IN SHARE MODE
+		""",
+		(doc.name, doc.name),
+	)
+	if rows:
+		frappe.throw(
+			_("Cannot delete Bank Account {0} because it is referenced by Treasury Reconciliation Operation {1}.").format(
+				doc.name, rows[0][0]
+			)
+		)
+
+
+@frappe.whitelist()
+@frappe.validate_and_sanitize_search_inputs
+def search_allocatable_items(doctype, txt, searchfield, start, page_len, filters):
+	frappe.has_permission("Treasury Reconciliation Operation", "read", throw=True)
+	filters = frappe.parse_json(filters) if isinstance(filters, str) else (filters or {})
+	types = _ITEM_TYPES.get(filters.get("operation_type"))
+	if not types or not filters.get("container_name"):
+		return []
+	return frappe.get_list(
+		"Treasury Reconciliation Item", filters={
+			"name": ["like", f"%{txt}%"], "container_name": filters["container_name"],
+			"container_type": filters.get("container_type"), "item_type": ["in", sorted(types)],
+			"pending_amount": [">", 0],
+		},
+		fields=["name", "item_type", "pending_amount"], as_list=True, start=start, page_length=page_len,
+		order_by="name",
+	)

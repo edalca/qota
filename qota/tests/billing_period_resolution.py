@@ -7,6 +7,7 @@ from decimal import Decimal
 from unittest.mock import Mock, patch
 
 import frappe
+from qota.billing.doctype.billing_cycle.billing_cycle import billing_periods_between
 
 from qota.billing.historical_pricing import calculate_retroactive_bill, get_historical_discount_rules
 from qota.billing.periods import (
@@ -17,7 +18,6 @@ from qota.billing.periods import (
 	BillingIssueError,
 	ContractPeriodEvidence,
 	billing_period,
-	billing_periods_between,
 )
 
 
@@ -90,7 +90,9 @@ class ContractPeriodResolutionTests(unittest.TestCase):
 		cycle = Record(name="Transition", start_date=date(2026, 2, 1), end_date=date(2026, 3, 3),
 			fiscal_year="2026", fiscal_month="February", docstatus=1, status="Completed")
 		with (
-			patch.object(frappe, "get_all", side_effect=[[cycle], [Record(name="2026", year_name=2026)]]),
+			patch.object(self.db, "sql", side_effect=[[cycle], [], [], [
+				Record(name="2026", start_date=date(2026, 1, 1), end_date=date(2026, 12, 31), is_closed=0)
+			]]),
 			patch.object(frappe, "get_cached_doc", return_value=Record(cycle_start_day=4)),
 		):
 			periods = billing_periods_between(date(2026, 2, 8), date(2026, 3, 15), include_ordinary=True)

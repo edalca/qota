@@ -13,12 +13,13 @@ from qota.billing.doctype.service_charge_rate.service_charge_rate import (
 	resolve_and_validate_charge_amount,
 )
 from qota.collections.doctype.debt_ledger_entry.debt_ledger_entry import (
-	assert_no_pending_contract_payment_verification,
-	clear_and_delete_debt,
 	make_debt_ledger_entry,
+	void_unsettled_debt_for_source,
 )
-from qota.common.money import get_currency_quantum, to_decimal
+from qota.billing.doctype.billing_settings.billing_settings import get_currency_quantum
+from qota.common.money import to_decimal
 from qota.service_management.doctype.service_charge_type.service_charge_type import get_native_charge_type
+from qota.common.transactions import block_document_rename, block_finalized_document_trash
 
 
 ELIGIBLE_CS_STATUSES = ("Pending Activation", "Active", "Suspended")
@@ -70,11 +71,6 @@ class ConnectionBill(Document):
 			self.db_set("status", "Paid")
 
 	def before_cancel(self) -> None:
-		assert_no_pending_contract_payment_verification(
-			self.service_contract,
-			operation_label=_("Connection Bill Cancellation"),
-			for_update=True,
-		)
 		if self.contract_service:
 			cs = frappe.db.get_value(
 				"Contract Service",
@@ -187,11 +183,18 @@ class ConnectionBill(Document):
 			ref_dn=self.name,
 			description=description,
 			reference_date=self.posting_date,
+			covered_services=[self.contract_service] if self.contract_service else None,
 		)
 
 	def remove_debt_ledger_entry(self) -> None:
-		"""Delete the associated Debt Ledger Entry when this charge is cancelled."""
-		clear_and_delete_debt("Connection Bill", self.name)
+		"""Causally void the associated Debt Ledger Entry when this charge is cancelled."""
+		void_unsettled_debt_for_source("Connection Bill", self.name)
+
+	def before_rename(self, old=None, new=None, merge=False):
+		block_document_rename(self, old, new, merge=merge)
+
+	def on_trash(self):
+		block_finalized_document_trash(self)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -213,6 +216,9 @@ def get_connection_charge_preview(contract_service: str, posting_date: str | Non
 	)
 	if not cs:
 		frappe.throw(_("Contract Service {0} does not exist.").format(contract_service))
+	frappe.has_permission("Contract Service", "read", doc=contract_service, throw=True)
+	if cs.service_contract:
+		frappe.has_permission("Service Contract", "read", doc=cs.service_contract, throw=True)
 
 	native_type = get_native_charge_type("Connection")
 	resolved = resolve_and_validate_charge_amount(
@@ -231,3 +237,15 @@ def get_connection_charge_preview(contract_service: str, posting_date: str | Non
 		"amount": resolved["default_amount"],
 		"allow_modification_applied": resolved["allow_modification_applied"],
 	}
+
+
+def on_debt_effect(doc, method=None) -> None:
+	if doc.reference_doctype != "Connection Bill" or not doc.reference_name or doc.docstatus == 2:
+		return
+	source = frappe.db.get_value(
+		"Connection Bill", doc.reference_name, ["docstatus", "status"], as_dict=True, for_update=True,
+	)
+	if source and source.docstatus == 1:
+		status = doc.status
+		if source.status != status:
+			frappe.db.set_value("Connection Bill", doc.reference_name, "status", status, update_modified=False)

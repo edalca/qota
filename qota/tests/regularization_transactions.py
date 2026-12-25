@@ -5,6 +5,7 @@ import unittest
 import frappe
 
 from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import get_contract_available_credit_balance
+from qota.collections.doctype.payment_receipt.payment_receipt import cancel_payment_receipt_with_reason
 from qota.tests import collections_concurrency_database as fixtures
 
 
@@ -124,7 +125,8 @@ class RegularizationTransactions(unittest.TestCase):
 		self.assertEqual(get_contract_available_credit_balance(contract.name), 0)
 
 	def test_regularization_and_closure_serialize_without_reopening_contract(self):
-		from qota.service_management.doctype.service_contract.service_contract import close_contract, terminate_service
+		from qota.service_management.doctype.contract_service.contract_service import terminate_service
+		from qota.service_management.doctype.service_contract.service_contract import close_contract
 
 		contract, service, _type = self._make_contract_with_service(300)
 		bill, _debt = self._make_monthly_dle(contract.name)
@@ -281,12 +283,15 @@ class RegularizationTransactions(unittest.TestCase):
 	def test_price_reduction_creates_credit_after_advance_or_credit_settlement(self):
 		from qota.service_management.doctype.contract_service.contract_service import suspend_service
 
-		contract, service, _type = self._make_contract_with_service(300)
+		self.reason = frappe.get_doc({
+			"doctype": "Suspension Reason", "reason_name": f"Request {self.tag}",
+		}).insert().name
+		contract, service, _type = self._make_contract_with_service(300, administrative_reason=self.reason)
 		self._deposit_advance(contract.name, 300)
 		jan_bill, jan_debt = self._make_monthly_dle(contract.name)
 		self.assertEqual(frappe.db.get_value("Debt Ledger Entry", jan_debt, "advance_applied_amount"), 300)
 		feb_bill, feb_debt = self._make_monthly_dle(contract.name, "February", "2026-02-01", "2026-02-28", "2026-03-10")
-		suspend_service(service.name, "2026-03-01", "Subscriber Request")
+		suspend_service(service.name, "2026-03-01", "Administrative", administrative_reason=self.reason)
 		self.prepare(jan_bill, 0).submit()
 		self.assertEqual(get_contract_available_credit_balance(contract.name), 300)
 		self.assertEqual(frappe.db.get_value("Debt Ledger Entry", feb_debt, "outstanding_amount"), 300)
@@ -386,6 +391,58 @@ class RegularizationTransactions(unittest.TestCase):
 		finally:
 			frappe.db.set_value("Billing Year", "2026", "is_closed", 0)
 
+	def _pay_and_regularize_card_surcharge(self, card):
+		contract, _, _ = self._make_contract_with_service(300, late_surcharge=True)
+		bill, _ = self._make_monthly_dle(contract.name)
+		bank = frappe.get_doc({
+			"doctype": "Bank Account", "account_name": f"Bank {self.tag}", "bank_name": "Bank",
+			"account_number": self.tag, "enabled": 1,
+		}).insert()
+		terminal = frappe.get_doc({
+			"doctype": "POS Terminal", "terminal_name": f"Terminal {self.tag}",
+			"terminal_identifier": self.tag, "bank_account": bank.name, "enabled": 1,
+		}).insert()
+		receipt = frappe.get_doc({
+			"doctype": "Payment Receipt", "service_contract": contract.name, "payment_date": "2026-02-16",
+			"mode_of_payment": "Card" if card == 330 else "Cash and Card", "card_amount": card,
+			"pos_terminal": terminal.name, "pos_reference": self.tag,
+			"payment_items": [{"monthly_bill_group": bill, "amount": 300}],
+		}).insert().submit()
+		self.assertEqual(receipt.card_amount, card)
+		self.prepare(bill, 350).submit()
+		if card < 330:
+			self.prepare(bill, 250).submit()
+		self.prepare(bill, 0).submit()
+		return contract.name
+
+	def test_mixed_receipt_reductions_preserve_cash_and_restricted_credit(self):
+		from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import (
+			AVAILABLE_CREDIT, get_contract_cash_refundable_breakdown,
+		)
+
+		contract = self._pay_and_regularize_card_surcharge(130)
+		self.assertEqual(get_contract_available_credit_balance(contract), 330)
+		self.assertEqual(get_contract_cash_refundable_breakdown(contract)[AVAILABLE_CREDIT], 200)
+
+		def refund(amount):
+			return frappe.get_doc({
+				"doctype": "Advance Operation", "operation_type": "Refund", "service_contract": contract,
+				"amount": amount, "refund_mode": "Cash", "reason": "Cash portion",
+				"authorization_reference": f"REFUND-{self.tag}",
+			}).insert().submit()
+
+		with self.assertRaisesRegex(frappe.ValidationError, "cash-refundable"):
+			refund(201)
+		refund(200)
+		self.assertEqual(get_contract_available_credit_balance(contract), 130)
+		self.assertEqual(get_contract_cash_refundable_breakdown(contract)[AVAILABLE_CREDIT], 0)
+
+	def test_card_surcharge_credit_retains_its_origin(self):
+		contract_name = self._pay_and_regularize_card_surcharge(330)
+		lots = frappe.db.get_values("Advance Ledger Entry", {"service_contract": contract_name},
+			["amount", "cash_refund_prohibited"])
+		self.assertEqual(sorted(lots), [(30, 1), (300, 1)])
+
 	def test_paid_surcharge_reduction_creates_credit_and_paid_increment_has_no_new_mora(self):
 		from qota.billing.doctype.service_charge.service_charge import project_monthly_bill_late_surcharges
 
@@ -402,6 +459,9 @@ class RegularizationTransactions(unittest.TestCase):
 		self.assertEqual(project_monthly_bill_late_surcharges(debt, "2026-02-20"), [])
 		reduction = self.prepare(bill, 0).submit().reload()
 		self.assertEqual(reduction.items[0].late_fee_credit, 30)
+		self.assertEqual(sorted(frappe.db.get_values(
+			"Advance Ledger Entry", {"service_contract": contract.name}, ["amount", "cash_refund_prohibited"],
+		)), [(30, 0), (300, 0)])
 		self.assertEqual(get_contract_available_credit_balance(contract.name), 330)
 		self.assertEqual(frappe.db.get_value("Payment Receipt", receipt.name, "net_cash_retained"), 330)
 
@@ -524,8 +584,11 @@ class RegularizationTransactions(unittest.TestCase):
 
 	def test_credit_and_debt_cent_block_closure_until_settled_by_receipt(self):
 		from qota.common.dates import local_today
-		from qota.service_management.contract_closure import evaluate_contract_closure
-		from qota.service_management.doctype.service_contract.service_contract import close_contract, terminate_service
+		from qota.service_management.doctype.service_contract.service_contract import (
+			evaluate_contract_closure,
+		)
+		from qota.service_management.doctype.contract_service.contract_service import terminate_service
+		from qota.service_management.doctype.service_contract.service_contract import close_contract
 
 		contract, service, _type = self._make_contract_with_service(300)
 		jan_bill, _ = self._make_monthly_dle(contract.name)
@@ -557,8 +620,11 @@ class RegularizationTransactions(unittest.TestCase):
 
 	def test_monthly_advance_cent_blocks_closure_until_authorized_refund(self):
 		from qota.common.dates import local_today
-		from qota.service_management.contract_closure import evaluate_contract_closure
-		from qota.service_management.doctype.service_contract.service_contract import close_contract, terminate_service
+		from qota.service_management.doctype.service_contract.service_contract import (
+			evaluate_contract_closure,
+		)
+		from qota.service_management.doctype.contract_service.contract_service import terminate_service
+		from qota.service_management.doctype.service_contract.service_contract import close_contract
 
 		contract, service, _type = self._make_contract_with_service(Decimal("0.01"))
 		self._deposit_advance(contract.name, 0.01)
@@ -581,7 +647,8 @@ class RegularizationTransactions(unittest.TestCase):
 		from unittest.mock import patch
 
 		from qota.billing.doctype.billing_regularization import billing_regularization as workflow
-		from qota.service_management.doctype.service_contract.service_contract import close_contract, terminate_service
+		from qota.service_management.doctype.contract_service.contract_service import terminate_service
+		from qota.service_management.doctype.service_contract.service_contract import close_contract
 
 		valid, model, _type = self._make_contract_with_service(300)
 		ambiguous, _ = self.use_shared_rate(model)
@@ -627,7 +694,7 @@ class RegularizationTransactions(unittest.TestCase):
 	def test_one_economic_adjustment_carries_joint_increase_and_decrease_across_services(self):
 		import json
 
-		from qota.service_management.doctype.service_contract.service_contract import add_contract_service
+		from qota.service_management.doctype.contract_service.contract_service import add_contract_service
 
 		contract, first, _type = self._make_contract_with_service(200)
 		_other, model, _other_type = self._make_contract_with_service(100)
@@ -665,6 +732,93 @@ class RegularizationTransactions(unittest.TestCase):
 		self.assertEqual(get_contract_available_credit_balance(contract.name), 0)
 		self.assertEqual(frappe.db.get_value("Payment Receipt", receipt.name, "total_to_pay"), 340)
 
+	def test_general_percentage_applies_only_to_discountable_services(self):
+		import json
+
+		from qota.billing.doctype.monthly_bill.monthly_bill import get_effective_surcharge_basis
+		from qota.service_management.doctype.contract_service.contract_service import add_contract_service
+
+		contract, first, _ = self._make_contract_with_service(100, allow_discounts=True)
+		_, model, _ = self._make_contract_with_service(100)
+		frappe.get_doc({
+			"doctype": "Service Rate", "rate_name": f"Second service {self.tag}",
+			"rate_scope": "Individual", "service_type": model.service_type, "service_contract": contract.name,
+			"billing_basis": "Flat Rate", "effective_from": "2026-01-01", "flat_rate_price": 100,
+		}).insert().submit()
+		second = add_contract_service(contract.name, model.service_type, "2026-01-01", "Flat Rate")["name"]
+		rule = frappe.get_doc({
+			"doctype": "Discount Rule", "discount_name": f"Discount {self.tag}", "condition_type": "Manual Tag",
+			"application_scope": "General", "discount_type": "Percentage", "discount_percentage": 20,
+			"is_active": 1,
+		}).insert()
+		frappe.get_doc({
+			"doctype": "Benefit Discount", "discount_rule": rule.name, "service_contract": contract.name,
+			"effective_date": "2026-01-01",
+		}).insert().submit()
+		bill, debt = self._make_monthly_dle(contract.name)
+		self.assertEqual(frappe.db.get_value("Debt Ledger Entry", debt, "amount"), 180)
+		original = {first.name: 80, second: 100}
+		self.assertEqual(get_effective_surcharge_basis(bill)["corrected_service_nets"], original)
+		corrected = {first.name: 70, second: 100}
+		adjustment, _ = self.prepare_mode(
+			"Billing Adjustment", monthly_bill=bill, target_amount=170, recalculate_bill=0,
+			corrected_service_amounts=json.dumps(corrected),
+		)
+		adjustment.submit()
+		self.assertEqual(get_effective_surcharge_basis(bill)["corrected_service_nets"], corrected)
+		adjustment.reverse("Restore the discounted price")
+		self.assertEqual(get_effective_surcharge_basis(bill)["corrected_service_nets"], original)
+
+	def test_effective_projection_preserves_per_service_composition_and_identity(self):
+		from qota.billing.doctype.monthly_bill.monthly_bill import (
+			apply_effective_regularization_projection,
+			get_effective_surcharge_basis,
+			revert_effective_regularization_projection,
+		)
+
+		contract, first, _ = self._make_contract_with_service(80)
+		bill, _ = self._make_monthly_dle(contract.name)
+		_, alternate, _ = self._make_contract_with_service(120)
+		second = frappe.get_doc({
+			"doctype": "Contract Service", "name": f"CS-PROJECTION-{self.tag}",
+			"service_contract": contract.name, "service_type": alternate.service_type,
+			"status": "Pending Activation", "billing_basis": "Flat Rate",
+		})
+		second.db_insert()
+
+		def amounts():
+			nets = get_effective_surcharge_basis(bill)["corrected_service_nets"]
+			return tuple(nets.get(doc.name, Decimal(0)) for doc in (first, second))
+
+		def post(item, version, predecessor, nets):
+			return apply_effective_regularization_projection(
+				bill, regularization_name=f"Test-{item}", item_name=item, executed_at="2026-12-01",
+				target_amount=sum(nets), corrected_service_nets=dict(zip((first.name, second.name), nets)),
+				expected_version=version, expected_predecessor=predecessor,
+			)
+
+		self.assertEqual(amounts(), (80, 0))
+		self.assertEqual(post("A", 0, None, (100, 0))["version"], 1)
+		self.assertEqual(amounts(), (100, 0))
+		with self.assertRaises(frappe.ValidationError):
+			post("A", 0, None, (0, 100))
+		self.assertEqual(post("B", 1, ["Test-A", "A"], (0, 120))["version"], 2)
+		self.assertEqual(amounts(), (0, 120))
+		with self.assertRaises(frappe.ValidationError):
+			revert_effective_regularization_projection(
+				bill, regularization_name="Test-A", item_name="A", expected_entry_version=1,
+			)
+		revert_effective_regularization_projection(
+			bill, regularization_name="Test-B", item_name="B", expected_entry_version=2,
+		)
+		self.assertEqual(amounts(), (100, 0))
+		revert_effective_regularization_projection(
+			bill, regularization_name="Test-A", item_name="A", expected_entry_version=1,
+		)
+		self.assertEqual(amounts(), (80, 0))
+		with self.assertRaises(frappe.ValidationError):
+			post("B", 4, None, (100, 0))
+
 	def test_desk_submission_preserves_review_with_decimal_amount_and_due_date(self):
 		contract, _, _ = self._make_contract_with_service(300)
 		bill, _ = self._make_monthly_dle(contract.name)
@@ -697,7 +851,7 @@ class RegularizationTransactions(unittest.TestCase):
 		self.assertEqual(frappe.db.get_value("Debt Ledger Entry", debt, "outstanding_amount"), 0)
 		with self.assertRaisesRegex(frappe.ValidationError, "consumed"):
 			correction.reverse("Attempt to reverse a spent credit")
-		cancel_payment_receipt_with_reason(receipt.name, "Restore credit from this receipt")
+		cancel_payment_receipt_with_reason(receipt.name, "Restore credit from this receipt", request_id=frappe.generate_hash(length=24))
 		self.assertEqual(get_contract_available_credit_balance(contract.name), 100)
 		correction.reload().reverse("Reverse credit after restoring the lot")
 		self.assertEqual(get_contract_available_credit_balance(contract.name), 0)
@@ -785,8 +939,9 @@ class RegularizationTransactions(unittest.TestCase):
 			self.assertEqual(frappe.db.get_value("Debt Ledger Entry", by_bill[second].name, "outstanding_amount"), 0)
 			self.assertEqual(frappe.db.get_value("Debt Ledger Entry", by_bill[first].name, "outstanding_amount"), 50)
 			self.assertEqual(frappe.db.get_value("Debt Ledger Entry", by_bill[third].name, "outstanding_amount"), 50)
-			receipt.cancellation_reason = "Verified erroneous selection"
-			receipt.cancel()
+			cancel_payment_receipt_with_reason(
+				receipt.name, "Verified erroneous selection", request_id=frappe.generate_hash(length=24)
+			)
 			self.assertEqual(get_contract_available_credit_balance(contract.name), 325)
 			self.assertEqual(frappe.db.get_value("Debt Ledger Entry", by_bill[second].name, "outstanding_amount"), 50)
 
@@ -839,6 +994,11 @@ class RegularizationTransactions(unittest.TestCase):
 		activate_service(cs.name, "2026-01-01", meter_id=f"MTR-{self.tag}", initial_reading=0)
 		cs.reload()
 
+		if not frappe.db.exists("Billing Year", "2026"):
+			frappe.get_doc({
+				"doctype": "Billing Year", "year_name": "2026",
+				"start_date": "2026-01-01", "end_date": "2026-12-31",
+			}).insert()
 		periods = [
 			("January", "2026-01-01", "2026-01-31", "2026-02-10", 10),
 			("February", "2026-02-01", "2026-02-28", "2026-03-10", 25),
@@ -974,7 +1134,7 @@ class RegularizationTransactions(unittest.TestCase):
 			)
 
 			# 7. Reversing the receipt restores all 3 individual DLEs cleanly
-			cancel_payment_receipt_with_reason(pr.name, "Reversal of grouped partial payment")
+			cancel_payment_receipt_with_reason(pr.name, "Reversal of grouped partial payment", request_id=frappe.generate_hash(length=24))
 			self.assertEqual(
 				[frappe.db.get_value("Debt Ledger Entry", n, "outstanding_amount") for n in (jan_dle, feb_dle, mar_dle)],
 				[100, 150, 200],
@@ -1004,7 +1164,7 @@ class RegularizationTransactions(unittest.TestCase):
 		try:
 			# Case 1: Cash-only partial (Manual 0 credit) rejected when allow_partial_payments == 0
 			frappe.db.set_single_value("Collections Settings", "available_credit_application", "Manual")
-			with self.assertRaisesRegex(frappe.ValidationError, "Partial cash payments are disabled"):
+			with self.assertRaisesRegex(frappe.ValidationError, "Partial payments are disabled"):
 				frappe.get_doc({
 					"doctype": "Payment Receipt", "service_contract": contract.name, "payment_date": "2026-04-15",
 					"mode_of_payment": "Cash", "requested_available_credit": 0,
@@ -1018,7 +1178,7 @@ class RegularizationTransactions(unittest.TestCase):
 				"payment_items": [{"regularization_group": reg.name, "amount": 100}],
 			}).insert().submit().reload()
 			self.assertEqual((pr_man.available_credit_applied, pr_man.net_cash_retained), (100, 0))
-			cancel_payment_receipt_with_reason(pr_man.name, "Restore credit for automatic matrix")
+			cancel_payment_receipt_with_reason(pr_man.name, "Restore credit for automatic matrix", request_id=frappe.generate_hash(length=24))
 
 			# Case 3: Automatic credit-only partial (180 credit, 0 cash) ALLOWED on 450 Consolidated group
 			frappe.db.set_single_value("Collections Settings", "available_credit_application", "Automatic")
@@ -1032,17 +1192,17 @@ class RegularizationTransactions(unittest.TestCase):
 				[0, 70, 200],
 			)
 			self.assertEqual(get_receipt_context(contract.name, "2026-04-15")["payment_lines"][0]["amount"], 270)
-			cancel_payment_receipt_with_reason(pr_cred.name, "Restore credit for cash+partial rejection checks")
+			cancel_payment_receipt_with_reason(pr_cred.name, "Restore credit for cash+partial rejection checks", request_id=frappe.generate_hash(length=24))
 
 			# Case 4: Credit 180 + Cash 50 = 230 < 450 REJECTED when allow_partial_payments == 0
-			with self.assertRaisesRegex(frappe.ValidationError, "Partial cash payments are disabled"):
+			with self.assertRaisesRegex(frappe.ValidationError, "Partial payments are disabled"):
 				frappe.get_doc({
 					"doctype": "Payment Receipt", "service_contract": contract.name, "payment_date": "2026-04-15",
 					"mode_of_payment": "Cash", "payment_items": [{"regularization_group": reg.name, "amount": 230}],
 				}).insert()
 
 			# Case 5: Crucial grouped-unit case — Credit 180 + Cash 70 = 250 (exact Jan 100 + Feb 150, leaving Mar 200) REJECTED in Consolidated mode!
-			with self.assertRaisesRegex(frappe.ValidationError, "Partial cash payments are disabled"):
+			with self.assertRaisesRegex(frappe.ValidationError, "Partial payments are disabled"):
 				frappe.get_doc({
 					"doctype": "Payment Receipt", "service_contract": contract.name, "payment_date": "2026-04-15",
 					"mode_of_payment": "Cash", "payment_items": [{"regularization_group": reg.name, "amount": 250}],
@@ -1059,7 +1219,7 @@ class RegularizationTransactions(unittest.TestCase):
 				],
 			}).insert().submit().reload()
 			self.assertEqual((pr_per.available_credit_applied, pr_per.net_cash_retained), (180, 70))
-			cancel_payment_receipt_with_reason(pr_per.name, "Restore credit for full Consolidated settlement")
+			cancel_payment_receipt_with_reason(pr_per.name, "Restore credit for full Consolidated settlement", request_id=frappe.generate_hash(length=24))
 
 			# Case 7: Full Consolidated settlement (180 credit + 270 cash = 450) ALLOWED
 			frappe.db.set_single_value("Billing Settings", "regularization_charge_mode", "Consolidated")
@@ -1082,7 +1242,7 @@ class RegularizationTransactions(unittest.TestCase):
 				"Billing Regularization", reg.name, reason="Credit for overdue surcharge test",
 			)
 			# 160 bill + 30 surcharge = 190 (180 credit + 10 cash) -> REJECTED because 10 cash > 0 with unpaid bill balance
-			with self.assertRaisesRegex(frappe.ValidationError, "Partial cash payments are disabled"):
+			with self.assertRaisesRegex(frappe.ValidationError, "Partial payments are disabled"):
 				frappe.get_doc({
 					"doctype": "Payment Receipt", "service_contract": c2.name, "payment_date": "2026-02-16",
 					"mode_of_payment": "Cash", "payment_items": [{"monthly_bill_group": bill2, "amount": 160}],

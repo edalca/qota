@@ -1,8 +1,10 @@
+{% set currency = doc.get("currency") or frappe.db.get_default("currency") or frappe.db.get_single_value("Billing Settings", "default_currency") %}
+<style>@media print { .action-banner.print-hide { display: none !important; } tr { page-break-inside: avoid; } }</style>
 <style>
 * { -webkit-print-color-adjust: exact !important; color-adjust: exact !important; print-color-adjust: exact !important; }
 </style>
 {% set settings = frappe.get_doc("Billing Settings") %}
-{% set company = settings.company_name or _("WATER BOARD") %}
+{% set company = settings.company_name or "" %}
 {% set water_label = settings.water_service_label or _("Water Service") %}
 {% set premises = frappe.get_doc("Premises", doc.premises) if doc.premises else None %}
 {% set subscriber_doc = frappe.get_doc("Subscriber", doc.subscriber) if doc.subscriber else None %}
@@ -23,11 +25,12 @@
             </span>
         </div>
         <div style="margin-top: 8px; font-size: 11px; color: #636e72;">
+            {% if currency %}{{ _("Currency") | e }}: {{ currency | e }} &nbsp;|&nbsp;{% endif %}
             {{ _("Ref") | e }}: <strong>{{ doc.name | e }}</strong>
             &nbsp;&nbsp;|&nbsp;&nbsp;
             {{ _("Date") | e }}: <strong>{{ frappe.utils.format_date(doc.payment_date, "dd/MM/yyyy") if doc.payment_date else "—" }}</strong>
             &nbsp;&nbsp;|&nbsp;&nbsp;
-            {{ _("Status") | e }}: <strong>{{ _(doc.status or "Draft") | e }}</strong>
+            {{ _("Status") | e }}: <strong>{{ _(doc.status or "Draft", context="Payment Receipt") | e }}</strong>
         </div>
     </div>
 
@@ -41,7 +44,7 @@
             <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Contract") | e }}</td>
             <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (doc.service_contract or "—") | e }}</td>
             <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Mode of Payment") | e }}</td>
-            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (_("Available Credit") if doc.available_credit_applied and not (doc.net_cash_retained or doc.non_cash_portion_total or doc.custodial_portion_total) else _(doc.mode_of_payment) if doc.mode_of_payment else "—") | e }}</td>
+            <td style="padding: 7px 10px; border: 1px solid #dfe6e9;">{{ (_("Credit Application") if doc.receipt_operation_type == "Credit Application" else _(doc.mode_of_payment) if doc.mode_of_payment else "—") | e }}</td>
         </tr>
         {% if subscriber_doc and subscriber_doc.id_number %}
         <tr>
@@ -59,17 +62,19 @@
             </td>
         </tr>
         {% endif %}
-        {% if doc.payment_methods and doc.payment_methods | length > 1 %}
+        {% if doc.receipt_operation_type != "Credit Application" and (doc.bank_deposit_amount or doc.card_amount) %}
         <tr>
             <td style="background: #f5f6fa; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Payment Breakdown") | e }}</td>
             <td style="padding: 7px 10px; border: 1px solid #dfe6e9;" colspan="3">
-                {% for pm in doc.payment_methods %}
-                <div>
-                    <strong>{{ _(pm.payment_method) | e }}</strong>: {{ frappe.utils.fmt_money(pm.amount) | e }}
-                    {% if pm.reference_no %} ({{ pm.reference_no | e }}){% endif %}
-                    {% if pm.custodial_source_receipt %} ({{ pm.custodial_source_receipt | e }}){% endif %}
-                </div>
-                {% endfor %}
+                {% if doc.cash_portion_total %}
+                <div><strong>{{ _("Cash") | e }}</strong>: {{ frappe.utils.fmt_money(doc.cash_portion_total) | e }}</div>
+                {% endif %}
+                {% if doc.bank_deposit_amount %}
+                <div><strong>{{ _("Bank Deposit") | e }}</strong>: {{ frappe.utils.fmt_money(doc.bank_deposit_amount) | e }}{% if doc.bank_deposit %} ({{ doc.bank_deposit | e }}){% endif %}</div>
+                {% endif %}
+                {% if doc.card_amount %}
+                <div><strong>{{ _("Card") | e }}</strong>: {{ frappe.utils.fmt_money(doc.card_amount) | e }}{% if doc.pos_reference %} ({{ doc.pos_reference | e }}){% endif %}</div>
+                {% endif %}
             </td>
         </tr>
         {% elif doc.reference_no %}
@@ -134,7 +139,7 @@
                 <td style="padding: 6px 10px; border: 1px solid #dfe6e9;">{{ _("Monthly Advance") | e }}</td>
                 <td style="padding: 6px 10px; border: 1px solid #dfe6e9;">{{ _("Estimated Future Periods") | e }}</td>
                 <td style="padding: 6px 10px; border: 1px solid #dfe6e9; text-align: center;">{{ period.period | e }}</td>
-                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; text-align: right;">{{ frappe.utils.fmt_money(period.estimated_amount) | e if period.estimated_amount else "—" }}</td>
+                <td style="padding: 6px 10px; border: 1px solid #dfe6e9; text-align: right;">{{ frappe.utils.fmt_money(period.estimated_amount) | e if period.estimated_amount is not none else "—" }}</td>
             </tr>
             {% endfor %}
         </tbody>
@@ -185,7 +190,7 @@
             <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.surplus_retained_amount) | e }}</td>
         </tr>
         {% endif %}
-        {% if doc.docstatus and doc.mode_of_payment in ("Cash", "Combined") and doc.cash_received_amount > 0 and (doc.settlement_snapshot or doc.change_returned_amount > 0) %}
+        {% if doc.docstatus and doc.receipt_operation_type != "Credit Application" and doc.mode_of_payment in ("Cash", "Cash and Bank Deposit", "Cash and Card") and doc.cash_received_amount > 0 and (doc.settlement_snapshot or doc.change_returned_amount > 0) %}
         <tr>
             <td style="width: 70%; padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; color: #636e72;">{{ _("Amount Received") | e }}</td>
             <td style="padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; text-align: right; font-weight: 700;">{{ frappe.utils.fmt_money(doc.cash_received_amount) | e }}</td>
@@ -197,9 +202,9 @@
         </tr>
         {% endif %}
         {% endif %}
-        {% if doc.advance_applied_total or doc.surplus_retained_amount or doc.settlement_snapshot %}
+        {% if doc.receipt_operation_type != "Credit Application" and (doc.advance_applied_total or doc.surplus_retained_amount or doc.settlement_snapshot) %}
         {% set is_cash = not doc.mode_of_payment or doc.mode_of_payment == "Cash" %}
-        {% set has_breakdown = doc.cash_portion_total or doc.non_cash_portion_total or doc.custodial_portion_total %}
+        {% set has_breakdown = doc.cash_portion_total or doc.non_cash_portion_total %}
         {% set net_cash = doc.net_cash_retained if is_cash and (doc.surplus_retained_amount or not has_breakdown) else doc.cash_portion_total %}
         <tr>
             <td style="width: 70%; padding: 6px 10px; border-bottom: 1px dashed #dfe6e9; color: #636e72;">{{ _("Net Cash Received") | e }}</td>

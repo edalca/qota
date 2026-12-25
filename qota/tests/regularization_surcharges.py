@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import frappe
 
-from qota.billing import regularization_surcharges as surcharges
+from qota.billing.doctype.service_charge import service_charge as surcharges
 
 CENT = Decimal("0.01")
 
@@ -20,13 +20,13 @@ class HistoricalSurchargeTests(TestCase):
 			name="charge", contract_service="water", obligation="debt", amount=40, ledger_amount=40,
 			calculation_breakdown_json=frappe.as_json(slices), paid_amount=paid, advance_applied_amount=0,
 		)
-		history = [frappe._dict(details=frappe.as_json({"late_fee_credit": previously_credited}))]
 		with (
 			patch.object(surcharges.frappe.db, "sql", return_value=[charge]),
 			patch.object(surcharges.frappe.db, "get_value", return_value=400),
-			patch.object(surcharges, "get_effective_bill_adjustments", return_value=history),
 		):
-			return surcharges.get_paid_surcharge_credit("bill", {"water": service_target}, CENT)
+			return surcharges.calculate_paid_surcharge_credit(
+				"bill", {"water": service_target}, Decimal(str(previously_credited)), CENT
+			)
 
 	def test_paid_percentage_uses_recorded_days_and_rate(self):
 		self.assertEqual(self.quote(300), Decimal("10.00"))

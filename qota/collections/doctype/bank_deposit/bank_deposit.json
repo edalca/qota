@@ -1,0 +1,682 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "BDEP-.YY.-.#####",
+ "creation": "2026-12-19 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "details_section",
+  "bank_account",
+  "deposit_date",
+  "reference_no",
+  "depositor_name",
+  "column_break_details",
+  "status",
+  "currency",
+  "currency_precision",
+  "amount",
+  "confirm_directly",
+  "evidence_section",
+  "supporting_attachment",
+  "remarks",
+  "column_break_cutoff",
+  "same_day_cutoff_classification",
+  "cutoff_determination_note",
+  "balances_section",
+  "applied_amount",
+  "refunded_amount",
+  "column_break_balances",
+  "available_balance",
+  "active_reference_key",
+  "treasury_section",
+  "confirmed_treasury_mode",
+  "enablement_cycle",
+  "opening_balance_reference",
+  "column_break_treasury",
+  "treasury_ledger_entry",
+  "reversal_ledger_entry",
+  "audit_section",
+  "submitted_by",
+  "submitted_at",
+  "confirmed_by",
+  "confirmed_at",
+  "column_break_audit",
+  "rejected_by",
+  "rejected_at",
+  "rejection_reason",
+  "cancelled_by",
+  "cancelled_at",
+  "cancellation_reason",
+  "idempotency_section",
+  "create_request_id",
+  "create_payload_hash",
+  "create_result_json",
+  "submit_request_id",
+  "submit_payload_hash",
+  "submit_result_json",
+  "confirm_request_id",
+  "confirm_payload_hash",
+  "confirm_result_json",
+  "reject_request_id",
+  "reject_payload_hash",
+  "reject_result_json",
+  "cancel_request_id",
+  "cancel_payload_hash",
+  "cancel_result_json",
+  "amended_from"
+ ],
+ "fields": [
+  {
+   "fieldname": "details_section",
+   "fieldtype": "Section Break",
+   "label": "Deposit Details"
+  },
+  {
+   "fieldname": "bank_account",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Bank Account",
+   "options": "Bank Account",
+   "reqd": 1
+  },
+  {
+   "default": "Today",
+   "fieldname": "deposit_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Effective Bank Credit Date",
+   "reqd": 1
+  },
+  {
+   "fieldname": "reference_no",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Bank Reference No.",
+   "reqd": 1
+  },
+  {
+   "fieldname": "depositor_name",
+   "fieldtype": "Data",
+   "label": "Depositor Name"
+  },
+  {
+   "fieldname": "column_break_details",
+   "fieldtype": "Column Break"
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "Draft",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Status",
+   "no_copy": 1,
+   "options": "Draft\nPending Verification\nConfirmed\nRejected\nCancelled",
+   "read_only": 1
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "no_copy": 1,
+   "options": "Currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "currency_precision",
+   "fieldtype": "Int",
+   "hidden": 1,
+   "label": "Currency Precision",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Amount",
+   "options": "currency",
+   "reqd": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "confirm_directly",
+   "fieldtype": "Check",
+   "label": "Confirm Directly",
+   "no_copy": 1,
+   "permlevel": 1
+  },
+  {
+   "fieldname": "evidence_section",
+   "fieldtype": "Section Break",
+   "label": "Supporting Evidence & Cutoff Classification"
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "supporting_attachment",
+   "fieldtype": "Attach",
+   "label": "Supporting Attachment"
+  },
+  {
+   "fieldname": "remarks",
+   "fieldtype": "Small Text",
+   "label": "Remarks"
+  },
+  {
+   "fieldname": "column_break_cutoff",
+   "fieldtype": "Column Break"
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "same_day_cutoff_classification",
+   "fieldtype": "Select",
+   "label": "Same-Day Opening Cutoff Classification",
+   "options": "\nBefore Cutoff\nAfter Cutoff"
+  },
+  {
+   "allow_on_submit": 1,
+   "depends_on": "eval:!!doc.same_day_cutoff_classification",
+   "fieldname": "cutoff_determination_note",
+   "fieldtype": "Small Text",
+   "label": "Cutoff Determination Note"
+  },
+  {
+   "depends_on": "eval:doc.docstatus >= 1",
+   "fieldname": "balances_section",
+   "fieldtype": "Section Break",
+   "label": "Deposit Capacity"
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "0",
+   "fieldname": "applied_amount",
+   "fieldtype": "Currency",
+   "label": "Applied Amount",
+   "no_copy": 1,
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "0",
+   "fieldname": "refunded_amount",
+   "fieldtype": "Currency",
+   "label": "Refunded Amount",
+   "no_copy": 1,
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_balances",
+   "fieldtype": "Column Break"
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "0",
+   "fieldname": "available_balance",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Available Balance",
+   "no_copy": 1,
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "active_reference_key",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Active Reference Key",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "depends_on": "eval:doc.status == 'Confirmed' || doc.status == 'Cancelled'",
+   "fieldname": "treasury_section",
+   "fieldtype": "Section Break",
+   "label": "Treasury Recognition"
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "confirmed_treasury_mode",
+   "fieldtype": "Select",
+   "label": "Confirmed Treasury Mode",
+   "no_copy": 1,
+   "options": "\nTreasury Disabled\nIncluded in Opening Balance\nPosted to Cycle",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "enablement_cycle",
+   "fieldtype": "Link",
+   "label": "Enablement Cycle",
+   "no_copy": 1,
+   "options": "Treasury Enablement Cycle",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "opening_balance_reference",
+   "fieldtype": "Link",
+   "label": "Opening Balance Reference",
+   "no_copy": 1,
+   "options": "Treasury Opening Balance",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_treasury",
+   "fieldtype": "Column Break"
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "treasury_ledger_entry",
+   "fieldtype": "Link",
+   "label": "Treasury Ledger Entry",
+   "no_copy": 1,
+   "options": "Treasury Ledger Entry",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "reversal_ledger_entry",
+   "fieldtype": "Link",
+   "label": "Reversal Ledger Entry",
+   "no_copy": 1,
+   "options": "Treasury Ledger Entry",
+   "read_only": 1
+  },
+  {
+   "collapsible": 1,
+   "depends_on": "eval:doc.docstatus >= 1",
+   "fieldname": "audit_section",
+   "fieldtype": "Section Break",
+   "label": "Audit Trail"
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "submitted_by",
+   "fieldtype": "Link",
+   "label": "Submitted By",
+   "no_copy": 1,
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "submitted_at",
+   "fieldtype": "Datetime",
+   "label": "Submitted At",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "confirmed_by",
+   "fieldtype": "Link",
+   "label": "Confirmed By",
+   "no_copy": 1,
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "confirmed_at",
+   "fieldtype": "Datetime",
+   "label": "Confirmed At",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_audit",
+   "fieldtype": "Column Break"
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "rejected_by",
+   "fieldtype": "Link",
+   "label": "Rejected By",
+   "no_copy": 1,
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "rejected_at",
+   "fieldtype": "Datetime",
+   "label": "Rejected At",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "rejection_reason",
+   "fieldtype": "Small Text",
+   "label": "Rejection Reason",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "cancelled_by",
+   "fieldtype": "Link",
+   "label": "Cancelled By",
+   "no_copy": 1,
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "cancelled_at",
+   "fieldtype": "Datetime",
+   "label": "Cancelled At",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "cancellation_reason",
+   "fieldtype": "Small Text",
+   "label": "Cancellation Reason",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "idempotency_section",
+   "fieldtype": "Section Break",
+   "hidden": 1,
+   "label": "Idempotency Metadata"
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "create_request_id",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Create Request ID",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "create_payload_hash",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Create Payload Hash",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "create_result_json",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "label": "Create Result JSON",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "submit_request_id",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Submit Request ID",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "submit_payload_hash",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Submit Payload Hash",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "submit_result_json",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "label": "Submit Result JSON",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "confirm_request_id",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Confirm Request ID",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "confirm_payload_hash",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Confirm Payload Hash",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "confirm_result_json",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "label": "Confirm Result JSON",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "reject_request_id",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Reject Request ID",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "reject_payload_hash",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Reject Payload Hash",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "reject_result_json",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "label": "Reject Result JSON",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "cancel_request_id",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Cancel Request ID",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "cancel_payload_hash",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Cancel Payload Hash",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "cancel_result_json",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "label": "Cancel Result JSON",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "label": "Amended From",
+   "no_copy": 1,
+   "options": "Bank Deposit",
+   "print_hide": 1,
+   "read_only": 1
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "is_submittable": 1,
+ "links": [],
+ "modified": "2026-12-19 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Collections",
+ "name": "Bank Deposit",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "cancel": 1,
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "permlevel": 1,
+   "read": 1,
+   "role": "System Manager",
+   "write": 1
+  },
+  {
+   "cancel": 1,
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections Manager",
+   "share": 1,
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "permlevel": 1,
+   "read": 1,
+   "role": "Collections Manager",
+   "write": 1
+  },
+  {
+   "cancel": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury Manager",
+   "share": 1,
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "permlevel": 1,
+   "read": 1,
+   "role": "Treasury Manager",
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Collections User",
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Treasury User"
+  },
+  {
+   "permlevel": 1,
+   "read": 1,
+   "role": "Treasury User"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Auditor"
+  },
+  {
+   "permlevel": 1,
+   "read": 1,
+   "role": "Auditor"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Qota Business Reader"
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [
+  {
+   "color": "Gray",
+   "title": "Draft"
+  },
+  {
+   "color": "Orange",
+   "title": "Pending Verification"
+  },
+  {
+   "color": "Green",
+   "title": "Confirmed"
+  },
+  {
+   "color": "Red",
+   "title": "Rejected"
+  },
+  {
+   "color": "Red",
+   "title": "Cancelled"
+  }
+ ],
+ "title_field": "reference_no",
+ "track_changes": 1
+}

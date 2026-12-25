@@ -1,83 +1,57 @@
 <style>
-    /* Tu CSS original intacto */
-    * {
-        -webkit-print-color-adjust: exact !important;
-        print-color-adjust: exact !important;
-        color-adjust: exact !important;
+    @media print {
+        .action-banner.print-hide { display: none !important; }
     }
 
-    .page-container {
+    .coupon-book {
         font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
         color: #333;
-        width: 100%;
         background-color: #fff;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
     }
 
-    .cut-line-horizontal {
+    .coupon-period {
+        page-break-inside: avoid;
+        break-inside: avoid;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        border-top: 1.5pt dashed #000;
+    }
+
+    .month-row, .coupon-header {
+        display: table;
+        table-layout: fixed;
         width: 100%;
-        height: 30px;
-        position: relative;
-        margin: 0 !important;
-        padding: 0 !important;
-        box-sizing: border-box;
-    }
-
-    .line-dashed-horizontal {
-        position: absolute;
-        top: 50%;
-        left: 0;
-        width: 100%;
-        border-top: 1.5pt dashed #000 !important;
-    }
-
-    .scissor-icon {
-        position: absolute;
-        top: 50%;
-        left: 20mm;
-        transform: translateY(-50%);
-        background: #fff;
-        padding: 0 10px;
-        font-size: 14pt;
-        z-index: 10;
     }
 
     .month-row {
-        display: flex;
-        width: 100%;
         border: 1.5px solid #000;
-        min-height: 285px;
-        page-break-inside: avoid;
-        background-color: #fff;
-        box-sizing: border-box;
-        margin: 0 !important;
     }
 
     .coupon-copy {
+        display: table-cell;
         width: 50%;
-        padding: 15px;
-        position: relative;
+        height: 240px;
+        vertical-align: top;
+        padding: 8px;
         box-sizing: border-box;
+        word-wrap: break-word;
     }
 
     .subscriber-side {
         border-right: 2px dashed #000;
     }
 
-    .cut-indicator-vertical {
-        position: absolute;
-        right: -10px;
-        top: 15px;
-        background: #fff;
-        z-index: 10;
-        font-size: 14pt;
+    .coupon-header {
+        border-bottom: 2px solid #000;
+        margin-bottom: 7px;
+        padding-bottom: 5px;
     }
 
-    .header-area {
-        display: flex;
-        justify-content: space-between;
-        border-bottom: 2px solid #000;
-        margin-bottom: 10px;
-        padding-bottom: 5px;
+    .company-title, .coupon-copy-heading {
+        display: table-cell;
+        vertical-align: top;
     }
 
     .company-title {
@@ -86,7 +60,13 @@
         font-size: 9pt;
     }
 
+    .coupon-copy-heading {
+        width: 44%;
+        text-align: right;
+    }
+
     .copy-label {
+        display: inline-block;
         font-size: 7pt;
         font-weight: bold;
         text-transform: uppercase;
@@ -94,145 +74,121 @@
         padding: 2px 4px;
     }
 
-    .info-grid {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 3px;
-        margin-bottom: 10px;
+    .coupon-info {
+        margin-bottom: 7px;
         font-size: 8.5pt;
-    }
-
-    .full-width {
-        grid-column: span 2;
+        line-height: 1.18;
     }
 
     .service-table {
         width: 100%;
         border-collapse: collapse;
         font-size: 8.5pt;
+        line-height: 1.18;
     }
 
     .service-table td {
         border: 1px solid #ccc;
-        padding: 4px;
+        padding: 3px;
     }
 
-    .text-right {
+    .coupon-amount {
         text-align: right;
+        white-space: nowrap;
     }
 
     .total-box {
-        margin-top: 10px;
+        margin-top: 8px;
         background: #f2f2f2;
-        padding: 8px;
+        padding: 6px;
         border: 1.5px solid #000;
         text-align: right;
         font-weight: bold;
         font-size: 11pt;
     }
 
-    .page-break {
-        page-break-after: always;
-        clear: both;
+    .board-total {
+        text-align: center;
+        font-size: 13pt;
     }
 </style>
 
 {% set settings = frappe.get_doc("Billing Settings") %}
-{% set premises_doc = frappe.get_doc("Premises", doc.premises) if doc.premises else None %}
-{% set sub_doc = frappe.get_doc("Subscriber", doc.subscriber) if doc.subscriber else None %}
+{% set currency = frappe.db.get_default("currency") or settings.default_currency %}
+{% set premises_doc = frappe.get_doc("Premises", doc.premises) if doc.premises else none %}
+{% set sub_doc = frappe.get_doc("Subscriber", doc.subscriber) if doc.subscriber else none %}
+{% set advances = get_coupon_book_advances(doc.name) %}
 
-{# LLAMADA DINÁMICA A LOS MESES PENDIENTES #}
-{% set advances = frappe.call("qota.collections.doctype.payment_receipt.payment_receipt.get_coupon_book_advances", contract_name=doc.name) %}
-
-<div class="page-container">
-    {% for adv in advances %}
-    {% set month_num = loop.index %}
-    {# Parseamos el detalle de cobro que viene del breakdown #}
-    {% set billing_items = adv.billing_details %}
-
-    <div class="cut-line-horizontal">
-        <div class="line-dashed-horizontal"></div>
-        <div class="scissor-icon">✂</div>
+{% macro coupon_header(copy) %}
+    <div class="coupon-header">
+        <span class="company-title">{{ (settings.company_name or "") | e }}</span>
+        <span class="coupon-copy-heading"><span class="copy-label">{{ copy | e }}</span></span>
     </div>
+{% endmacro %}
 
-    <div class="month-row">
-        {# COPIA DEL ABONADO #}
-        <div class="coupon-copy subscriber-side">
-            <div class="cut-indicator-vertical">✂</div>
-            <div class="header-area">
-                <span class="company-title">{{ settings.company_name }}</span>
-                <span class="copy-label">{{ _("Subscriber") }}</span>
-            </div>
+{% macro coupon_reference(adv) %}
+    <div><strong>{{ _("Contract") }}:</strong> {{ doc.name | e }}</div>
+    <div><strong>{{ _("Month") }}:</strong> {{ adv.month_label | e }}</div>
+    {% if premises_doc and (premises_doc.block or premises_doc.house_number) %}
+    <div>
+        <strong>{{ _("Location") }}:</strong>
+        {% if premises_doc.block %}B:{{ premises_doc.block | e }}{% endif %}
+        {% if premises_doc.block and premises_doc.house_number %} | {% endif %}
+        {% if premises_doc.house_number %}C:{{ premises_doc.house_number | e }}{% endif %}
+    </div>
+    {% endif %}
+{% endmacro %}
 
-            <div class="info-grid">
-                <div class="full-width"><strong>{{ _("Name") }}:</strong> {{ doc.full_name }}</div>
-                <div class="full-width"><strong>{{ _("ID Number") }}:</strong> {{ sub_doc.id_number if sub_doc else
-                    "N/A" }}</div>
-                <div><strong>{{ _("Contract") }}:</strong> {{ doc.name }}</div>
-                <div class="text-right"><strong>{{ _("Month") }}:</strong> {{ adv.month_label }}</div>
-
-                <div class="text-right">
-                    <strong>{{ _("Location") }}:</strong> {% if premises_doc %}B:{{ premises_doc.block }} | C:{{ premises_doc.house_number }}{% else %}N/A{% endif %}
+<div class="coupon-book">
+    {% for adv in advances %}
+    <div class="coupon-period">
+        <div class="month-row">
+            <div class="coupon-copy subscriber-side">
+                {{ coupon_header(_("Subscriber")) }}
+                <div class="coupon-info">
+                    <div><strong>{{ _("Name") }}:</strong> {{ (doc.full_name or "—") | e }}</div>
+                    {% if sub_doc and sub_doc.id_number %}
+                    <div><strong>{{ _("ID Number") }}:</strong> {{ sub_doc.id_number | e }}</div>
+                    {% endif %}
+                    {{ coupon_reference(adv) }}
+                </div>
+                {% set charges = adv.billing_details | selectattr("amount", "gt", 0) | list %}
+                {% if charges or adv.discount_amount > 0 %}
+                <table class="service-table">
+                    {% for item in charges %}
+                    <tr>
+                        <td>{{ (item.description or "—") | e }}</td>
+                        <td class="coupon-amount">{{ frappe.utils.fmt_money(item.amount, precision=adv.currency_precision) | e }}</td>
+                    </tr>
+                    {% endfor %}
+                    {% if adv.discount_amount > 0 %}
+                    <tr style="color: #d00;">
+                        <td>{{ _("Discount") }}</td>
+                        <td class="coupon-amount">{{ frappe.utils.fmt_money(-adv.discount_amount, precision=adv.currency_precision) | e }}</td>
+                    </tr>
+                    {% endif %}
+                </table>
+                {% endif %}
+                {% set amount = frappe.utils.fmt_money(adv.amount, precision=adv.currency_precision) %}
+                <div class="total-box">
+                    {{ _("Total") }}: {% if currency %}{{ currency | e }} {% endif %}{{ amount | e }}
                 </div>
             </div>
-
-            <table class="service-table">
-                {# 1. Pintamos solo los cargos (montos mayores a 0) #}
-                {% for item in adv.billing_details %}
-                {% if item.amount > 0 %}
-                <tr>
-                    <td>{{ _(item.description) }}</td>
-                    <td class="text-right">{{ frappe.utils.fmt_money(item.amount, precision=adv.currency_precision) }}</td>
-                </tr>
-                {% endif %}
-                {% endfor %}
-
-                {# 2. Si hay descuento, ponemos TU fila especial roja al final #}
-                {% if adv.discount_amount > 0 %}
-                <tr style="color: #d00 !important;">
-                    <td>{{ _("Discount") }}</td>
-                    <td class="text-right">-{{ frappe.utils.fmt_money(adv.discount_amount, precision=adv.currency_precision) }}</td>
-                </tr>
-                {% endif %}
-            </table>
-
-            <div class="total-box">
-                {{ _("Total") }}: {{ settings.default_currency or "HNL" }} {{ frappe.utils.fmt_money(adv.amount, precision=adv.currency_precision) }}
-            </div>
-        </div>
-
-        {# COPIA DE LA JUNTA #}
-        <div class="coupon-copy">
-            <div class="header-area">
-                <span class="company-title">{{ settings.company_name }}</span>
-                <span class="copy-label">{{ _("Board") }}</span>
-            </div>
-            <div class="info-grid">
-                <div class="full-width"><strong>{{ _("Subscriber") }}:</strong> {{ doc.full_name }}</div>
-                <div><strong>{{ _("Ref") }}:</strong> {{ doc.name }}</div>
-                <div class="text-right"><strong>{{ _("Month") }}:</strong> {{ adv.month_label }}</div>
-                <div class="full-width"><strong>{{ _("Location") }}:</strong> {% if premises_doc %}B:{{ premises_doc.block }} | C:{{
-                    premises_doc.house_number }}{% else %}N/A{% endif %}</div>
-            </div>
-            <div
-                style="margin-top: 15px; border: 2px solid #000; padding: 12px; text-align: center; background-color: #f9f9f9;">
-                <span style="font-size: 13pt; font-weight: bold">{{ _("Amount to Pay") }}: {{
-                    frappe.utils.fmt_money(adv.amount, precision=adv.currency_precision) }}</span>
-            </div>
-            <div style="margin-top: 25px; font-size: 8.5pt">
-                <strong>{{ _("Date") }}:</strong> ________________<br><br>
-                <strong>{{ _("Signature") }}:</strong> ________________
+            <div class="coupon-copy">
+                {{ coupon_header(_("Board")) }}
+                <div class="coupon-info">
+                    <div><strong>{{ _("Subscriber") }}:</strong> {{ (doc.full_name or "—") | e }}</div>
+                    {{ coupon_reference(adv) }}
+                </div>
+                <div class="total-box board-total">
+                    {{ _("Amount to Pay") }}: {% if currency %}{{ currency | e }} {% endif %}{{ amount | e }}
+                </div>
+                <div style="margin-top: 25px; font-size: 8.5pt">
+                    <strong>{{ _("Date") }}:</strong> ________________<br><br>
+                    <strong>{{ _("Signature") }}:</strong> ________________
+                </div>
             </div>
         </div>
     </div>
-
-    {# SALTO DE PÁGINA CADA 3 CUPONES #}
-    {% if month_num % 3 == 0 and not loop.last %}
-    <div class="cut-line-horizontal">
-        <div class="line-dashed-horizontal"></div>
-        <div class="scissor-icon">✂</div>
-    </div>
-    <div class="page-break"></div>
-    {% endif %}
     {% endfor %}
 </div>

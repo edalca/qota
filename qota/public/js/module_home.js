@@ -127,9 +127,15 @@ frappe.provide("qota.home");
 	function icon(name, tone) {
 		const node = element("span", "qota-home-icon");
 		if (tone) node.dataset.tone = tone;
-		node.innerHTML = frappe.utils.icon(name, "sm");
-		const symbol = node.querySelector("use");
-		symbol.setAttribute("href", "/assets/frappe/icons/lucide.svg" + symbol.getAttribute("href"));
+		const svgNS = "http://www.w3.org/2000/svg";
+		const svg = document.createElementNS(svgNS, "svg");
+		svg.setAttribute("class", "icon icon-sm");
+		svg.setAttribute("aria-hidden", "true");
+		const symbol = document.createElementNS(svgNS, "use");
+		const safeName = String(name || "").replace(/[^a-zA-Z0-9_-]/g, "");
+		symbol.setAttribute("href", `/assets/frappe/icons/lucide.svg#icon-${safeName}`);
+		svg.appendChild(symbol);
+		node.appendChild(svg);
 		node.setAttribute("aria-hidden", "true");
 		return node;
 	}

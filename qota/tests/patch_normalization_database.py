@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import frappe
+from frappe.model.document import Document
 from frappe.modules.patch_handler import PatchError
 from qota import setup
 from qota.tests.patch_normalization import RELEASE_16_10_0_PATCHES
@@ -38,12 +39,27 @@ class MigrationDatabaseTests(unittest.TestCase):
         values=dict(doctype=dt,name=self.prefix+'-'+uuid.uuid4().hex[:8],creation=self.early,modified=self.early)
         values.update(fields)
         doc = frappe.get_doc(values)
-        doc.db_insert()
+        prev = getattr(frappe.flags, 'in_patch', False)
+        if dt == 'Refinancing Settled Debt':
+            frappe.flags.in_patch = True
+        try:
+            if dt in ('Payment Receipt', 'Payment Receipt Item'):
+                # Seed preexisting historical rows below the documented ORM boundary.
+                Document.db_insert(doc)
+            else:
+                doc.db_insert()
+        finally:
+            frappe.flags.in_patch = prev
         return doc.name
 
     def body(self, name):
-        # Identity guards are independently covered; use the body without log edits.
-        migration(name)._migrate()
+        # Identity guards are independently covered; use the body with Frappe's in_patch flag.
+        prev = getattr(frappe.flags, 'in_patch', False)
+        frappe.flags.in_patch = True
+        try:
+            migration(name)._migrate()
+        finally:
+            frappe.flags.in_patch = prev
 
     def debt(self, **fields):
         defaults=dict(service_contract=self.contract,entry_type='Monthly Fee',billing_period='01-2026',
@@ -187,8 +203,9 @@ class MigrationDatabaseTests(unittest.TestCase):
         module=ModuleType(identity)
         def failure():raise RuntimeError('Synthetic patch failure in disposable database')
         module.execute=failure
-        with patch.dict(sys.modules,{identity:module}), \
-            patch.object(patch_handler,'get_all_patches',return_value=[identity]):
+        sys.modules[identity] = module
+        self.addCleanup(sys.modules.pop, identity, None)
+        with patch.object(patch_handler,'get_all_patches',return_value=[identity]):
             patch_handler.run_all(skip_failing=True)
             self.assertFalse(patch_handler.executed(identity))
             with self.assertRaises(PatchError):historical_completion(identity)

@@ -10,23 +10,25 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, getdate
 
+from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import validate_movement_time
 from qota.common.dates import local_now
 from qota.treasury.doctype.cash_session.cash_session import lock_cash_sessions
-from qota.treasury.doctype.collection_point.collection_point import (
+from qota.collections.doctype.bank_account.bank_account import lock_bank_accounts
+from qota.collections.doctype.collection_point.collection_point import (
 	lock_and_validate_point_access,
 	lock_collection_points,
 )
-from qota.treasury.doctype.collection_user.collection_user import get_collection_user_for_user
+from qota.collections.doctype.collection_user.collection_user import get_collection_user_for_user
 from qota.treasury.doctype.treasury_account.treasury_account import lock_treasury_accounts
 from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import (
 	ALLOWED_CONTAINER_TYPES,
-	_TRANSFER_POSTING_AUTH,
 	get_container_balances,
 	record_transfer_movement,
 )
 from qota.treasury.doctype.treasury_period_lock.treasury_period_lock import assert_period_open
 from qota.treasury.doctype.treasury_settings.treasury_settings import assert_treasury_enabled
-from qota.treasury.naming import next_treasury_document_name
+from qota.common.naming import next_document_name
+from qota.common.transactions import block_document_rename, isolated_savepoint
 
 DOCTYPE = "Treasury Transfer"
 PENDING = "Pending Receipt"
@@ -93,6 +95,7 @@ def _exact_positive_amount(value, quantum):
 
 def _lock_endpoints(doc, operating_side):
 	"""Lock operator, points, sessions and accounts before the transfer header."""
+	assert_treasury_enabled(lock_mode="SHARE")
 	origin, destination = _endpoint(doc, "origin"), _endpoint(doc, "destination")
 	endpoints = (origin, destination)
 	if any(kind not in ALLOWED_CONTAINER_TYPES or not name for kind, name in endpoints) or origin == destination:
@@ -128,6 +131,7 @@ def _lock_endpoints(doc, operating_side):
 			)
 			for name in names
 		]
+	lock_bank_accounts(name for kind, name in endpoints if kind == "Bank Account")
 	lock_treasury_accounts(name for kind, name in endpoints if kind == "Treasury Account")
 	return {session.collection_point: session for session in sessions}, operator
 
@@ -161,7 +165,16 @@ def _check_enabled_endpoints(doc, *, include_destination=True):
 
 class TreasuryTransfer(Document):
 	def autoname(self):
-		self.name = next_treasury_document_name(self)
+		self.name = next_document_name(self)
+
+	def load_from_db(self):
+		if self.flags.for_update:
+			from qota.treasury.doctype.treasury_enablement_cycle.treasury_enablement_cycle import (
+				lock_enablement_transition,
+			)
+
+			lock_enablement_transition(shared=True)
+		return super().load_from_db()
 
 	def check_if_latest(self):
 		if cint(self.docstatus) == 1 and self.flags.transfer_decision is not _TRANSFER_DECISION:
@@ -208,6 +221,7 @@ class TreasuryTransfer(Document):
 		self.amount = _exact_positive_amount(self.amount, quantum)
 		for side in ("origin", "destination"):
 			kind, name = _endpoint(self, side)
+			validate_movement_time(cycle, kind, name, getdate(now), effective_at=now, session=self.get(f"{side}_session"))
 			balances = get_container_balances(kind, name, cycle.name, for_update=True)
 			if not balances["has_opening_balance"]:
 				frappe.throw(_("Treasury container {0} requires an opening balance.").format(name))
@@ -237,9 +251,7 @@ class TreasuryTransfer(Document):
 		return super().db_set(fieldname, value, *args, **kwargs)
 
 	def on_submit(self):
-		entry = record_transfer_movement(
-			self.name, "Transfer Reservation", self.emitted_at, posting_authority=_TRANSFER_POSTING_AUTH
-		)
+		entry = record_transfer_movement(self.name, "Transfer Reservation", self.emitted_at)
 		self.flags.transfer_reservation_link = _RESERVATION_LINK
 		try:
 			self.db_set("reservation_entry", entry.name)
@@ -261,6 +273,9 @@ class TreasuryTransfer(Document):
 		if cint(self.docstatus) or not _can_read_endpoint(self, "origin"):
 			frappe.throw(_("Only authorized draft transfers can be deleted."), frappe.PermissionError)
 
+	def before_rename(self, old=None, new=None, merge=False):
+		block_document_rename(self, old, new, merge=merge)
+
 
 def _can_decide(doc, status):
 	side = "origin" if status == "Cancelled" else "destination"
@@ -276,12 +291,20 @@ def _can_decide(doc, status):
 
 
 def _decide_transfer(name, status, *, amount=None, reason=None):
+	with isolated_savepoint("transfer_decision"):
+		return _apply_decision(name, status, amount=amount, reason=reason)
+
+
+def _apply_decision(name, status, *, amount, reason):
 	doc = frappe.get_doc(DOCTYPE, name)
 	if not _can_decide(doc, status):
 		frappe.throw(_("You cannot make this Treasury Transfer decision."), frappe.PermissionError)
 	side = "origin" if status == "Cancelled" else "destination"
+	participants = (_endpoint(doc, "origin"), _endpoint(doc, "destination"), doc.enablement_cycle)
 	sessions, operator = _lock_endpoints(doc, side)
 	doc = frappe.get_doc(DOCTYPE, name, for_update=True)
+	if participants != (_endpoint(doc, "origin"), _endpoint(doc, "destination"), doc.enablement_cycle):
+		frappe.throw(_("Execution capability source state has changed."))
 	if not _can_decide(doc, status):
 		frappe.throw(_("You cannot make this Treasury Transfer decision."), frappe.PermissionError)
 
@@ -306,16 +329,10 @@ def _decide_transfer(name, status, *, amount=None, reason=None):
 	_check_enabled_endpoints(doc, include_destination=status == "Received")
 	_check_operating_sessions(doc, sessions, operator, side, cycle, now)
 	if status == "Received":
-		doc.origin_entry = record_transfer_movement(
-			doc.name, "Transfer Out", now, posting_authority=_TRANSFER_POSTING_AUTH
-		).name
-		doc.destination_entry = record_transfer_movement(
-			doc.name, "Transfer In", now, posting_authority=_TRANSFER_POSTING_AUTH
-		).name
-	else:
-		doc.release_entry = record_transfer_movement(
-			doc.name, "Transfer Release", now, posting_authority=_TRANSFER_POSTING_AUTH
-		).name
+		for endpoint in ("origin", "destination"):
+			validate_movement_time(
+				cycle, *_endpoint(doc, endpoint), getdate(now), effective_at=now, session=doc.get(f"{endpoint}_session")
+			)
 	doc.status = status
 	doc.decided_at = now
 	doc.decided_by = frappe.session.user
@@ -327,6 +344,15 @@ def _decide_transfer(name, status, *, amount=None, reason=None):
 			doc.cancel()
 		else:
 			doc.save()
+		if status == "Received":
+			links = {
+				"origin_entry": record_transfer_movement(doc.name, "Transfer Out", now).name,
+				"destination_entry": record_transfer_movement(doc.name, "Transfer In", now).name,
+			}
+		else:
+			links = {"release_entry": record_transfer_movement(doc.name, "Transfer Release", now).name}
+		# The ledger requires a persisted decision. Complete its immutable links under the same lock.
+		frappe.db.set_value(DOCTYPE, doc.name, links, update_modified=False)
 	finally:
 		doc.flags.pop("transfer_decision", None)
 	return {"name": doc.name, "status": doc.status}
@@ -368,3 +394,62 @@ def get_transfer_actions(name: str):
 				continue
 		actions[status] = True
 	return actions
+
+
+def on_treasury_transition_validation(doc, method=None, *, active_cycle_name=None, seal):
+	count = frappe.db.sql(
+		"""SELECT COUNT(*) FROM `tabTreasury Transfer`
+		WHERE docstatus = 1 AND status = 'Pending Receipt'
+		LOCK IN SHARE MODE""",
+	)[0][0]
+	reason = _("Transfers pending receipt or release ({0})").format(count)
+	seal.record("Treasury Transfer", ok=not count, reason=reason)
+
+
+def on_cash_session_closure_validation(doc, method=None, *, session_name: str | None = None) -> None:
+	"""Owner session-closure gate: block closing a Cash Session with Pending Receipt transfers."""
+	sname = (session_name or getattr(doc, "name", None) or "").strip()
+	if not sname:
+		return
+	for label, field in (
+		(_("origin"), "origin_session"),
+		(_("destination"), "destination_session"),
+	):
+		rows = frappe.db.sql(
+			f"""
+			SELECT name
+			FROM `tabTreasury Transfer`
+			WHERE {field} = %s
+				AND docstatus = 1
+				AND status = 'Pending Receipt'
+			ORDER BY name ASC
+			LIMIT 1 LOCK IN SHARE MODE
+			""",
+			(sname,),
+		)
+		if rows:
+			frappe.throw(
+				_(
+					"Cannot close Cash Session {0} while Treasury Transfer {1} ({2}) is Pending Receipt."
+				).format(sname, rows[0][0], label)
+			)
+
+
+def on_bank_account_trash(doc, method=None) -> None:
+	"""Veto deleting a Bank Account referenced by any Treasury Transfer."""
+	rows = frappe.db.sql(
+		"""
+		SELECT name
+		FROM `tabTreasury Transfer`
+		WHERE (origin_type = 'Bank Account' AND origin_name = %s)
+		   OR (destination_type = 'Bank Account' AND destination_name = %s)
+		LIMIT 1 LOCK IN SHARE MODE
+		""",
+		(doc.name, doc.name),
+	)
+	if rows:
+		frappe.throw(
+			_("Cannot delete Bank Account {0} because it is referenced by Treasury Transfer {1}.").format(
+				doc.name, rows[0][0]
+			)
+		)

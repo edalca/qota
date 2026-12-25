@@ -1,7 +1,7 @@
 # Copyright (c) 2026, Edwin Carrillo and Contributors
 # For license information, please see license.txt
 
-"""Named P08 reporting checks against real submitted Treasury documents."""
+"""Named treasury reporting checks against real submitted Treasury documents."""
 
 import unittest
 from datetime import timedelta
@@ -13,7 +13,7 @@ from frappe.desk.query_report import run as run_report
 from frappe.permissions import setup_custom_perms
 from frappe.utils import get_system_timezone
 
-from qota.collections.doctype.payment_verification.payment_verification import approve_payment_verification
+from qota.collections.doctype.bank_deposit.bank_deposit import create_bank_deposit, submit_bank_deposit
 from qota.tests import treasury_collections_integration_database as collections_fixtures
 from qota.tests import treasury_fund_settlement_database as fund_fixtures
 from qota.tests import treasury_reconciliation_p08_database as reconciliation_fixtures
@@ -34,18 +34,19 @@ from qota.treasury.report.treasury_reconciliation_status.treasury_reconciliation
 )
 from qota.treasury.report.treasury_transfer_history.treasury_transfer_history import execute as transfers
 
-_SITE = "qota-p08-20261206a.localhost"
 _POINT = "Collection Point"
 _ACCOUNT = "Treasury Account"
+_BANK_ACCOUNT = "Bank Account"
 _LEDGER = "Treasury Ledger Entry"
 _CYCLE = "Treasury Enablement Cycle"
 
 
 class TreasuryReportingP08DatabaseTests(unittest.TestCase):
 	def setUp(self):
-		if getattr(frappe.local, "site", None) != _SITE:
+		site = getattr(frappe.local, "site", None) or ""
+		if not site or site == "qota.localhost" or not site.endswith(".localhost"):
 			raise RuntimeError(
-				"Connect explicitly to the disposable P08 site before running Treasury report tests."
+				"Connect explicitly to an isolated disposable site before running Treasury report tests."
 			)
 		frappe.local.lang = "en"
 		self.fixture = reconciliation_fixtures.TreasuryReconciliationP08DatabaseTests()
@@ -217,77 +218,84 @@ class TreasuryReportingP08DatabaseTests(unittest.TestCase):
 		coll = collections_fixtures.TreasuryCollectionsIntegrationDatabaseTests()
 		coll.setUp()
 		self.addCleanup(coll.doCleanups)
-		point, account = self.fixture._point(), self.fixture._account()
+		point = self.fixture._point()
+		bank_account = self.fixture._bank_account("income")
 		self.fixture._enable()
 		self.fixture._opening(_POINT, point, 0)
-		self.fixture._opening(_ACCOUNT, account, 20)
+		self.fixture._opening(_BANK_ACCOUNT, bank_account, 20)
 		stack = coll._make_full_service_stack(price=100, late_daily=0)
 		_, debt = coll._emit_monthly_bill(stack["c1"].name, 2026, 1)
+		bd = create_bank_deposit(
+			bank_account=bank_account,
+			deposit_date=str(self.today),
+			amount=60,
+			reference_no=f"Report-BD-{self.tag}",
+			same_day_cutoff_classification="After Cutoff",
+			cutoff_determination_note="After opening cutoff",
+			request_id=f"rep-bd-create-{self.tag}",
+		)
+		submit_bank_deposit(
+			bd["name"],
+			confirm_directly=1,
+			same_day_cutoff_classification="After Cutoff",
+			cutoff_determination_note="After opening cutoff",
+			request_id=f"rep-bd-submit-{self.tag}",
+		)
 		self._as(self.fixture.operator)
 		open_cash_session(point, counted_opening_cash=0)
-		receipt = (
-			frappe.get_doc(
-				{
-					"doctype": "Payment Receipt",
-					"service_contract": stack["c1"].name,
-					"payment_date": self.today,
-					"mode_of_payment": "Combined",
-					"payment_items": [{"debt_ledger_entry": debt, "amount": 100}],
-					"payment_methods": [
-						{"payment_method": "Cash", "amount": 40},
-						{
-							"payment_method": "Bank Transfer",
-							"amount": 60,
-							"destination_account": account,
-							"reference_no": f"Report receipt {self.tag}",
-						},
-					],
-				}
-			)
-			.insert()
-			.submit()
-		)
+		frappe.get_doc(
+			{
+				"doctype": "Payment Receipt",
+				"service_contract": stack["c1"].name,
+				"payment_date": self.today,
+				"mode_of_payment": "Cash and Bank Deposit",
+				"bank_deposit": bd["name"],
+				"bank_deposit_amount": 60,
+				"payment_items": [{"debt_ledger_entry": debt, "amount": 100}],
+			}
+		).insert().submit()
 		self._as("Administrator")
 		scope = {
 			"collection_point": point,
-			"treasury_account": account,
+			"bank_account": bank_account,
 			"from_date": self.today,
 			"to_date": self.today,
 		}
-		self.assertEqual(income_expenses(scope)[1], [])
-		monitor_user = self.fixture._user("Treasury User")
-		self._limit(monitor_user, _ACCOUNT, account)
-		self._limit(monitor_user, _POINT, point)
-		self._as(monitor_user)
-		m = get_treasury_monitor()["metrics"]
-		self.assertEqual((m["pending_verifications"], Decimal(m["pending_verification_amount"])), (1, 60))
-		self.assertEqual(Decimal(m["reserved_cash"]), 40)
-		self._as("Administrator")
-		approve_payment_verification(receipt.payment_verification)
 		events = income_expenses(scope)[1]
 		self.assertEqual(len(events), 2)
 		native = run_report("Income and Expenses", {
 			**scope, "from_date": str(self.today), "to_date": str(self.today),
 		})["result"]
 		self.assertEqual(events, native)
-		self.assertEqual({row["container_name"]: row["income"] for row in events}, {account: 60, point: 40})
+		self.assertEqual({row["container_name"]: row["income"] for row in events}, {bank_account: 60, point: 40})
 		self.assertEqual(sum(row["income"] for row in events), 100)
 		self.assertTrue(all(row["reference_name"] for row in events))
-		self._as(monitor_user)
-		m = get_treasury_monitor()["metrics"]
-		self.assertEqual((m["pending_verifications"], Decimal(m["pending_verification_amount"])), (0, 0))
-		self.assertEqual(Decimal(m["reserved_cash"]), 0)
-		self._as("Administrator")
 		other_point = frappe.get_doc({
 			"doctype": _POINT, "point_name": f"Restricted income reporting {self.tag}",
 			"access_mode": "Open Access", "enabled": 1,
 		}).insert().name
+		other_bank = frappe.get_doc({
+			"doctype": _BANK_ACCOUNT,
+			"account_name": f"Restricted bank reporting {self.tag}",
+			"bank_name": "Ficohsa",
+			"account_number": f"RB-{self.tag}",
+			"enabled": 1,
+		}).insert().name
 		bank_reader = self.fixture._user("Treasury User")
-		self._limit(bank_reader, _ACCOUNT, account)
+		self._limit(bank_reader, _BANK_ACCOUNT, bank_account)
 		self._limit(bank_reader, _POINT, other_point)
 		self._as(bank_reader)
-		protected, = run_report("Income and Expenses", {"treasury_account": account})["result"]
-		self.assertEqual(protected["income"], 60)
+		bank_row, = run_report("Income and Expenses", {"bank_account": bank_account})["result"]
+		self.assertEqual(bank_row["income"], 60)
+		self.assertEqual(bank_row["reference_doctype"], "Bank Deposit")
+		self.assertEqual(bank_row["reference_name"], bd["name"])
+		self._as("Administrator")
+		point_reader = self.fixture._user("Treasury User")
+		self._limit(point_reader, _POINT, point)
+		self._limit(point_reader, _BANK_ACCOUNT, other_bank)
+		self._as(point_reader)
+		protected, = run_report("Income and Expenses", {"collection_point": point})["result"]
+		self.assertEqual(protected["income"], 40)
 		self.assertIsNone(protected["reference_doctype"])
 		self.assertIsNone(protected["reference_name"])
 		self._as("Administrator")
@@ -351,7 +359,7 @@ class TreasuryReportingP08DatabaseTests(unittest.TestCase):
 			frappe.get_doc(
 				{
 					"doctype": "Role",
-					"role_name": f"P08 partial reporting {self.tag}",
+					"role_name": f"Treasury partial reporting {self.tag}",
 					"desk_access": 1,
 				}
 			)
@@ -476,14 +484,26 @@ class TreasuryReportingP08DatabaseTests(unittest.TestCase):
 
 	def test_treasury_monitor(self):
 		point = self.fixture._point()
-		bank, destination = self._bank_accounts()
+		bank = self.fixture._bank_account("monitor-origin")
+		destination = self.fixture._bank_account("monitor-dest")
+		self.fixture._enable()
+		self.fixture._opening(_BANK_ACCOUNT, bank, 100)
+		self.fixture._opening(_BANK_ACCOUNT, destination, 25)
 		self.fixture._opening(_POINT, point, 30)
 		shortage, surplus = self.fixture._cash_difference(point, 20, 25)
 		self.assertTrue(shortage and surplus)
 		self._as(self.fixture.operator)
 		open_cash_session(point, counted_opening_cash=25)
 		self._as("Administrator")
-		self._transfer(bank, destination, 6)
+		frappe.get_doc({
+			"doctype": "Treasury Transfer",
+			"origin_type": _BANK_ACCOUNT,
+			"origin_name": bank,
+			"destination_type": _BANK_ACCOUNT,
+			"destination_name": destination,
+			"amount": 6,
+			"reference_no": f"Monitor transfer {self.tag}",
+		}).insert().submit()
 		fund = fund_fixtures.TreasuryFundSettlementDatabaseTests()
 		fund.tag = self.tag
 		fund.origin = fund._account("monitor cash")
@@ -496,7 +516,7 @@ class TreasuryReportingP08DatabaseTests(unittest.TestCase):
 		}).insert().name
 		advance = fund._advance(13)
 		manager = self.fixture._user("Treasury User")
-		self._limit(manager, _ACCOUNT, bank)
+		self._limit(manager, _BANK_ACCOUNT, bank)
 		self._limit(manager, _ACCOUNT, fund.origin)
 		self._limit(manager, _POINT, point)
 		self._as(manager)

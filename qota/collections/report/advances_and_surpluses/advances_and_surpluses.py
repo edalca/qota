@@ -16,7 +16,8 @@ from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import (
 	MONTHLY_ADVANCE,
 	get_ledger_balance_type,
 )
-from qota.common.money import get_currency_quantum, to_decimal
+from qota.billing.doctype.billing_settings.billing_settings import get_currency_quantum
+from qota.common.money import to_decimal
 
 
 def execute(filters=None):

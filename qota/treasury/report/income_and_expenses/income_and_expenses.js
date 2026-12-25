@@ -26,6 +26,12 @@ frappe.query_reports["Income and Expenses"] = {
 			options: "Treasury Account",
 		},
 		{
+			fieldname: "bank_account",
+			label: __("Bank Account"),
+			fieldtype: "Link",
+			options: "Bank Account",
+		},
+		{
 			fieldname: "collection_point",
 			label: __("Collection Point"),
 			fieldtype: "Link",

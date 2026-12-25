@@ -25,27 +25,21 @@ frappe.ui.form.on("Contract Service", {
 			return;
 		}
 
-		if (frm.doc.status === "Pending Activation") {
+		const current = frm.doc;
+		const { message: actions } = await frappe.call({
+			method: "qota.service_management.doctype.contract_service.contract_service.get_contract_service_actions",
+			args: { contract_service: frm.doc.name },
+			type: "GET",
+		});
+		if (frm.doc !== current || !actions) return;
+		frm.contract_service_actions = actions;
+		if (actions.edit_pending) {
 			frm.add_custom_button(
 				__("Edit Pending Plan"),
 				() => frm.events.open_pending_edit_dialog(frm),
 				__("Actions"),
 			);
-			const { message: type } = await frappe.db.get_value(
-				"Service Type", frm.doc.service_type, "requires_connection_charge"
-			);
-			const existingBills = await frappe.db.get_list("Connection Bill", {
-				filters: { contract_service: frm.doc.name, docstatus: ["!=", 2] },
-				fields: ["name", "docstatus", "status"],
-				limit: 1,
-			});
-			const bill = existingBills && existingBills[0];
-			const canActivate =
-				!type ||
-				!type.requires_connection_charge ||
-				(bill && bill.docstatus === 1 && bill.status === "Paid");
-
-			if (type && type.requires_connection_charge && !bill && frappe.model.can_create("Connection Bill")) {
+			if (actions.create_connection_bill) {
 				frm.add_custom_button(
 					__("Create Connection Bill"),
 					() => {
@@ -57,7 +51,7 @@ frappe.ui.form.on("Contract Service", {
 					__("Actions"),
 				);
 			}
-			if (canActivate) {
+			if (actions.activate) {
 				frm.add_custom_button(
 					__("Activate Service"),
 					() => frm.events.open_activate_dialog(frm),
@@ -66,7 +60,7 @@ frappe.ui.form.on("Contract Service", {
 			}
 		}
 
-		if (["Active", "Suspended"].includes(frm.doc.status)) {
+		if (actions.change_plan) {
 			frm.add_custom_button(
 				__("Change Category / Modality"),
 				() => frm.events.open_plan_change_dialog(frm),
@@ -74,10 +68,7 @@ frappe.ui.form.on("Contract Service", {
 			);
 		}
 
-		if (
-			frm.doc.status !== "Terminated" &&
-			(frappe.user.has_role("System Manager") || frappe.user.has_role("Governance Manager"))
-		) {
+		if (actions.terminate) {
 			frm.add_custom_button(
 				__("Terminate Service"),
 				() => frm.events.open_terminate_dialog(frm),
@@ -265,33 +256,47 @@ frappe.ui.form.on("Contract Service", {
 	},
 
 	open_terminate_dialog(frm) {
+		const needs_final_reading = frm.contract_service_actions?.requires_final_reading;
+		const fields = [
+			{
+				fieldname: "end_date",
+				fieldtype: "Date",
+				label: __("Termination Date"),
+				default: frappe.datetime.nowdate(),
+				reqd: 1,
+			},
+		];
+		if (needs_final_reading) {
+			fields.push({
+				fieldname: "final_reading",
+				fieldtype: "Float",
+				label: __("Closing Meter Reading"),
+				reqd: 1,
+			});
+		}
+		fields.push({
+			fieldname: "reason",
+			fieldtype: "Small Text",
+			label: __("Termination Reason"),
+			reqd: 1,
+		});
 		const d = new frappe.ui.Dialog({
 			title: __("Terminate Service"),
-			fields: [
-				{
-					fieldname: "end_date",
-					fieldtype: "Date",
-					label: __("Termination Date"),
-					default: frappe.datetime.nowdate(),
-					reqd: 1,
-				},
-				{
-					fieldname: "reason",
-					fieldtype: "Small Text",
-					label: __("Termination Reason"),
-					reqd: 1,
-				},
-			],
+			fields,
 			primary_action_label: __("Terminate"),
 			primary_action(values) {
+				const args = {
+					service_contract: frm.doc.service_contract,
+					contract_service: frm.doc.name,
+					end_date: values.end_date,
+					reason: values.reason,
+				};
+				if (needs_final_reading) {
+					args.final_reading = values.final_reading;
+				}
 				frappe.call({
-					method: "qota.service_management.doctype.service_contract.service_contract.terminate_service",
-					args: {
-						service_contract: frm.doc.service_contract,
-						contract_service: frm.doc.name,
-						end_date: values.end_date,
-						reason: values.reason,
-					},
+					method: "qota.service_management.doctype.contract_service.contract_service.terminate_service",
+					args,
 					freeze: true,
 					callback(r) {
 						if (!r.exc) {

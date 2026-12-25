@@ -1,3 +1,4 @@
+<style>@media print { .action-banner.print-hide { display: none !important; } tr { page-break-inside: avoid; } }</style>
 <style>
 * { -webkit-print-color-adjust: exact !important; color-adjust: exact !important; print-color-adjust: exact !important; }
 </style>
@@ -78,11 +79,11 @@
             <td style="width: 30%; background: #eaecee; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Status") }}</td>
             <td style="padding: 7px 10px; border: 1px solid #dfe6e9; font-weight: 700;">
                 {% if doc.status == "Active" %}
-                    <span style="color: #00b894;">{{ _(doc.status) }}</span>
+                    <span style="color: #00b894;">{{ _(doc.status, context="Service Contract") }}</span>
                 {% elif doc.status in ("Closed", "Cancelled") %}
-                    <span style="color: #636e72;">{{ _(doc.status) }}</span>
+                    <span style="color: #636e72;">{{ _(doc.status, context="Service Contract") }}</span>
                 {% else %}
-                    {{ _(doc.status) }}
+                    {{ _(doc.status, context="Service Contract") }}
                 {% endif %}
             </td>
             <td style="background: #eaecee; font-weight: 700; padding: 7px 10px; border: 1px solid #dfe6e9; text-transform: uppercase; font-size: 10px;">{{ _("Start Date") }}</td>

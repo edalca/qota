@@ -1,10 +1,11 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
-"""Explicitly selected period-lock tests for the disposable P08 site."""
+"""Explicitly selected period-lock tests for the disposable test site."""
 
 from datetime import timedelta
 from decimal import Decimal
+import os
 from threading import Event
 import unittest
 from unittest.mock import patch
@@ -16,8 +17,10 @@ from qota.tests.treasury_concurrency_database import _run_two_threads_isolated
 from qota.tests.treasury_foundations_database import TreasuryFoundationsDatabaseTests
 from qota.treasury.doctype.cash_session.cash_session import (
 	close_session,
-	close_session_exceptionally,
 	open_cash_session,
+)
+from qota.treasury.doctype.cash_session_exceptional_closure.cash_session_exceptional_closure import (
+	close_session_exceptionally,
 )
 from qota.treasury.doctype.income_receipt.income_receipt import cancel_income_receipt_with_reason
 from qota.treasury.doctype.treasury_ledger_entry.treasury_ledger_entry import get_container_balances
@@ -28,7 +31,6 @@ from qota.treasury.doctype.treasury_transfer.treasury_transfer import (
 	reject_transfer,
 )
 
-_SITE = "qota-p08-20261206a.localhost"
 _PERIOD = "Treasury Period Lock"
 _TRANSFER = "Treasury Transfer"
 _LEDGER = "Treasury Ledger Entry"
@@ -39,8 +41,14 @@ _TRANSFER_LOCAL_NOW = "qota.treasury.doctype.treasury_transfer.treasury_transfer
 
 
 def _require_disposable_site():
-	if getattr(frappe.local, "site", None) != _SITE:
-		raise RuntimeError("Period lock tests require the explicitly connected disposable P08 site.")
+	site = os.environ.get("QOTA_TEST_SITE")
+	if not site or site == "qota.localhost" or not site.endswith(".localhost"):
+		raise RuntimeError("Configure a disposable QOTA_TEST_SITE before running these tests.")
+	if not getattr(frappe.local, "site", None):
+		frappe.init(site=site, sites_path="/home/frappe/frappe-bench/sites")
+		frappe.connect()
+	if getattr(frappe.local, "site", None) != site:
+		raise RuntimeError("Period lock tests require the explicitly connected disposable site.")
 
 
 def _period(from_date, to_date=None, *, reason="Audited Treasury period"):
@@ -199,7 +207,7 @@ class TreasuryPeriodLockP08ConcurrencyTests(unittest.TestCase):
 		# releases only our synthetic locks and requests after the two commits.
 		self.fixtures.stack.close()
 		self.activated = not bool(int(frappe.db.get_single_value("Treasury Settings", "enable_treasury") or 0))
-		self.reason = f"P08 period concurrency {self.fixtures.tag}"
+		self.reason = f"Treasury period concurrency {self.fixtures.tag}"
 		self.origin = self.fixtures._create_treasury_account("period-race-origin").name
 		self.dest = self.fixtures._create_treasury_account("period-race-destination").name
 		self.receiver = self.fixtures._create_user("period-race-receiver", ["Treasury User"])
@@ -233,7 +241,7 @@ class TreasuryPeriodLockP08ConcurrencyTests(unittest.TestCase):
 		return doc.name
 
 	def _race(self, first, second, *, second_user="Administrator"):
-		results = _run_two_threads_isolated(_SITE, first, second, user_b=second_user)
+		results = _run_two_threads_isolated(frappe.local.site, first, second, user_b=second_user)
 		frappe.db.rollback()
 		return results
 
@@ -311,7 +319,7 @@ class TreasuryPeriodLockP08ConcurrencyTests(unittest.TestCase):
 		frappe.get_doc(_TRANSFER, name).submit()
 		frappe.db.commit()
 		results = _run_two_threads_isolated(
-			_SITE, lambda: accept_transfer(name, 400), lambda: reject_transfer(name, "Receipt not confirmed"),
+			frappe.local.site, lambda: accept_transfer(name, 400), lambda: reject_transfer(name, "Receipt not confirmed"),
 			user_a=self.receiver, user_b=self.receiver,
 		)
 		frappe.db.rollback()

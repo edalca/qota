@@ -43,7 +43,7 @@
    "fieldname": "origin_type",
    "fieldtype": "Select",
    "label": "Origin Type",
-   "options": "Collection Point\nTreasury Account",
+   "options": "Collection Point\nTreasury Account\nBank Account",
    "reqd": 1
   },
   {
@@ -57,7 +57,7 @@
    "fieldname": "destination_type",
    "fieldtype": "Select",
    "label": "Destination Type",
-   "options": "Collection Point\nTreasury Account",
+   "options": "Collection Point\nTreasury Account\nBank Account",
    "reqd": 1
   },
   {

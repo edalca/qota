@@ -1,6 +1,6 @@
 {
  "actions": [],
- "allow_rename": 1,
+ "allow_rename": 0,
  "autoname": "hash",
  "creation": "2026-01-31 05:38:59.824676",
  "doctype": "DocType",

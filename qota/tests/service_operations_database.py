@@ -10,8 +10,10 @@ import uuid
 from unittest.mock import patch
 
 import frappe
+from frappe.model.document import Document
 from frappe.utils import add_days, flt, getdate
 
+from qota.collections.doctype.payment_receipt.payment_receipt import cancel_payment_receipt_with_reason
 from qota.collections.doctype.advance_ledger_entry.advance_ledger_entry import record_advance_credit
 from qota.billing.doctype.connection_bill.connection_bill import get_connection_charge_preview
 from qota.billing.doctype.service_charge.service_charge import (
@@ -27,8 +29,13 @@ from qota.service_management.doctype.service_charge_type.service_charge_type imp
 	get_native_charge_type,
 )
 from qota.billing.engine import resolve_rate_for_day
-from qota.service_management.contract_closure import evaluate_contract_closure
-from qota.service_management.doctype.service_contract.service_contract import add_contract_service, terminate_service
+from qota.service_management.doctype.service_contract.service_contract import (
+	evaluate_contract_closure,
+)
+from qota.service_management.doctype.contract_service.contract_service import (
+	add_contract_service,
+	terminate_service,
+)
 from qota.service_management.doctype.contract_service.contract_service import (
 	activate_service,
 )
@@ -69,6 +76,9 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		self.addCleanup(self.stack.close)
 		self.addCleanup(frappe.db.rollback)
 		self.tag = uuid.uuid4().hex[:8]
+		self.reason = frappe.get_doc({
+			"doctype": "Suspension Reason", "reason_name": f"Request {self.tag}", "enabled": 1,
+		}).insert().name
 		frappe.db.set_single_value("Billing Settings", "cycle_start_day", 1)
 		frappe.db.set_single_value("Billing Settings", "days_until_due", 15)
 		frappe.db.set_single_value("Billing Settings", "reading_window_days", 5)
@@ -77,6 +87,9 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		frappe.db.set_single_value("Billing Settings", "allow_fine_modification", 0)
 		frappe.db.set_single_value("Billing Settings", "allow_surcharge_modification", 0)
 		ensure_native_charge_types()
+		self.fine_reason = frappe.get_doc({
+			"doctype": "Suspension Reason", "reason_name": f"Fine {self.tag}", "requires_unpaid_fine": 1,
+		}).insert().name
 
 	def _make_user(self, roles: list[str]) -> str:
 		email = f"service-operations-{uuid.uuid4().hex[:6]}@qota.test"
@@ -138,8 +151,7 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 			"is_suspendable": 1,
 			"allow_suspension_for_arrears": 1,
 			"allow_suspension_for_refinancing_arrears": 1,
-			"allow_suspension_on_request": 1,
-			"allow_suspension_for_infraction": 1,
+			"allowed_reasons": [{"administrative_reason": name} for name in (self.reason, self.fine_reason)],
 			"min_overdue_monthly_count": 2,
 			"min_overdue_monthly_amount": 0,
 			"min_overdue_refinancing_count": 1,
@@ -152,9 +164,6 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 			"requires_technical_reconnection": 1,
 			"allows_fines": 1,
 			"requires_connection_charge": 0,
-			"reconnection_charge_on_arrears": 1,
-			"reconnection_charge_on_infraction": 1,
-			"reconnection_charge_on_request": 0,
 		}
 		payload.update(overrides)
 		return frappe.get_doc(payload).insert(ignore_permissions=True)
@@ -213,6 +222,7 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		service_type=None,
 		service_category=None,
 		suspension_reason=None,
+		administrative_reason=None,
 		effective_from="2026-01-01",
 	):
 		r = frappe.get_doc(
@@ -223,6 +233,7 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 				"service_type": service_type,
 				"service_category": service_category,
 				"suspension_reason": suspension_reason,
+				"administrative_reason": administrative_reason,
 				"effective_from": effective_from,
 				"amount": amount,
 			}
@@ -344,7 +355,9 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 					"doctype": "Service Status Cycle",
 					"service_contract": contract.name,
 					"contract_service": service.name,
-					"suspension_reason": "Subscriber Request",
+					"suspension_reason": "Administrative",
+					"administrative_reason": self.reason,
+					"suspension_notes": "Requested",
 					"suspension_order_date": order_date,
 					"scheduled_suspension_date": scheduled_date,
 				}
@@ -359,6 +372,8 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		with self.assertRaisesRegex(frappe.ValidationError, "weekday not permitted"):
 			execute_suspension(cycle, "2026-04-07")
 		execute_suspension(cycle, "2026-04-06")
+		self._make_charge_rate(get_native_charge_type("Reconnection"), 0, scope="Service Type",
+			service_type=st.name, suspension_reason="Administrative", administrative_reason=self.reason)
 		issue_reconnection_order(cycle, "2026-04-06")
 		with self.assertRaisesRegex(frappe.ValidationError, "weekday not permitted"):
 			schedule_reconnection(cycle, "2026-04-07")
@@ -381,7 +396,7 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		revision = frappe.get_doc("Service Type Policy Revision", historical.name)
 		revision.flags._authorized_policy_revision = True
 		revision.set("allowed_suspension_weekdays", [{"weekday": "Sunday"}])
-		with self.assertRaisesRegex(frappe.ValidationError, "immutable"):
+		with self.assertRaisesRegex(frappe.PermissionError, "cannot be removed"):
 			revision.save(ignore_permissions=True)
 
 		cycle = suspend("2026-04-13", "2026-04-14")
@@ -459,10 +474,10 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 			)
 
 		# Reconnection requires suspension_reason; Subscriber Request 0 valid
-		self._make_charge_rate(reconn_type, 350, scope="General", suspension_reason="Arrears", effective_from="2026-01-01")
-		self._make_charge_rate(reconn_type, 0, scope="General", suspension_reason="Subscriber Request", effective_from="2026-01-01")
+		self._make_charge_rate(reconn_type, 350, scope="Service Type", service_type=st.name, suspension_reason="Arrears", effective_from="2026-01-01")
+		self._make_charge_rate(reconn_type, 0, scope="Service Type", service_type=st.name, suspension_reason="Administrative", administrative_reason=self.reason, effective_from="2026-01-01")
 		self.assertEqual(
-			resolve_service_charge_rate(reconn_type, "2026-03-01", service_type=st.name, suspension_reason="Subscriber Request").amount,
+			resolve_service_charge_rate(reconn_type, "2026-03-01", service_type=st.name, suspension_reason="Administrative", administrative_reason=self.reason).amount,
 			0.0,
 		)
 
@@ -740,9 +755,9 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		self.assertEqual(cycle.cancellation_trigger_dle, dle_jan)
 
 		# Cancelling the receipt must NEVER reactivate the Cancelled cycle
-		pr.db_set("cancellation_reason", "Service operations cancellation check")
-		pr.reload()
-		pr.cancel()
+		cancel_payment_receipt_with_reason(
+			pr.name, "Service operations cancellation check", request_id=frappe.generate_hash(length=24)
+		)
 		cycle.reload()
 		self.assertEqual(cycle.status, "Cancelled")
 
@@ -777,6 +792,56 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		cycle2.reload()
 		self.assertEqual(cycle2.status, "Cancelled")
 
+	def test_administrative_fine_is_evidence_not_a_new_charge(self):
+		st = self._make_service_type("Safety", allow_suspension_for_arrears=0,
+			allow_suspension_for_refinancing_arrears=0, requires_technical_cut=0)
+		category = self._make_category("Safety", st.name)
+		self._make_recurring_rate(st.name, category.name)
+		contract = self._make_contract(category.name)
+		service = self._get_service(contract.name, st.name)
+		missing = evaluate_service_suspension_eligibility(
+			service.name, "Administrative", administrative_reason=self.fine_reason,
+			eval_date="2026-07-02", scheduled_date="2026-07-03",
+		)
+		self.assertFalse(missing["eligible"])
+		self.assertIn(self.fine_reason, missing["reason"])
+		self.assertNotIn("Infraction", missing["reason"])
+		charge_type = self._make_charge_type("Safety", "Fine", allows_infraction=1)
+		self._make_charge_rate(charge_type.name, 75)
+		fine = frappe.get_doc({
+			"doctype": "Service Charge", "service_contract": contract.name,
+			"contract_service": service.name, "charge_type": charge_type.name,
+			"posting_date": "2026-07-01", "description": "Safety inspection",
+		}).insert()
+		fine.submit()
+		filters = {"service_contract": contract.name}
+		debt = frappe.db.get_value("Debt Ledger Entry", filters, "name")
+		cycle = frappe.get_doc({
+			"doctype": "Service Status Cycle", "service_contract": contract.name,
+			"contract_service": service.name, "suspension_reason": "Administrative",
+			"administrative_reason": self.fine_reason, "source_service_charge": fine.name,
+			"suspension_order_date": "2026-07-02", "scheduled_suspension_date": "2026-07-03",
+			"suspension_notes": "Safety inspection",
+		}).insert()
+		cycle.submit()
+		self.assertEqual([row.debt_ledger_entry for row in cycle.captured_obligations], [debt])
+		execute_suspension(cycle.name, "2026-07-03")
+		self.assertEqual(frappe.get_all("Service Charge", filters=filters, pluck="name"), [fine.name])
+		self.assertEqual(frappe.get_all("Debt Ledger Entry", filters=filters, pluck="name"), [debt])
+		self.assertEqual(frappe.db.get_value("Debt Ledger Entry", debt, "outstanding_amount"), 75)
+
+	def test_execution_readings_distinguish_zero_from_defaults(self):
+		cycle = frappe.new_doc("Service Status Cycle")
+		cycle.billing_basis = "Metered"
+		cycle.reconnection_start_reading = 0
+		self.assertIsNone(cycle.get_execution_readings()["start"])
+		cycle.executed_reconnection_date = "2026-07-03"
+		for reading in (None, 0, 14, 14.125):
+			cycle.reconnection_start_reading = reading
+			self.assertEqual(cycle.get_execution_readings()["start"], reading)
+		cycle.billing_basis = "Flat Rate"
+		self.assertIsNone(cycle.get_execution_readings()["start"])
+
 	def test_standard_service_outputs_reload_after_legacy_module_move(self):
 		from qota.setup import sync_legacy_service_outputs
 
@@ -794,6 +859,11 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		for name in formats:
 			self.assertEqual(frappe.db.get_value("Print Format", name, "module"), "Service Management")
 
+		order = "Service Reconnection Order"
+		frappe.db.set_value("Print Format", order, "pdf_generator", "chrome")
+		sync_legacy_service_outputs()
+		self.assertEqual(frappe.db.get_value("Print Format", order, "pdf_generator"), "wkhtmltopdf")
+
 	def test_05_reconnection_gate_billing_exclusion_chronology_exception_and_termination(self):
 		frappe.db.set_single_value("Collections Settings", {
 			"available_credit_application": "Automatic",
@@ -805,7 +875,6 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 			"WaterGate",
 			policy_effective_from="2026-01-01",
 			min_overdue_monthly_count=2,
-			reconnection_charge_on_arrears=1,
 			allowed_suspension_weekdays=[{"weekday": day} for day in WEEKDAY_NAMES[:5]],
 			allowed_reconnection_weekdays=[{"weekday": day} for day in WEEKDAY_NAMES[:5]],
 		)
@@ -1065,7 +1134,9 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 				"doctype": "Service Status Cycle",
 				"service_contract": c.name,
 				"contract_service": cs_w.name,
-				"suspension_reason": "Subscriber Request",
+				"suspension_reason": "Administrative",
+				"administrative_reason": self.reason,
+				"suspension_notes": "Requested",
 				"suspension_order_date": "2026-05-05",
 				"scheduled_suspension_date": "2026-05-05",
 			}
@@ -1092,7 +1163,6 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		self.assertEqual(cycle_req.closure_reference_name, cs_w.name)
 
 	def test_shared_bill_and_refinanced_service_attribution(self):
-		from qota.service_management.doctype.service_status_cycle.service_status_cycle import IndeterminateServiceAttribution
 		from qota.service_management.report.delinquent_subscribers.delinquent_subscribers import get_data
 
 		types = [
@@ -1121,7 +1191,7 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 			"service_contract": c.name, "payment_date": "2026-01-01", "mode_of_payment": "Cash",
 			"docstatus": 1, "status": "Paid", "total_to_pay": 10, "net_cash_retained": 10,
 		})
-		historical.db_insert()
+		Document.db_insert(historical)
 		record_advance_credit(c.name, 10, "Receipt Deposit", "Payment Receipt", historical.name)
 		bill = self._make_cycle_and_bill(c.name, 2026, "January", "2026-01-01", "2026-01-31")
 		dle = frappe.get_doc("Debt Ledger Entry", {"reference_name": bill.name})
@@ -1130,8 +1200,7 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		other = frappe.get_doc({"doctype": "Payment Receipt", "service_contract": c.name,
 			"payment_date": "2026-03-02", "mode_of_payment": "Cash", "payment_items": [
 				{"payment_concept":"Monthly Fee", "billing_period":"01-2026", "amount":140}]}).insert()
-		other.docstatus = 1
-		other.db_update()
+		frappe.db.set_value("Payment Receipt", other.name, "docstatus", 1)
 		frappe.db.set_value("Payment Receipt Item", other.payment_items[0].name,
 			{"balance":140, "debt_ledger_entry":None, "docstatus":1})
 		def eligible(service, day):
@@ -1161,9 +1230,9 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 		cs_cfg.save(ignore_permissions=True)
 		pr = receipt(1)
 		self.assertEqual(states(), ["Cancelled"] * 2)
-		pr.db_set("cancellation_reason", "Shared bill cancellation check")
-		pr.reload()
-		pr.cancel()
+		cancel_payment_receipt_with_reason(
+			pr.name, "Shared bill cancellation check", request_id=frappe.generate_hash(length=24)
+		)
 		self.assertEqual(states(), ["Cancelled"] * 2)
 		frappe.db.rollback(save_point="before_payment")
 		self.assertEqual(states(), ["Suspension Scheduled"] * 2)
@@ -1183,10 +1252,8 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 			ev = eligible(service, "2026-03-05")
 			self.assertTrue(ev["eligible"])
 			self.assertEqual([ob["entry_type"] for ob in ev["captured_obligations"]], ["Refinancing Installment"])
-		self.assertFalse(eligible(services[2], "2026-03-05")["eligible"])
-		frappe.db.delete("Refinancing Settled Debt", {"parent":ref.name})
-		with self.assertRaises(IndeterminateServiceAttribution):
-			eligible(services[0], "2026-03-05")
+		# The later service did not contribute principal, but its own policy covers overdue installments.
+		self.assertTrue(eligible(services[2], "2026-03-05")["eligible"])
 		frappe.db.rollback(save_point="before_refinancing")
 		self.assertEqual((states(),snapshot()), (["Suspension Scheduled"] * 2,capture))
 
@@ -1204,7 +1271,7 @@ class ServiceOperationsDatabaseTests(unittest.TestCase):
 
 		frappe.set_user(auditor)
 		with self.assertRaises(frappe.PermissionError):
-			create_cycles_by_contract(c.name, [service], "Subscriber Request", "2026-04-06")
+			create_cycles_by_contract(c.name, [service], "Administrative", "2026-04-06", administrative_reason=self.reason, suspension_notes="Requested")
 		with self.assertRaises(frappe.PermissionError):
 			get_connection_charge_preview(service)
 		with self.assertRaises(frappe.PermissionError):
@@ -1223,3 +1290,83 @@ def run_local_tests():
 
 if __name__ == "__main__":
 	raise SystemExit(0 if run_local_tests() else 1)
+
+
+class TestSuspensionHistory(unittest.TestCase):
+	"""Exercise report projections without saving any operational documents."""
+
+	def test_history_filters_cancellations_and_visible_balances(self):
+		from qota.service_management.doctype.service_status_cycle import service_status_cycle as owner
+		from qota.service_management.report.service_suspensions import service_suspensions as report
+
+		def visible_cycles(doctype, fields, conditions, **kwargs):
+			self.assertEqual(doctype, "Service Status Cycle")
+			self.assertEqual(conditions["service_type"], "Type")
+			self.assertEqual(conditions["premises"], "Site")
+			rows = [
+				("draft", 0, "Draft"),
+				("scheduled", 1, "Suspension Scheduled"),
+				("executed", 1, "Suspension Executed"),
+				("withdrawn", 1, "Cancelled"),
+				("void", 2, "Suspension Executed"),
+			]
+			docstatus = conditions["docstatus"]
+			allowed = docstatus[1] if isinstance(docstatus, list) else [docstatus]
+			return [
+				frappe._dict(name=name, status=status, docstatus=state, premises="Site",
+					reconnection_final_amount=12, reconnection_dle=name)
+				for name, state, status in rows
+				if state in allowed and status == conditions.get("status", status)
+			]
+
+		def balances(groups):
+			self.assertFalse({"withdrawn", "void", "draft"}.intersection(groups))
+			return {name: {"shared": 30} for name in groups}
+
+		with (
+			patch.object(owner, "read_rows", side_effect=visible_cycles),
+			patch.object(owner, "can_read_fields", return_value=True),
+			patch.object(owner, "get_cycle_captured_obligation_names_batch", return_value={}),
+			patch.object(owner, "get_visible_obligation_balances", side_effect=balances),
+			patch.object(report, "read_rows", return_value=[]),
+		):
+			for status, expected, totals in (
+				("All", {"scheduled", "executed", "withdrawn", "void"}, [1, 1, 0, 0, 2, 30]),
+				("Cancelled", {"withdrawn", "void"}, [0, 0, 0, 0, 2, 0]),
+				("Suspension Executed", {"executed"}, [0, 1, 0, 0, 0, 30]),
+				("Draft", set(), []),
+			):
+				with self.subTest(status=status):
+					_, data, _, _, summary = report.execute(
+						{"status": status, "service_type": "Type", "premises": "Site"}
+					)
+					self.assertEqual({row["cycle"] for row in data}, expected)
+					self.assertEqual([item["value"] for item in summary], totals)
+					for row in data:
+						self.assertEqual(row["sector"], "-")
+						if row["cycle"] in {"withdrawn", "void"}:
+							self.assertTrue(row["cancelled"])
+							self.assertEqual(row["status_key"], "Cancelled")
+							self.assertEqual(row["outstanding"], 0)
+							self.assertEqual(row["reconnection_final_amount"], 0)
+
+	def test_only_visible_adjustments_contribute_to_captured_debt(self):
+		from decimal import Decimal
+
+		from qota.collections.doctype.debt_ledger_entry import debt_ledger_entry as ledger
+
+		fee = frappe._dict(name="fee", entry_type="Monthly Fee", reference_doctype="Monthly Bill",
+			reference_name="bill", outstanding_amount=10)
+		adjustment = frappe._dict(name="adjustment", outstanding_amount=4)
+		hidden = frappe._dict(name="restricted", outstanding_amount=7)
+		with (
+			patch.object(ledger, "can_read_fields", return_value=True),
+			patch.object(ledger, "get_currency_quantum", return_value=(Decimal("0.01"), 2)),
+			patch.object(frappe, "get_list", side_effect=[[fee], [adjustment]]) as visible,
+			patch.object(ledger, "get_monthly_bill_obligations_batch",
+				return_value={"bill": [fee, adjustment, hidden]}),
+		):
+			result = ledger.get_visible_obligation_balances({"a": ["fee"], "b": ["fee", "private"]})
+			self.assertEqual(visible.call_count, 2)
+			self.assertEqual(result["a"], {"fee": 10, "adjustment": 4})
+			self.assertEqual(result["a"], result["b"])

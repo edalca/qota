@@ -17,6 +17,7 @@
   "posting_date",
   "period",
   "is_reversed",
+  "cash_refund_prohibited",
   "amounts_sb",
   "amount",
   "remaining_amount",
@@ -94,7 +95,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Movement Type",
-   "options": "Receipt Deposit\nSurplus Retained\nReceipt Overpayment Adjustment\nAutomatic Application\nManual Application\nTransfer Out\nTransfer In\nRefund\nRenunciation\nReversal\nCredit Application\nConversion Out\nConversion In\nBilling Regularization Credit\nLate Fee Credit\nCombined Payment Rejection Credit",
+   "options": "Receipt Deposit\nSurplus Retained\nReceipt Overpayment Adjustment\nReceipt Cancellation Credit\nAutomatic Application\nManual Application\nTransfer Out\nTransfer In\nRefund\nRenunciation\nReversal\nCredit Application\nConversion Out\nConversion In\nBilling Regularization Credit\nLate Fee Credit",
    "read_only": 1,
    "reqd": 1
   },
@@ -132,6 +133,14 @@
    "fieldtype": "Check",
    "in_standard_filter": 1,
    "label": "Is Reversed",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "cash_refund_prohibited",
+   "fieldtype": "Check",
+   "in_standard_filter": 1,
+   "label": "Cash Refund Prohibited",
    "read_only": 1
   },
   {

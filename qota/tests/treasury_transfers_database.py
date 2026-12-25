@@ -1,7 +1,7 @@
 # Copyright (c) 2026, Edwin Carrillo and contributors
 # For license information, please see license.txt
 
-"""Run by name against the authorized disposable P08 database."""
+"""Run by name against the authorized disposable treasury database."""
 
 from datetime import timedelta
 from decimal import Decimal
@@ -31,8 +31,8 @@ class TreasuryTransfersDatabaseTests(unittest.TestCase):
 	@classmethod
 	def setUpClass(cls):
 		requested = os.environ.get("QOTA_TEST_SITE")
-		if not requested or not requested.startswith("qota-p08-") or not requested.endswith(".localhost"):
-			raise RuntimeError("Set QOTA_TEST_SITE to the disposable P08 site.")
+		if not requested or requested == "qota.localhost" or not requested.endswith(".localhost"):
+			raise RuntimeError("Configure a disposable QOTA_TEST_SITE before running these tests.")
 		if not getattr(frappe.local, "site", None):
 			sites_path = "/home/frappe/frappe-bench/sites"
 			frappe.init(site=requested, sites_path=sites_path)
@@ -170,10 +170,8 @@ class TreasuryTransfersDatabaseTests(unittest.TestCase):
 				raise RuntimeError("Injected destination posting failure")
 			return record_transfer_movement(name, movement_type, at, **kwargs)
 
-		frappe.db.savepoint("transfer_acceptance")
 		with patch(module, side_effect=fail_on_credit), self.assertRaisesRegex(RuntimeError, "Injected"):
 			accept_transfer(doc.name, 400)
-		frappe.db.rollback(save_point="transfer_acceptance")
 		self.assertEqual(self._balances(origin), (1000, 600, 400))
 		self.assertEqual(self._balances(dest), (200, 200, 0))
 		self.assertEqual(frappe.db.get_value("Treasury Transfer", doc.name, "status"), "Pending Receipt")

@@ -1,3 +1,8 @@
+<style>
+    @media print {
+        .action-banner.print-hide { display: none !important; }
+    }
+</style>
 {% set company = frappe.db.get_single_value("Billing Settings", "company_name") or _("WATER BOARD") %}
 {% set beneficiary_name = frappe.db.get_value("Treasury Beneficiary", doc.treasury_beneficiary, "beneficiary_name") if doc.treasury_beneficiary else "" %}
 <div class="income-receipt-print" style="padding: 20px; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; color: #2d3436;">
@@ -9,7 +14,7 @@
         <div class="col-xs-5 text-right">
             <div style="font-size: 18px; font-weight: 800; color: #00b894;">{{ _("INCOME RECEIPT") | e }}</div>
             <div style="font-size: 14px; font-weight: 700;"># {{ doc.name | e }}</div>
-            <div style="font-size: 11px; color: #636e72;">{{ _(doc.status or "Draft") | e }}</div>
+            <div style="font-size: 11px; color: #636e72;">{{ _(doc.status or "Draft", context="Income Receipt") | e }}</div>
         </div>
     </div>
 
@@ -19,7 +24,7 @@
                 <td style="width: 25%; background-color: #f5f6fa; font-weight: 700; text-transform: uppercase; font-size: 10px;">{{ _("Posting Date") | e }}</td>
                 <td style="width: 25%;">{{ frappe.utils.format_date(doc.posting_date, "dd/MM/yyyy") if doc.posting_date else "—" }}</td>
                 <td style="width: 25%; background-color: #f5f6fa; font-weight: 700; text-transform: uppercase; font-size: 10px;">{{ _("Payment Method") | e }}</td>
-                <td style="width: 25%;">{{ _(doc.payment_method) | e }}</td>
+                <td style="width: 25%;">{{ (_(doc.payment_method) if (doc.payment_method) else "—") | e }}</td>
             </tr>
             <tr>
                 <td style="background-color: #f5f6fa; font-weight: 700; text-transform: uppercase; font-size: 10px;">{{ _("Income Category") | e }}</td>
@@ -43,7 +48,7 @@
         </div>
         <div style="padding: 18px; background-color: #fff; text-align: right;">
             <span style="font-size: 13px; font-weight: 600; margin-right: 12px;">{{ _("TOTAL RECEIVED") | e }}:</span>
-            <span style="font-size: 22px; font-weight: 800; color: #00b894;">{{ frappe.utils.fmt_money(doc.amount, currency=doc.currency) | e }}</span>
+            <span style="font-size: 22px; font-weight: 800; color: #00b894;">{{ (frappe.utils.fmt_money(doc.amount, precision=doc.get("currency_precision"), currency=doc.currency) if doc.amount is not none else "—") | e }}</span>
         </div>
     </div>
 

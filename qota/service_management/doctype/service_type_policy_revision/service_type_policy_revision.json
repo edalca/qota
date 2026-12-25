@@ -30,9 +30,7 @@
   "min_overdue_refinancing_count",
   "min_overdue_refinancing_amount",
   "other_reasons_section",
-  "allow_suspension_on_request",
-  "column_break_other_reasons",
-  "allow_suspension_for_infraction",
+  "allowed_reasons",
   "suspension_schedule_section",
   "grace_period_days",
   "min_suspension_notice_days",
@@ -219,24 +217,14 @@
   {
    "fieldname": "other_reasons_section",
    "fieldtype": "Section Break",
-   "label": "Other Suspension Reasons"
+   "label": "Administrative Suspensions"
   },
   {
-   "default": "1",
-   "fieldname": "allow_suspension_on_request",
-   "fieldtype": "Check",
-   "label": "Allow Suspension on Subscriber Request",
-   "read_only": 1
-  },
-  {
-   "fieldname": "column_break_other_reasons",
-   "fieldtype": "Column Break"
-  },
-  {
-   "default": "1",
-   "fieldname": "allow_suspension_for_infraction",
-   "fieldtype": "Check",
-   "label": "Allow Suspension for Infraction",
+   "fieldname": "allowed_reasons",
+   "fieldtype": "Table MultiSelect",
+   "label": "Allowed Administrative Reasons",
+   "options": "Service Policy Reason",
+   "depends_on": "eval:doc.is_suspendable==1",
    "read_only": 1
   },
   {
@@ -394,7 +382,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-26 22:50:00.000000",
+ "modified": "2026-12-20 01:41:00",
  "modified_by": "Administrator",
  "module": "Service Management",
  "name": "Service Type Policy Revision",

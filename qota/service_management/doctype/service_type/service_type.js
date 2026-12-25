@@ -9,10 +9,9 @@ frappe.ui.form.on("Service Type", {
 			"incomplete_period_policy",
 			"incomplete_period_threshold_days",
 			"is_suspendable",
+			"allowed_reasons",
 			"allow_suspension_for_arrears",
 			"allow_suspension_for_refinancing_arrears",
-			"allow_suspension_on_request",
-			"allow_suspension_for_infraction",
 			"requires_technical_cut",
 			"requires_technical_reconnection",
 			"min_overdue_monthly_count",
@@ -46,6 +45,9 @@ frappe.ui.form.on("Service Type", {
 	},
 
 	open_policy_revision_dialog(frm) {
+		// Ordinary revisions follow the last effective interval, including scheduled changes.
+		const policy = frm.last_policy || frm.doc;
+		const today = frappe.datetime.nowdate();
 		const d = new frappe.ui.Dialog({
 			title: __("Record Policy Revision"),
 			fields: [
@@ -53,14 +55,14 @@ frappe.ui.form.on("Service Type", {
 					fieldname: "effective_from",
 					fieldtype: "Date",
 					label: __("Effective From"),
-					default: frappe.datetime.nowdate(),
+					default: policy.effective_from >= today ? frappe.datetime.add_days(policy.effective_from, 1) : today,
 					reqd: 1,
 				},
 				{
 					fieldname: "allow_discounts",
 					fieldtype: "Check",
 					label: __("Allow Social/Legal Discounts"),
-					default: frm.doc.allow_discounts ? 1 : 0,
+					default: policy.allow_discounts ? 1 : 0,
 				},
 				{
 					fieldname: "incomplete_period_policy",
@@ -72,7 +74,7 @@ frappe.ui.form.on("Service Type", {
 						"Minimum Days Threshold",
 						"Proportional With Full Threshold",
 					],
-					default: frm.doc.incomplete_period_policy || "Full Charge",
+					default: policy.incomplete_period_policy || "Full Charge",
 					reqd: 1,
 					onchange() {
 						const pol = d.get_value("incomplete_period_policy");
@@ -91,11 +93,11 @@ frappe.ui.form.on("Service Type", {
 					fieldname: "incomplete_period_threshold_days",
 					fieldtype: "Int",
 					label: __("Minimum Threshold Days"),
-					default: frm.doc.incomplete_period_threshold_days || 0,
+					default: policy.incomplete_period_threshold_days || 0,
 					hidden: [
 						"Minimum Days Threshold",
 						"Proportional With Full Threshold",
-					].includes(frm.doc.incomplete_period_policy)
+					].includes(policy.incomplete_period_policy)
 						? 0
 						: 1,
 				},
@@ -104,7 +106,7 @@ frappe.ui.form.on("Service Type", {
 					fieldname: "is_suspendable",
 					fieldtype: "Check",
 					label: __("Is Suspendable"),
-					default: frm.doc.is_suspendable ? 1 : 0,
+					default: policy.is_suspendable ? 1 : 0,
 				},
 				{
 					fieldname: "arrears_section",
@@ -116,21 +118,21 @@ frappe.ui.form.on("Service Type", {
 					fieldname: "allow_suspension_for_arrears",
 					fieldtype: "Check",
 					label: __("Allow Suspension for Monthly Arrears"),
-					default: frm.doc.allow_suspension_for_arrears ? 1 : 0,
+					default: policy.allow_suspension_for_arrears ? 1 : 0,
 					depends_on: "eval:doc.is_suspendable==1",
 				},
 				{
 					fieldname: "min_overdue_monthly_count",
 					fieldtype: "Int",
 					label: __("Min Overdue Monthly Bills"),
-					default: frm.doc.min_overdue_monthly_count ?? 2,
+					default: policy.min_overdue_monthly_count ?? 2,
 					depends_on: "eval:doc.is_suspendable==1 && doc.allow_suspension_for_arrears==1",
 				},
 				{
 					fieldname: "min_overdue_monthly_amount",
 					fieldtype: "Currency",
 					label: __("Min Overdue Monthly Amount"),
-					default: frm.doc.min_overdue_monthly_amount || 0,
+					default: policy.min_overdue_monthly_amount || 0,
 					depends_on: "eval:doc.is_suspendable==1 && doc.allow_suspension_for_arrears==1",
 				},
 				{ fieldtype: "Column Break" },
@@ -138,41 +140,35 @@ frappe.ui.form.on("Service Type", {
 					fieldname: "allow_suspension_for_refinancing_arrears",
 					fieldtype: "Check",
 					label: __("Allow Suspension for Refinancing Arrears"),
-					default: frm.doc.allow_suspension_for_refinancing_arrears ? 1 : 0,
+					default: policy.allow_suspension_for_refinancing_arrears ? 1 : 0,
 					depends_on: "eval:doc.is_suspendable==1",
 				},
 				{
 					fieldname: "min_overdue_refinancing_count",
 					fieldtype: "Int",
 					label: __("Min Overdue Refinancing Installments"),
-					default: frm.doc.min_overdue_refinancing_count ?? 1,
+					default: policy.min_overdue_refinancing_count ?? 1,
 					depends_on: "eval:doc.is_suspendable==1 && doc.allow_suspension_for_refinancing_arrears==1",
 				},
 				{
 					fieldname: "min_overdue_refinancing_amount",
 					fieldtype: "Currency",
 					label: __("Min Overdue Refinancing Amount"),
-					default: frm.doc.min_overdue_refinancing_amount || 0,
+					default: policy.min_overdue_refinancing_amount || 0,
 					depends_on: "eval:doc.is_suspendable==1 && doc.allow_suspension_for_refinancing_arrears==1",
 				},
 				{
 					fieldname: "other_reasons_section",
 					fieldtype: "Section Break",
-					label: __("Other Suspension Reasons"),
+					label: __("Administrative Suspensions"),
 					depends_on: "eval:doc.is_suspendable==1",
 				},
 				{
-					fieldname: "allow_suspension_on_request",
-					fieldtype: "Check",
-					label: __("Allow Suspension on Subscriber Request"),
-					default: frm.doc.allow_suspension_on_request ? 1 : 0,
-					depends_on: "eval:doc.is_suspendable==1",
-				},
-				{
-					fieldname: "allow_suspension_for_infraction",
-					fieldtype: "Check",
-					label: __("Allow Suspension for Infraction"),
-					default: frm.doc.allow_suspension_for_infraction ? 1 : 0,
+					fieldname: "allowed_reasons",
+					fieldtype: "Table MultiSelect",
+					label: __("Allowed Administrative Reasons"),
+					options: "Service Policy Reason",
+					default: (policy.allowed_reasons || []).map(({ administrative_reason }) => ({ administrative_reason })),
 					depends_on: "eval:doc.is_suspendable==1",
 				},
 				{
@@ -185,14 +181,14 @@ frappe.ui.form.on("Service Type", {
 					fieldname: "grace_period_days",
 					fieldtype: "Int",
 					label: __("Grace Period (Days)"),
-					default: frm.doc.grace_period_days || 0,
+					default: policy.grace_period_days || 0,
 					depends_on: "eval:doc.is_suspendable==1",
 				},
 				{
 					fieldname: "min_suspension_notice_days",
 					fieldtype: "Int",
 					label: __("Min Suspension Notice (Days)"),
-					default: frm.doc.min_suspension_notice_days || 0,
+					default: policy.min_suspension_notice_days || 0,
 					depends_on: "eval:doc.is_suspendable==1",
 				},
 				{
@@ -201,7 +197,7 @@ frappe.ui.form.on("Service Type", {
 					options: "Service Policy Weekday",
 					label: __("Allowed Suspension Weekdays"),
 					description: __("Leave empty to allow any day of the week."),
-					default: (frm.doc.allowed_suspension_weekdays || []).map((row) => ({ weekday: row.weekday })),
+					default: (policy.allowed_suspension_weekdays || []).map((row) => ({ weekday: row.weekday })),
 					on_make: qota.service_policy_weekdays.order_options,
 					depends_on: "eval:doc.is_suspendable==1",
 				},
@@ -209,7 +205,7 @@ frappe.ui.form.on("Service Type", {
 					fieldname: "requires_technical_cut",
 					fieldtype: "Check",
 					label: __("Requires Technical Cut"),
-					default: frm.doc.requires_technical_cut ? 1 : 0,
+					default: policy.requires_technical_cut ? 1 : 0,
 					depends_on: "eval:doc.is_suspendable==1",
 				},
 				{
@@ -224,7 +220,7 @@ frappe.ui.form.on("Service Type", {
 					options: "Service Policy Weekday",
 					label: __("Allowed Reconnection Weekdays"),
 					description: __("Leave empty to allow any day of the week."),
-					default: (frm.doc.allowed_reconnection_weekdays || []).map((row) => ({ weekday: row.weekday })),
+					default: (policy.allowed_reconnection_weekdays || []).map((row) => ({ weekday: row.weekday })),
 					on_make: qota.service_policy_weekdays.order_options,
 					depends_on: "eval:doc.is_suspendable==1",
 				},
@@ -232,7 +228,7 @@ frappe.ui.form.on("Service Type", {
 					fieldname: "requires_technical_reconnection",
 					fieldtype: "Check",
 					label: __("Requires Technical Reconnection"),
-					default: frm.doc.requires_technical_reconnection ? 1 : 0,
+					default: policy.requires_technical_reconnection ? 1 : 0,
 					depends_on: "eval:doc.is_suspendable==1",
 				},
 				{ fieldtype: "Section Break" },
@@ -254,10 +250,9 @@ frappe.ui.form.on("Service Type", {
 						incomplete_period_policy: values.incomplete_period_policy,
 						incomplete_period_threshold_days: values.incomplete_period_threshold_days || 0,
 						is_suspendable: values.is_suspendable ? 1 : 0,
+						allowed_reasons: values.allowed_reasons || [],
 						allow_suspension_for_arrears: values.allow_suspension_for_arrears ? 1 : 0,
 						allow_suspension_for_refinancing_arrears: values.allow_suspension_for_refinancing_arrears ? 1 : 0,
-						allow_suspension_on_request: values.allow_suspension_on_request ? 1 : 0,
-						allow_suspension_for_infraction: values.allow_suspension_for_infraction ? 1 : 0,
 						requires_technical_cut: values.requires_technical_cut ? 1 : 0,
 						requires_technical_reconnection: values.requires_technical_reconnection ? 1 : 0,
 						min_overdue_monthly_count: values.min_overdue_monthly_count || 0,
@@ -297,6 +292,7 @@ frappe.ui.form.on("Service Type", {
 			args: { service_type: frm.doc.name },
 			callback(r) {
 				const rows = r.message || [];
+				frm.last_policy = rows.find((row) => row.status === "Active" && !row.effective_to);
 				wrapper.replaceChildren();
 				if (!rows.length) {
 					const empty = document.createElement("p");
@@ -317,6 +313,7 @@ frappe.ui.form.on("Service Type", {
 					__("Effective To"),
 					__("Discounts"),
 					__("Incomplete Period Policy"),
+					__("Allowed Administrative Reasons"),
 					__("Threshold"),
 					__("Recorded By"),
 					__("Change Reason"),
@@ -338,6 +335,7 @@ frappe.ui.form.on("Service Type", {
 						row.effective_to ? frappe.datetime.str_to_user(row.effective_to) : __("Open"),
 						row.allow_discounts ? __("Yes") : __("No"),
 						__(row.incomplete_period_policy),
+						(row.allowed_reasons || []).map(r => r.administrative_reason).join(", "),
 						String(row.incomplete_period_threshold_days || 0),
 						row.recorded_by || "—",
 						row.change_reason || "—",

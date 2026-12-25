@@ -16,6 +16,7 @@
   "container_name",
   "treasury_account",
   "collection_point",
+  "bank_account",
   "movement_category",
   "movement_type",
   "section_amounts",
@@ -49,6 +50,7 @@
   "reference_name",
   "line_key",
   "idempotency_key",
+  "external_bank_credit_key",
   "column_break_traceability",
   "is_reversal",
   "reverses_entry",
@@ -113,7 +115,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Container Type",
-   "options": "Collection Point\nTreasury Account",
+   "options": "Collection Point\nTreasury Account\nBank Account",
    "read_only": 1,
    "reqd": 1
   },
@@ -142,6 +144,15 @@
    "hidden": 1,
    "label": "Collection Point",
    "options": "Collection Point",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "bank_account",
+   "fieldtype": "Link",
+   "hidden": 1,
+   "label": "Bank Account",
+   "options": "Bank Account",
    "read_only": 1,
    "search_index": 1
   },
@@ -377,6 +388,15 @@
    "label": "Idempotency Key",
    "read_only": 1,
    "reqd": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "external_bank_credit_key",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "External Bank Credit Key",
+   "no_copy": 1,
+   "read_only": 1,
    "unique": 1
   },
   {
